@@ -1,7 +1,14 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import { clientTokenPath, readClientToken } from "@kunkodo/data-directory"
-import { accessKey, makeNonce, proveClient, verifyServer } from "@kunkodo/protocol"
+import {
+  accessKey,
+  MachineId,
+  makeNonce,
+  MemberId,
+  proveClient,
+  verifyServer
+} from "@kunkodo/protocol"
 import { Effect, FileSystem, Layer, Redacted } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { TestClock } from "effect/testing"
@@ -216,3 +223,40 @@ describe("ClientAccess", () => {
     }).pipe(Effect.provide(NodeServices.layer))
   )
 })
+
+it.effect("authenticates the machine named on a live challenge and refuses a revoked one", () =>
+  Effect.gen(function* () {
+    const machineId = MachineId.make("01a27717-87aa-78f6-b04f-0728457e899e")
+    const memberId = MemberId.make("01a27717-87aa-78f6-b04f-0728457e899f")
+    const secret = Redacted.make("a".repeat(43))
+    let active = true
+    const access = ClientAccess.layerWith("workstream-coordinator", token, {
+      machineCredential: (id) =>
+        Effect.sync(() => (active && id === machineId ? { memberId, secret } : undefined))
+    })
+    yield* Effect.gen(function* () {
+      const server = yield* ClientAccess
+      const key = yield* accessKey(secret)
+      const clientNonce = yield* makeNonce
+      const proof = Effect.gen(function* () {
+        const challenge = yield* server.machineChallenge(authority, clientNonce, machineId)
+        if (challenge === undefined) return yield* Effect.die("The machine is enrolled")
+        const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
+        assert.isTrue(yield* verifyServer("workstream-coordinator", key, exchange, challenge.proof))
+        return {
+          nonce: challenge.nonce,
+          proof: yield* proveClient("workstream-coordinator", key, exchange)
+        }
+      })
+      assert.deepStrictEqual(yield* server.admits(authority, yield* proof), {
+        type: "machine",
+        machineId,
+        memberId
+      })
+      const waiting = yield* proof
+      active = false
+      assert.strictEqual(yield* server.admits(authority, waiting), "unknown")
+      assert.isUndefined(yield* server.machineChallenge(authority, clientNonce, machineId))
+    }).pipe(Effect.provide(access))
+  }).pipe(Effect.provide(CryptoLive))
+)

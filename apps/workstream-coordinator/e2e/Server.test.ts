@@ -26,6 +26,7 @@ import packageJson from "../package.json" with { type: "json" }
 import {
   type BuiltServer,
   CryptoLive,
+  enrollAdmin,
   proofFor,
   start,
   tempRoot,
@@ -155,7 +156,8 @@ it.live("rejects wrong hosts and foreign or opaque origins before an upgrade", (
     const proof = yield* proofFor(server, token)
     assert.deepStrictEqual(yield* requestTo(server, proof, { origin: desktopOrigin }), {
       status: 101,
-      subprotocol: rpcSubprotocol
+      subprotocol: rpcSubprotocol,
+      body: ""
     })
   }).pipe(Effect.provide(CryptoLive))
 )
@@ -271,7 +273,7 @@ it.live("keeps workstreams, entries and sessions, and feeds every change, across
           // The live feed, from the start, while the rest is written.
           const feed = yield* client
             .Changes({})
-            .pipe(Stream.take(4), Stream.runCollect, Effect.forkChild)
+            .pipe(Stream.take(5), Stream.runCollect, Effect.forkChild)
           const started = yield* manager.AttachStartedSession({
             sessionId,
             workstreamId: workstream.id,
@@ -298,10 +300,11 @@ it.live("keeps workstreams, entries and sessions, and feeds every change, across
           assert.deepStrictEqual(
             changes.map(({ cursor, change }) => [cursor, change.type]),
             [
-              [1, "workstream"],
-              [2, "session_attached"],
-              [3, "workstream"],
-              [4, "entry"]
+              [1, "member"],
+              [2, "workstream"],
+              [3, "session_attached"],
+              [4, "workstream"],
+              [5, "entry"]
             ]
           )
           return { workstreamId: workstream.id, decision: decision.entry }
@@ -321,22 +324,22 @@ it.live("keeps workstreams, entries and sessions, and feeds every change, across
         idempotencyKey: "dispute",
         tellAgent: true
       })
-      assert.strictEqual(review.cursor, 7)
+      assert.strictEqual(review.cursor, 8)
       const { entries } = yield* client.ListEntries({ workstreamId: written.workstreamId })
       assert.deepStrictEqual(entries, [written.decision, review.entry])
       const statuses = deriveDecisionStates(entries)
       assert.strictEqual(statuses.get(written.decision.id)?.status, "disputed")
-      const page = yield* client.ReadChanges({ afterCursor: 3, limit: 10 })
+      const page = yield* client.ReadChanges({ afterCursor: 4, limit: 10 })
       assert.deepStrictEqual(
         page.changes.map(({ cursor, change }) => [cursor, change.type]),
         [
-          [4, "entry"],
-          [5, "subscription"],
-          [6, "entry"],
-          [7, "event"]
+          [5, "entry"],
+          [6, "subscription"],
+          [7, "entry"],
+          [8, "event"]
         ]
       )
-      assert.strictEqual(page.headCursor, 7)
+      assert.strictEqual(page.headCursor, 8)
     }).pipe(Effect.provide(rpcOn(server, "/rpc/client")), Effect.scoped)
   })
 )
@@ -586,6 +589,7 @@ it.live.skipIf(!hasTestPostgres)(
       const environment = { KUNKODO_COORDINATOR_DATABASE_URL: Redacted.value(url) }
       yield* Effect.gen(function* () {
         const first = yield* start(yield* tempRoot, "", environment)
+        yield* enrollAdmin(first)
         // Another container on the same database: a data directory of its own.
         const starting = yield* Effect.forkChild(start(yield* tempRoot, "", environment), {
           startImmediately: true
@@ -681,6 +685,7 @@ it.live.skipIf(!hasTestPostgres)(
       const server = yield* start(yield* tempRoot, "", {
         KUNKODO_COORDINATOR_DATABASE_URL: Redacted.value(url)
       })
+      yield* enrollAdmin(server)
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient
         yield* sql.withTransaction(

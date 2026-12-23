@@ -107,6 +107,13 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   after that cursor, so a retry never puts an older verdict over a newer one
   (decision-review 0016). Older clients omit it. A decision's status is never
   sent: compute it with `deriveDecisionStates`, from the entries in log order.
+- **Members and machines** (team-coordinator 0003, 0014–0016; `Team.ts`):
+  invitation, member and machine changes carry the full public state. A person's
+  `Author` may carry a `memberId`, and client keys belong to that member across
+  machines. `POST /access/enroll` is available without proof and returns a
+  machine id and secret for one invitation code. That id goes in the challenge
+  query. The invitation code appears only in the first `Invite` reply, and never
+  in a change or a replayed receipt.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as

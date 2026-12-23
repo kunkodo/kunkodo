@@ -1,9 +1,9 @@
 import { SqliteClient } from "@effect/sql-sqlite-node"
-import { HideDefects } from "@kunkodo/local-server"
+import { ConnectionPrincipal, HideDefects } from "@kunkodo/local-server"
 import { ManagerCoordinatorRpcs } from "@kunkodo/protocol"
-import { Duration, Effect, Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { RpcTest } from "effect/rpc"
-import { CoordinatorConfig } from "../../../workstream-coordinator/src/CoordinatorConfig.ts"
+import { TeamStore } from "../../../workstream-coordinator/src/TeamStore.ts"
 import {
   ManagerRpcHandlersLive,
   ManagerServerRpcs
@@ -11,19 +11,6 @@ import {
 import { storesOn } from "../../../workstream-coordinator/src/test/TestStores.ts"
 import { WorkstreamStore } from "../../../workstream-coordinator/src/WorkstreamStore.ts"
 import type { ManagerHandlers } from "./FakeCoordinator.ts"
-
-const config = Layer.succeed(
-  CoordinatorConfig,
-  CoordinatorConfig.of({
-    port: 0,
-    allowedOrigins: [],
-    dataDir: "",
-    databaseUrl: undefined,
-    engineerName: "Ada",
-    forgePollInterval: Duration.seconds(60),
-    forgeLoopbackOrigins: {}
-  })
-)
 
 /**
  * The Coordinator itself in this process, on a SQLite database of its own in
@@ -36,10 +23,12 @@ export const realCoordinator = Effect.gen(function* () {
   const services = yield* Layer.build(
     ManagerRpcHandlersLive.pipe(
       Layer.provideMerge(HideDefects.layer("Workstream Coordinator")),
-      Layer.provide(config),
+      Layer.provideMerge(Layer.succeed(ConnectionPrincipal, { type: "local" })),
       Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" })))
     )
   )
+  const team = yield* Effect.provideContext(TeamStore, services)
+  yield* team.initialize("Ada")
   const client = yield* RpcTest.makeClient(ManagerServerRpcs).pipe(Effect.provideContext(services))
   const calls = client as unknown as Record<string, (payload: unknown) => unknown>
   const handlers = Object.fromEntries(

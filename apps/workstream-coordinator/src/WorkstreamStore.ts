@@ -55,7 +55,7 @@ import { makeAppendChange } from "./ChangeLog.ts"
 import { makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { type Idempotency, makeWrites } from "./Keyed.ts"
+import { type Idempotency, makeWrites, resolveAuthor, type WriteAuthor } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 import { makeWorkflowRows } from "./WorkflowRows.ts"
 
@@ -211,7 +211,7 @@ export class WorkstreamStore extends Context.Service<
       idempotency: Idempotency,
       entry: {
         readonly workstreamId: WorkstreamId
-        readonly author: Author
+        readonly author: WriteAuthor
         readonly body: PersonEntryInput
         readonly seenThrough?: number
         readonly tellAgent?: boolean
@@ -982,7 +982,7 @@ export class WorkstreamStore extends Context.Service<
           ...entry
         }: {
           readonly workstreamId: WorkstreamId
-          readonly author: Author
+          readonly author: WriteAuthor
           readonly body: PersonEntryInput
           readonly seenThrough?: number
           readonly tellAgent?: boolean
@@ -997,7 +997,10 @@ export class WorkstreamStore extends Context.Service<
             // After the key: a review already written answers with its receipt.
             if (entry.body.type === "review" && seenThrough !== undefined)
               yield* checkReviewConflict(entry.workstreamId, entry.body.targets, seenThrough)
-            const written = yield* appendOrdinaryEntry(entry)
+            const written = yield* appendOrdinaryEntry({
+              ...entry,
+              author: yield* resolveAuthor(entry.author)
+            })
             const last = yield* tellSubscribers(written.entry, tellAgent === true)
             return last === undefined ? written : { ...written, cursor: last }
           })

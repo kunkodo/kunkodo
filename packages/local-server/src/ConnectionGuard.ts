@@ -4,6 +4,9 @@ import {
   challengeParameter,
   challengePath,
   desktopOrigin,
+  enrollmentPath,
+  MachineId,
+  machineParameter,
   presentedProof
 } from "@kunkodo/protocol"
 import { Effect, Layer, Schema, type Types } from "effect"
@@ -16,6 +19,11 @@ import {
   HttpServerResponse
 } from "effect/http"
 import { NetAddress } from "effect/net"
+import {
+  ConnectionPrincipal,
+  type MachinePrincipal,
+  type Principal
+} from "./ConnectionPrincipal.ts"
 import { ClientAccess } from "./ClientAccess.ts"
 import { listenAddress } from "./LoopbackHttp.ts"
 import { contentSecurityPolicy, pagePath } from "./PlaceholderPage.ts"
@@ -77,37 +85,59 @@ const isNonce = Schema.is(AccessNonce)
  * A page asks for it with `fetch`, from another origin than this server's, so
  * the answer names the page's origin, which the guard has let through.
  */
-export const ChallengeRoute = Layer.unwrap(
-  Effect.gen(function* () {
-    const access = yield* ClientAccess
-    return HttpRouter.add("GET", challengePath, (request) =>
-      Effect.gen(function* () {
-        const { host, origin } = request.headers
-        const query = new URL(request.url, "http://127.0.0.1").searchParams
-        const nonces = query.getAll(challengeParameter)
-        const [clientNonce] = nonces
-        // The guard has seen to it that the host is this server's own.
-        if (host === undefined || nonces.length !== 1 || !isNonce(clientNonce)) {
-          return HttpServerResponse.text(
-            `A challenge needs one ${challengeParameter} parameter, of 43 characters of base64url.\n`,
-            { status: 400 }
-          )
-        }
-        // The Agent Manager 0.1 client sent only its nonce. The server chooses
-        // its own proof label, regardless of the service named in the query.
-        const legacy = !query.has(accessServiceParameter)
-        return HttpServerResponse.jsonUnsafe(yield* access.challenge(host, clientNonce, legacy), {
-          headers: {
-            "cache-control": "no-store",
-            ...(origin === undefined
-              ? {}
-              : { "access-control-allow-origin": origin, vary: "Origin" })
+const challengeRoute = (machines: boolean) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const access = yield* ClientAccess
+      return HttpRouter.add("GET", challengePath, (request) =>
+        Effect.gen(function* () {
+          const { host, origin } = request.headers
+          const query = new URL(request.url, "http://127.0.0.1").searchParams
+          const nonces = query.getAll(challengeParameter)
+          const [clientNonce] = nonces
+          // The guard has seen to it that the host is this server's own.
+          if (host === undefined || nonces.length !== 1 || !isNonce(clientNonce)) {
+            return HttpServerResponse.text(
+              `A challenge needs one ${challengeParameter} parameter, of 43 characters of base64url.\n`,
+              { status: 400 }
+            )
           }
+          // The Agent Manager 0.1 client sent only its nonce. The server chooses
+          // its own proof label, regardless of the service named in the query.
+          const legacy = !query.has(accessServiceParameter)
+          const machineIds = machines ? query.getAll(machineParameter) : []
+          const [machineId] = machineIds
+          const answer =
+            machineIds.length === 0
+              ? yield* access.challenge(host, clientNonce, legacy)
+              : machineIds.length === 1 && Schema.is(MachineId)(machineId)
+                ? yield* access.machineChallenge(host, clientNonce, machineId)
+                : undefined
+          if (answer === undefined) return yield* refuse(401, "machine", "unenrolled or revoked")
+          return HttpServerResponse.jsonUnsafe(answer, {
+            headers: {
+              "cache-control": "no-store",
+              ...(origin === undefined
+                ? {}
+                : { "access-control-allow-origin": origin, vary: "Origin" })
+            }
+          })
         })
-      })
-    )
-  })
-)
+      )
+    })
+  )
+
+export const ChallengeRoute = challengeRoute(false)
+export const MachineChallengeRoute = challengeRoute(true)
+
+export interface TeamGuard {
+  readonly publicAddresses: ReadonlyArray<string>
+  readonly track: (
+    principal: MachinePrincipal,
+    request: HttpServerRequest.HttpServerRequest,
+    app: Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>
+  ) => Effect.Effect<HttpServerResponse.HttpServerResponse, Types.unhandled>
+}
 
 /**
  * Decides who may talk to the service. It runs before any route, for
@@ -117,8 +147,8 @@ export const ChallengeRoute = Layer.unwrap(
  * **The token** (client decision 0004) is what keeps others out. Every request
  * has to prove that it comes from a program that has it (`ClientAccess`), in
  * the subprotocols of its WebSocket. The two exceptions are the placeholder
- * page and the challenge that a proof starts from. A route that is added later
- * needs the proof too, unless it is let through here. Nothing downstream sees
+ * page and the challenge that a proof starts from. A team Coordinator also
+ * accepts enrolment before proof. Nothing downstream sees
  * the header with the proof, and neither it nor the token is ever logged.
  *
  * The other checks stay as a second layer (agent-manager-core 0015). They are
@@ -135,8 +165,8 @@ export const ChallengeRoute = Layer.unwrap(
  *   rebinding). The browser still sends the name it used. The only name that
  *   is taken is the address itself, with the port: not `localhost`, which
  *   another program can serve on IPv6 at the same port, and from there pass a
- *   client's exchange on to this server. A proof covers the address that the
- *   client dialled, so it is no use to one who was dialled by another name.
+ *   client's exchange on to this server. The Coordinator can also allow
+ *   explicitly configured authorities. A proof covers the authority dialled.
  * - **`Content-Security-Policy`.** Our page in a frame on another site could
  *   be used to trick the user into clicking in it.
  *
@@ -150,7 +180,8 @@ export const ChallengeRoute = Layer.unwrap(
 export const connectionGuard = (
   serviceName: string,
   allowedOrigins: ReadonlyArray<string>,
-  agentRoutes: ReadonlyArray<string> = []
+  agentRoutes: ReadonlyArray<string> = [],
+  team?: TeamGuard
 ) =>
   HttpRouter.middleware(
     Effect.gen(function* () {
@@ -161,6 +192,7 @@ export const connectionGuard = (
       }
       // As `URL` writes it: without the port when it is HTTP's own.
       const ownHost = new URL(`http://${listenAddress}:${address.port}`).host
+      const hosts = new Set([ownHost, ...(team?.publicAddresses ?? [])])
       const origins = new Set([desktopOrigin, ...allowedOrigins.filter(Schema.is(AllowedOrigin))])
       const forAgents = new Set(agentRoutes)
 
@@ -178,35 +210,44 @@ export const connectionGuard = (
           )
           const request = yield* HttpServerRequest.HttpServerRequest
           const { host, origin } = request.headers
-          if (host !== ownHost) {
+          if (host === undefined || !hosts.has(host)) {
             return yield* refuse(403, "Host", host ?? "missing")
           }
           const agentRoute = forAgents.has(pathOf(request))
           if (origin !== undefined && (agentRoute || !origins.has(origin))) {
             return yield* refuse(403, "Origin", origin)
           }
+          let principal: Principal | undefined
+          const enrolling =
+            team !== undefined && request.method === "POST" && pathOf(request) === enrollmentPath
           if (agentRoute) {
             // 403 rather than 401: an MCP client takes a 401 as the start of
             // an OAuth login, which no agent of ours can do.
             if (request.headers[agentTokenHeader] === undefined) {
               return yield* refuse(403, "agent token", "missing")
             }
-          } else if (!isOpen(request)) {
+          } else if (!isOpen(request) && !enrolling) {
             const presented = presentedProof(request.headers[proofHeader])
             if (presented === undefined) return yield* refuse(401, "proof", "missing")
-            const answer = yield* access.admits(ownHost, presented)
+            const answer = yield* access.admits(host, presented)
             if (answer === "unknown") {
               return yield* refuse(401, "proof", "for no challenge that waits for one")
             }
             if (answer === "wrong") return yield* refuse(401, "proof", "wrong")
+            principal = answer === "admitted" ? { type: "local" } : answer
           }
           // The routes, and what they log of a request, go without the proof.
           const headers = Headers.remove(request.headers, proofHeader)
-          return yield* Effect.provideService(
+          const route = Effect.provideService(
             app,
             HttpServerRequest.HttpServerRequest,
             request.modify({ headers })
           )
+          if (principal === undefined) return yield* route
+          const authenticated = Effect.provideService(route, ConnectionPrincipal, principal)
+          return yield* principal.type === "machine" && team !== undefined
+            ? team.track(principal, request, authenticated)
+            : authenticated
         })
     }),
     { global: true }

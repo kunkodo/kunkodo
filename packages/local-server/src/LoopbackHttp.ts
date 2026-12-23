@@ -2,12 +2,12 @@ import { NodeHttpServer } from "@effect/platform-node"
 import { rpcSubprotocol } from "@kunkodo/protocol"
 import { createServer } from "node:http"
 
-/** Both services listen here, with no setting that widens access. */
+/** The Agent Manager listens here. So does the Coordinator by default. */
 export const listenAddress = "127.0.0.1"
 
-export const layerLoopbackHttp = (port: number) =>
+export const layerHttp = (host: string, port: number) =>
   NodeHttpServer.layer(createServer, {
-    host: listenAddress,
+    host,
     port,
     // Give clients this long to close their connections at shutdown.
     gracefulShutdownTimeout: "2 seconds",
@@ -18,3 +18,5 @@ export const layerLoopbackHttp = (port: number) =>
       handleProtocols: (offered) => (offered.has(rpcSubprotocol) ? rpcSubprotocol : false)
     }
   })
+
+export const layerLoopbackHttp = (port: number) => layerHttp(listenAddress, port)

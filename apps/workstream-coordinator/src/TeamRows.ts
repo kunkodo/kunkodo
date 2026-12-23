@@ -1,0 +1,187 @@
+import {
+  AccessNonce,
+  AgentName,
+  Invitation,
+  InvitationId,
+  Machine,
+  MachineId,
+  ManagerId,
+  Member,
+  MemberId,
+  Timestamp
+} from "@kunkodo/protocol"
+import { Effect, Option, Schema } from "effect"
+import { type SqlClient, SqlSchema } from "effect/sql"
+
+const MemberRow = Schema.Struct({ ...Member.fields, revoked: Schema.NullOr(Timestamp) })
+const MachineRow = Schema.Struct({
+  ...Machine.fields,
+  managerId: Schema.NullOr(ManagerId),
+  revoked: Schema.NullOr(Timestamp)
+})
+const InvitationRow = Schema.Struct({
+  ...Invitation.fields,
+  name: Schema.NullOr(AgentName),
+  memberId: Schema.NullOr(MemberId),
+  used: Schema.NullOr(Timestamp)
+})
+
+const memberOf = ({ revoked, ...row }: typeof MemberRow.Type): Member =>
+  revoked === null ? row : { ...row, revoked }
+
+const machineOf = ({ revoked, managerId, ...row }: typeof MachineRow.Type): Machine => ({
+  ...row,
+  ...(revoked === null ? {} : { revoked }),
+  ...(managerId === null ? {} : { managerId })
+})
+
+const invitationOf = ({ name, memberId, used, ...row }: typeof InvitationRow.Type): Invitation => ({
+  ...row,
+  ...(name === null ? {} : { name }),
+  ...(memberId === null ? {} : { memberId }),
+  ...(used === null ? {} : { used })
+})
+
+export const makeTeamRows = (sql: SqlClient.SqlClient) => {
+  const machineColumns = sql.literal(
+    'id, member_id AS "memberId", manager_id AS "managerId", label, created, revoked'
+  )
+  const invitationColumns = sql.literal(
+    'id, name, member_id AS "memberId", role, created, expires, used'
+  )
+  const members = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: MemberRow,
+    execute: () => sql`SELECT id, name, role, created, revoked FROM members ORDER BY created, id`
+  })(undefined).pipe(Effect.map((rows) => rows.map(memberOf)))
+
+  const findMember = SqlSchema.findOneOption({
+    Request: MemberId,
+    Result: MemberRow,
+    execute: (id) => sql`SELECT id, name, role, created, revoked FROM members WHERE id = ${id}`
+  })
+
+  const localMember = SqlSchema.findOneOption({
+    Request: Schema.Void,
+    Result: MemberRow,
+    execute: () => sql`
+      SELECT id, name, role, created, revoked FROM members
+      JOIN local_member ON local_member.member_id = members.id
+    `
+  })(undefined).pipe(Effect.map(Option.map(memberOf)))
+
+  const saveMember = SqlSchema.void({
+    Request: Member,
+    execute: ({ id, name, role, created, revoked }) => sql`
+      INSERT INTO members (id, name, role, created, revoked)
+      VALUES (${id}, ${name}, ${role}, ${created}, ${revoked ?? null})
+      ON CONFLICT (id) DO UPDATE SET name = excluded.name, role = excluded.role, revoked = excluded.revoked
+    `
+  })
+
+  const hasAnotherAdmin = SqlSchema.findOneOption({
+    Request: MemberId,
+    Result: Schema.Struct({ id: MemberId }),
+    execute: (id) => sql`
+      SELECT id FROM members WHERE id <> ${id} AND role = 'admin' AND revoked IS NULL LIMIT 1
+    `
+  })
+
+  const machines = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: MachineRow,
+    execute: () => sql`SELECT ${machineColumns} FROM machines ORDER BY created, id`
+  })(undefined).pipe(Effect.map((rows) => rows.map(machineOf)))
+
+  const findMachine = SqlSchema.findOneOption({
+    Request: MachineId,
+    Result: MachineRow,
+    execute: (id) => sql`SELECT ${machineColumns} FROM machines WHERE id = ${id}`
+  })
+
+  const credential = SqlSchema.findOneOption({
+    Request: MachineId,
+    Result: Schema.Struct({ memberId: MemberId, secret: Schema.RedactedFromValue(AccessNonce) }),
+    execute: (id) => sql`
+      SELECT m.member_id AS "memberId", m.secret FROM machines m
+      JOIN members p ON p.id = m.member_id
+      WHERE m.id = ${id} AND m.revoked IS NULL AND p.revoked IS NULL
+    `
+  })
+
+  const createMachine = SqlSchema.void({
+    Request: Schema.Struct({ machine: Machine, secret: AccessNonce }),
+    execute: ({ machine: m, secret }) => sql`
+      INSERT INTO machines (id, member_id, manager_id, label, secret, created)
+      VALUES (${m.id}, ${m.memberId}, ${m.managerId ?? null}, ${m.label}, ${secret}, ${m.created})
+    `
+  })
+
+  const revokeMachines = SqlSchema.findAll({
+    Request: Schema.Struct({
+      memberId: Schema.optionalKey(MemberId),
+      machineId: Schema.optionalKey(MachineId),
+      now: Timestamp
+    }),
+    Result: MachineRow,
+    execute: ({ memberId, machineId, now }) => sql`
+      UPDATE machines SET revoked = ${now}
+      WHERE revoked IS NULL AND
+        ${machineId === undefined ? sql`member_id = ${memberId ?? null}` : sql`id = ${machineId}`}
+      RETURNING ${machineColumns}
+    `
+  })
+
+  const findInvitation = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: InvitationRow,
+    execute: (hash) => sql`
+      SELECT ${invitationColumns} FROM invitations WHERE code_hash = ${hash}
+    `
+  })
+
+  const bootstrapInvitations = SqlSchema.findAll({
+    Request: Timestamp,
+    Result: InvitationRow,
+    execute: (now) => sql`
+      UPDATE invitations SET expires = ${now}
+      WHERE role = 'admin' AND member_id IS NULL AND used IS NULL AND expires > ${now}
+      RETURNING ${invitationColumns}
+    `
+  })
+
+  const createInvitation = SqlSchema.void({
+    Request: Schema.Struct({ invitation: Invitation, hash: Schema.String }),
+    execute: ({ invitation: i, hash }) => sql`
+      INSERT INTO invitations (id, code_hash, name, member_id, role, created, expires)
+      VALUES (${i.id}, ${hash}, ${i.name ?? null}, ${i.memberId ?? null}, ${i.role}, ${i.created}, ${i.expires})
+    `
+  })
+
+  const useInvitation = SqlSchema.void({
+    Request: Schema.Struct({ id: InvitationId, memberId: MemberId, now: Timestamp }),
+    execute: ({ id, memberId, now }) => sql`
+      UPDATE invitations SET member_id = ${memberId}, used = ${now} WHERE id = ${id}
+    `
+  })
+
+  return {
+    members,
+    localMember,
+    saveMember,
+    hasAnotherAdmin,
+    machines,
+    credential,
+    createMachine,
+    createInvitation,
+    useInvitation,
+    findMember: (id: MemberId) => findMember(id).pipe(Effect.map(Option.map(memberOf))),
+    findMachine: (id: MachineId) => findMachine(id).pipe(Effect.map(Option.map(machineOf))),
+    revokeMachines: (target: Parameters<typeof revokeMachines>[0]) =>
+      revokeMachines(target).pipe(Effect.map((rows) => rows.map(machineOf))),
+    findInvitation: (hash: string) =>
+      findInvitation(hash).pipe(Effect.map(Option.map(invitationOf))),
+    expireBootstrap: (now: number) =>
+      bootstrapInvitations(now).pipe(Effect.map((rows) => rows.map(invitationOf)))
+  }
+}

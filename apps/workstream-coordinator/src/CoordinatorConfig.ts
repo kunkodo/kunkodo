@@ -1,5 +1,5 @@
 import { dataDirectory } from "@kunkodo/data-directory"
-import { AllowedOrigin } from "@kunkodo/local-server"
+import { AllowedOrigin, listenAddress } from "@kunkodo/local-server"
 import { AgentName, ForgeLoopbackOrigins } from "@kunkodo/protocol"
 import { Config, Context, Duration, Effect, Layer, type Redacted, Schema } from "effect"
 import { userInfo } from "node:os"
@@ -13,6 +13,20 @@ const osUserName = Effect.try(() => userInfo().username).pipe(
   Effect.orElseSucceed(() => "engineer")
 )
 
+const Authority = Schema.String.check(
+  Schema.makeFilter((text) => {
+    if (!/^(?:[a-z0-9.-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?$/.test(text)) {
+      return "Expected an authority such as team.example:8443"
+    }
+    // Use the exact spelling in a browser's Host header, including IPv6.
+    const url = URL.parse(`https://${text}`)
+    return (
+      (url?.host === text && !/^localhost\.?$/.test(url.hostname) && url.port !== "0") ||
+      "Expected a canonical public host[:port]"
+    )
+  })
+)
+
 /** How long the poller waits between rounds at a host, unless told otherwise. */
 export const defaultForgePollInterval = Duration.seconds(60)
 const minForgePollInterval = Duration.seconds(10)
@@ -20,7 +34,10 @@ const minForgePollInterval = Duration.seconds(10)
 /**
  * The Coordinator's settings, read from the environment:
  *
- * - `KUNKODO_COORDINATOR_PORT`: HTTP port on 127.0.0.1 (default 7430).
+ * - `KUNKODO_COORDINATOR_PORT`: HTTP port (default 7430).
+ * - `KUNKODO_COORDINATOR_LISTEN_HOST`: bind address (default 127.0.0.1).
+ * - `KUNKODO_COORDINATOR_PUBLIC_ADDRESSES`: additional allowed Host authorities,
+ *   separated by commas. Empty by default.
  * - `KUNKODO_COORDINATOR_ALLOWED_ORIGINS`: additional web origins,
  *   separated by commas. Empty by default.
  * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
@@ -47,6 +64,8 @@ export class CoordinatorConfig extends Context.Service<
   CoordinatorConfig,
   {
     readonly port: number
+    readonly listenHost: string
+    readonly publicAddresses: ReadonlyArray<string>
     readonly allowedOrigins: ReadonlyArray<string>
     readonly dataDir: string
     /** The team's Postgres database, or none for the SQLite file. */
@@ -62,6 +81,13 @@ export class CoordinatorConfig extends Context.Service<
     CoordinatorConfig,
     Effect.gen(function* () {
       const port = yield* Config.Port("KUNKODO_COORDINATOR_PORT").pipe(Config.withDefault(7430))
+      const listenHost = yield* Config.NonEmptyString("KUNKODO_COORDINATOR_LISTEN_HOST").pipe(
+        Config.withDefault(listenAddress)
+      )
+      const publicAddresses = yield* Config.Array(
+        Authority,
+        "KUNKODO_COORDINATOR_PUBLIC_ADDRESSES"
+      ).pipe(Config.withDefault([]))
       const allowedOrigins = yield* Config.Array(
         AllowedOrigin,
         "KUNKODO_COORDINATOR_ALLOWED_ORIGINS"
@@ -84,6 +110,8 @@ export class CoordinatorConfig extends Context.Service<
       ).pipe(Config.withDefault({}))
       return CoordinatorConfig.of({
         port,
+        listenHost,
+        publicAddresses,
         allowedOrigins,
         dataDir,
         databaseUrl,

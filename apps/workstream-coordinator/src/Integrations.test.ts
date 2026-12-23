@@ -66,6 +66,8 @@ const configAt = (dataDir: string) =>
     CoordinatorConfig,
     CoordinatorConfig.of({
       port: 0,
+      listenHost: "127.0.0.1",
+      publicAddresses: [],
       allowedOrigins: [],
       dataDir,
       databaseUrl: undefined,

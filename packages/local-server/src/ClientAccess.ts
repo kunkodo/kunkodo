@@ -3,6 +3,9 @@ import {
   type AccessChallenge,
   type AccessProofService,
   type AccessService,
+  type AccessKey,
+  type MachineId,
+  type MemberId,
   accessKey,
   challengeLifetime,
   makeNonce,
@@ -12,6 +15,7 @@ import {
 import { Clock, Context, Duration, Effect, Layer, type Redacted } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { SqlClient } from "effect/sql"
+import type { MachinePrincipal } from "./ConnectionPrincipal.ts"
 
 /**
  * How many challenges can wait for their proof at a time. Asking for one needs
@@ -25,6 +29,11 @@ const mostChallenges = 1024
 export interface AccessOptions {
   readonly capacity?: number
   readonly lifetime?: Duration.Input
+  readonly machineCredential?: (
+    id: MachineId
+  ) => Effect.Effect<
+    { readonly memberId: MemberId; readonly secret: Redacted.Redacted<string> } | undefined
+  >
 }
 
 /**
@@ -50,6 +59,11 @@ export class ClientAccess extends Context.Service<
       clientNonce: string,
       legacy?: boolean
     ) => Effect.Effect<AccessChallenge>
+    readonly machineChallenge: (
+      authority: string,
+      clientNonce: string,
+      id: MachineId
+    ) => Effect.Effect<AccessChallenge | undefined>
     /**
      * Whether a client proved that it has the token, over a nonce that was
      * made here, not too long ago, and has not been presented before. A nonce
@@ -58,7 +72,7 @@ export class ClientAccess extends Context.Service<
     readonly admits: (
       authority: string,
       presented: { readonly nonce: string; readonly proof: string }
-    ) => Effect.Effect<"admitted" | "unknown" | "wrong">
+    ) => Effect.Effect<"admitted" | "unknown" | "wrong" | MachinePrincipal>
   }
 >()("kunkodo/local-server/ClientAccess") {
   /** For a token that is known, as a test's is. Needs a `Mac` and a `SecureRandom`. */
@@ -84,27 +98,62 @@ export class ClientAccess extends Context.Service<
         // By the clock that only runs forward, in nanoseconds. Setting the time
         // of day back would give a nonce more time, and put those made after
         // it ahead of it in that order.
-        const waiting = new Map<string, { expires: bigint; proofService: AccessProofService }>()
+        const waiting = new Map<
+          string,
+          {
+            expires: bigint
+            authority: string
+            proofService: AccessProofService
+            machine: MachinePrincipal | undefined
+          }
+        >()
 
-        const challenge = Effect.fn("ClientAccess.challenge")(
-          function* (authority: string, clientNonce: string, legacy = false) {
-            const proofService =
-              legacy && service === "agent-manager" ? "legacy-agent-manager" : service
+        const issue = Effect.fn("ClientAccess.issue")(
+          function* (
+            authority: string,
+            clientNonce: string,
+            proofService: AccessProofService,
+            proofKey: AccessKey,
+            machine: MachinePrincipal | undefined
+          ) {
             const serverNonce = yield* makeNonce
             // HMAC with a key that was made for it does not fail.
             const proof = yield* Effect.orDie(
-              proveServer(proofService, key, { authority, clientNonce, serverNonce })
+              proveServer(proofService, proofKey, { authority, clientNonce, serverNonce })
             )
             const now = yield* Clock.monotonicTimeNanos
             for (const [nonce, { expires }] of waiting) {
               if (expires > now && waiting.size < capacity) break
               waiting.delete(nonce)
             }
-            waiting.set(serverNonce, { expires: now + lifetime, proofService })
+            waiting.set(serverNonce, { expires: now + lifetime, authority, proofService, machine })
             return { nonce: serverNonce, proof }
           },
           Effect.provideService(Mac.Mac, mac),
           Effect.provideService(SecureRandom.SecureRandom, random)
+        )
+
+        const challenge = (authority: string, clientNonce: string, legacy = false) =>
+          issue(
+            authority,
+            clientNonce,
+            legacy && service === "agent-manager" ? "legacy-agent-manager" : service,
+            key,
+            undefined
+          )
+
+        const machineChallenge = Effect.fn("ClientAccess.machineChallenge")(
+          function* (authority: string, clientNonce: string, machineId: MachineId) {
+            const credential = yield* options.machineCredential?.(machineId) ?? Effect.undefined
+            if (credential === undefined) return undefined
+            const proofKey = yield* accessKey(credential.secret).pipe(Effect.orDie)
+            return yield* issue(authority, clientNonce, service, proofKey, {
+              type: "machine",
+              machineId,
+              memberId: credential.memberId
+            })
+          },
+          Effect.provideService(Mac.Mac, mac)
         )
 
         const admits = Effect.fn("ClientAccess.admits")(
@@ -117,32 +166,45 @@ export class ClientAccess extends Context.Service<
             if (pending === undefined || pending.expires <= (yield* Clock.monotonicTimeNanos)) {
               return "unknown" as const
             }
+            if (pending.authority !== authority) return "wrong" as const
+            let proofKey = key
+            if (pending.machine !== undefined) {
+              const credential = yield* (
+                options.machineCredential?.(pending.machine.machineId) ?? Effect.undefined
+              )
+              if (credential?.memberId !== pending.machine.memberId) return "unknown" as const
+              proofKey = yield* accessKey(credential.secret).pipe(Effect.orDie)
+            }
             const proved = yield* Effect.orDie(
               verifyClient(
                 pending.proofService,
-                key,
+                proofKey,
                 { authority, serverNonce: presented.nonce },
                 presented.proof
               )
             )
-            return proved ? ("admitted" as const) : ("wrong" as const)
+            return proved ? (pending.machine ?? ("admitted" as const)) : ("wrong" as const)
           },
           Effect.provideService(Mac.Mac, mac)
         )
 
-        return ClientAccess.of({ challenge, admits })
+        return ClientAccess.of({ challenge, machineChallenge, admits })
       })
     )
 
   /** Supply the database after it has taken its exclusive lock. */
-  static readonly layer = <R>(service: AccessService, directory: Effect.Effect<string, never, R>) =>
+  static readonly layer = <R>(
+    service: AccessService,
+    directory: Effect.Effect<string, never, R>,
+    options?: AccessOptions
+  ) =>
     Layer.unwrap(
       Effect.gen(function* () {
         // The process that holds the lock owns the token file. A second start
         // fails before it can replace the token that the first one checks.
         yield* SqlClient.SqlClient
         const token = yield* ensureClientToken(yield* directory)
-        return ClientAccess.layerWith(service, token)
+        return ClientAccess.layerWith(service, token, options)
       })
     ).pipe(Layer.provide(Mac.layerWebCrypto.pipe(Layer.provideMerge(SecureRandom.layerWebCrypto))))
 }

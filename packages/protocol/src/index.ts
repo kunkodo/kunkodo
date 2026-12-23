@@ -33,3 +33,4 @@ export * from "./LinkRecognition.ts"
 
 export * from "./WorkflowRun.ts"
 export * from "./WorkflowComment.ts"
+export * from "./Team.ts"

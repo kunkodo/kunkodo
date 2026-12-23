@@ -60,13 +60,14 @@ const takeLock = Effect.gen(function* () {
  * That this process alone does its Coordinator's work (team-coordinator 0002).
  * Only one process may:
  *
- * - run the migrations;
+ * - run the migrations and initialise membership or write the bootstrap code;
  * - poll the forges and keep what it learned of their limits
  *   (`Integrations`, `ForgeHttp`), and hold their tokens and the Jira sites
  *   (`ForgeTokens`, `JiraSites`), which are in its data directory and memory;
  * - wake the change feed, whose subscribers it holds in memory (`ChangeFeed`);
  * - check proofs, since the nonces of the challenges are in memory
- *   (`ClientAccess` in `@kunkodo/local-server`).
+ *   (`ClientAccess` in `@kunkodo/local-server`);
+ * - close sockets when a machine is revoked (`MachineConnections`).
  *
  * Each says so where it is done. To run several on one database, each has to
  * move out of the process first (team-coordinator's backlog).

@@ -1,7 +1,6 @@
 import {
   type AgentEventKind,
   agentEventKinds,
-  type Author,
   ChangeCursor,
   canonicalItemUrl,
   CheckerSubscriptionForbidden,
@@ -51,7 +50,7 @@ import { type EventRow, type KnownTarget, makeEventRows, SubscriptionRow } from 
 import { type ForgeActor, ForgeReading, StaleForgeReading } from "./ForgeReading.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { type Idempotency, makeWrites } from "./Keyed.ts"
+import { type Idempotency, makeWrites, resolveAuthor, type WriteAuthor } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 import { type Enablement, makeWorkflowRows } from "./WorkflowRows.ts"
 
@@ -132,7 +131,7 @@ export class EventStore extends Context.Service<
       input: {
         readonly sessionId: SessionId
         readonly target: SubscriptionTargetInput
-        readonly createdBy: Author
+        readonly createdBy: WriteAuthor
       }
     ): Effect.Effect<
       WrittenSubscription,
@@ -190,7 +189,7 @@ export class EventStore extends Context.Service<
       input: EnablementChange & {
         readonly version: number
         readonly workstreamId: WorkstreamId
-        readonly createdBy: Author
+        readonly createdBy: WriteAuthor
       }
     ): Effect.Effect<
       WrittenWorkflowSubscription,
@@ -221,7 +220,7 @@ export class EventStore extends Context.Service<
     dismissEvent(
       idempotency: Idempotency,
       eventId: EventId,
-      by: Author
+      by: WriteAuthor
     ): Effect.Effect<
       WrittenEvent,
       EventNotFound | EventDeliveryConflict | IdempotencyKeyReused | StoreError
@@ -339,7 +338,7 @@ export class EventStore extends Context.Service<
         input: {
           readonly sessionId: SessionId
           readonly target: SubscriptionTargetInput
-          readonly createdBy: Author
+          readonly createdBy: WriteAuthor
         }
       ) =>
         keyed(
@@ -349,7 +348,12 @@ export class EventStore extends Context.Service<
           Effect.gen(function* () {
             const target = yield* resolveTarget(input.sessionId, input.target)
             const now = yield* Clock.currentTimeMillis
-            return yield* rows.subscribe(input.sessionId, target, input.createdBy, now)
+            return yield* rows.subscribe(
+              input.sessionId,
+              target,
+              yield* resolveAuthor(input.createdBy),
+              now
+            )
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.Subscribe")))
 
@@ -424,7 +428,7 @@ export class EventStore extends Context.Service<
         input: EnablementChange & {
           readonly version: number
           readonly workstreamId: WorkstreamId
-          readonly createdBy: Author
+          readonly createdBy: WriteAuthor
         }
       ) =>
         keyed(
@@ -484,7 +488,12 @@ export class EventStore extends Context.Service<
             }
             if (live !== undefined) yield* rows.end(live, "workflow_moved", now)
             return {
-              ...(yield* rows.follow(subscriber, target, input.createdBy, now)),
+              ...(yield* rows.follow(
+                subscriber,
+                target,
+                yield* resolveAuthor(input.createdBy),
+                now
+              )),
               revision
             }
           })
@@ -604,7 +613,7 @@ export class EventStore extends Context.Service<
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.ReportWorkflowEventDelivery")))
 
-      const dismissEvent = (idempotency: Idempotency, eventId: EventId, by: Author) =>
+      const dismissEvent = (idempotency: Idempotency, eventId: EventId, by: WriteAuthor) =>
         keyed(
           "DismissEvent",
           WrittenEvent,
@@ -617,7 +626,11 @@ export class EventStore extends Context.Service<
               return yield* new EventDeliveryConflict({ eventId, delivery: delivery.type })
             }
             const at = yield* Clock.currentTimeMillis
-            return yield* rows.setDelivery(row, { type: "dismissed", at, by }, at)
+            return yield* rows.setDelivery(
+              row,
+              { type: "dismissed", at, by: yield* resolveAuthor(by) },
+              at
+            )
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.DismissEvent")))
 

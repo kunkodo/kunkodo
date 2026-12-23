@@ -87,7 +87,7 @@ export class AgentManagerProbe extends Context.Service<
       const withClient = <A, E>(
         token: Redacted.Redacted<string>,
         use: (
-          client: Pick<typeof AgentManagerClient.Service, "Health" | "Shutdown">
+          client: Pick<typeof CoordinatorClient.Service, "Health" | "Shutdown">
         ) => Effect.Effect<A, E>
       ) =>
         Effect.gen(function* () {

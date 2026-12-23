@@ -19,6 +19,8 @@ it.effect("reads the local port, origin allowlist, data directory and engineer",
   Effect.gen(function* () {
     assert.deepStrictEqual(yield* read({ KUNKODO_DATA_DIR: "/data" }), {
       port: 7430,
+      listenHost: "127.0.0.1",
+      publicAddresses: [],
       allowedOrigins: [],
       dataDir: "/data/workstream-coordinator",
       databaseUrl: undefined,
@@ -30,6 +32,8 @@ it.effect("reads the local port, origin allowlist, data directory and engineer",
       yield* read({
         KUNKODO_DATA_DIR: "/elsewhere",
         KUNKODO_COORDINATOR_PORT: "7431",
+        KUNKODO_COORDINATOR_LISTEN_HOST: "0.0.0.0",
+        KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: "team.example,other.example:8443",
         KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "https://client.example,kunkodo://app",
         KUNKODO_ENGINEER_NAME: "Ada Lovelace",
         KUNKODO_FORGE_POLL_INTERVAL: "5 minutes",
@@ -38,6 +42,8 @@ it.effect("reads the local port, origin allowlist, data directory and engineer",
       }),
       {
         port: 7431,
+        listenHost: "0.0.0.0",
+        publicAddresses: ["team.example", "other.example:8443"],
         allowedOrigins: ["https://client.example", "kunkodo://app"],
         dataDir: "/elsewhere/workstream-coordinator",
         databaseUrl: undefined,
@@ -49,6 +55,26 @@ it.effect("reads the local port, origin allowlist, data directory and engineer",
         }
       }
     )
+  })
+)
+
+it.effect("refuses public addresses that cannot be the Host of a team request", () =>
+  Effect.gen(function* () {
+    for (const authority of [
+      "https://example.com",
+      "host/path",
+      "localhost:9999",
+      "team.example:0"
+    ]) {
+      const error = yield* read({ KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: authority }).pipe(
+        Effect.flip
+      )
+      assert.match(
+        String(error),
+        /Expected an authority|Expected a canonical public host/,
+        authority
+      )
+    }
   })
 )
 

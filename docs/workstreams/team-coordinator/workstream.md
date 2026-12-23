@@ -79,6 +79,15 @@ Recorded as the epic goes, for the operator's review at the end:
 - **The database's URL** (0013): one form, credentials only before the `@`, and
   a refusal that never repeats it.
 
+- **The shared guard and database locks** (0014): the Coordinator's listener and
+  public authorities, connection principals and revocation, with the Agent
+  Manager's local protocol retained. Supersedes
+  workstream-coordinator-core 0009.
+- **The store and member idempotency scopes** (0015): supersedes 0011, restating
+  the store with per-member keys and transactional permission checks.
+- **Enrolment and membership** (0016): bootstrap, one-time invite receipts,
+  transactional roles and the last active admin.
+
 ## Steps
 
 1. **Records and housekeeping:** these records; the other workstreams' lines on

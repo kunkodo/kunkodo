@@ -16,6 +16,7 @@ import {
   EntryId,
   IdempotencyKey,
   ManagerId,
+  MemberId,
   ProjectId,
   SessionId,
   ToolCallId,
@@ -267,7 +268,8 @@ export type Workstream = typeof Workstream.Type
  */
 export const Author = Schema.Struct({
   type: openEnum(["person", "agent", "workflow"]),
-  name: DisplayName.check(wellFormed)
+  name: DisplayName.check(wellFormed),
+  memberId: Schema.optionalKey(MemberId)
 })
 export type Author = typeof Author.Type
 

@@ -1,11 +1,17 @@
 import { JiraSites } from "./JiraSites.ts"
-import { HideDefects, Shutdown } from "@kunkodo/local-server"
-import { ClientCoordinatorRpcs, ManagerCoordinatorRpcs } from "@kunkodo/protocol"
-import { Effect } from "effect"
+import { ConnectionPrincipal, HideDefects, type Principal, Shutdown } from "@kunkodo/local-server"
+import {
+  type Author,
+  ClientCoordinatorRpcs,
+  ManagerCoordinatorRpcs,
+  StoreError,
+  TeamAccessDenied
+} from "@kunkodo/protocol"
+import { Effect, Option } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
-import { CoordinatorConfig } from "./CoordinatorConfig.ts"
+import { TeamStore } from "./TeamStore.ts"
 import { EventStore } from "./EventStore.ts"
 import { Integrations } from "./Integrations.ts"
 import type { Idempotency } from "./WorkstreamStore.ts"
@@ -26,18 +32,29 @@ const healthOf = Effect.map(
 export const ClientServerRpcs = ClientCoordinatorRpcs.middleware(HideDefects)
 export const ManagerServerRpcs = ManagerCoordinatorRpcs.middleware(HideDefects)
 
-const engineerKey = (key: string): Idempotency => ({ scope: { client: true }, key })
-
-/** The person the Coordinator is configured for. */
-const configuredEngineer = Effect.map(
-  CoordinatorConfig,
-  ({ engineerName }) => ({ type: "person", name: engineerName }) as const
+const principal = Effect.serviceOption(ConnectionPrincipal).pipe(
+  Effect.flatMap(
+    Option.match({
+      // A proof is required even if an RPC server was wired without its guard.
+      onNone: () => Effect.fail(new TeamAccessDenied({ reason: "member_required" })),
+      onSome: Effect.succeed
+    })
+  )
 )
 
-/**
- * Handlers for the client ↔ Coordinator RPC group: the engineer's. What they
- * write is authored by the person the Coordinator is configured for.
- */
+const memberRefused = () => new StoreError({ message: "An active Coordinator member is required." })
+
+const memberOf = (team: typeof TeamStore.Service, who: Principal) =>
+  team.actor(who).pipe(Effect.catchTag("TeamAccessDenied", () => Effect.fail(memberRefused())))
+
+const authorOf = (team: typeof TeamStore.Service, who: Principal) =>
+  Effect.map(memberOf(team, who), ({ id, name }): Author => ({
+    type: "person",
+    name,
+    memberId: id
+  }))
+
+/** The client group's writes belong to the member authenticated at upgrade. */
 export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
   Effect.gen(function* () {
     const shutdown = yield* Shutdown
@@ -47,41 +64,76 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
     const feed = yield* ChangeFeed
     const integrations = yield* Integrations
     const workflows = yield* WorkflowStore
-    const engineer = yield* configuredEngineer
+    const team = yield* TeamStore
+    const asMember = <A, E>(
+      key: string,
+      call: (
+        idempotency: Idempotency,
+        author: Effect.Effect<Author, StoreError>
+      ) => Effect.Effect<A, E>
+    ) =>
+      Effect.gen(function* () {
+        const who = yield* principal.pipe(Effect.mapError(memberRefused))
+        const { id } = yield* memberOf(team, who)
+        return yield* call(
+          { scope: { member: id }, key, authorize: Effect.asVoid(memberOf(team, who)) },
+          authorOf(team, who)
+        )
+      })
     return ClientServerRpcs.of({
       Health: yield* healthOf,
-      Shutdown: () => Effect.as(shutdown.request, {}),
+      Shutdown: () =>
+        Effect.gen(function* () {
+          const who = yield* principal
+          if (who.type !== "local") return yield* new TeamAccessDenied({ reason: "local_required" })
+          return yield* Effect.as(shutdown.request, {})
+        }),
+      ListMembers: () => Effect.flatMap(principal, team.list),
+      Invite: ({ idempotencyKey, name }) =>
+        Effect.flatMap(principal, (who) => team.invite(who, idempotencyKey, name)),
+      ChangeMemberRole: ({ idempotencyKey, memberId, role }) =>
+        Effect.flatMap(principal, (who) => team.changeRole(who, idempotencyKey, memberId, role)),
+      RevokeMachine: ({ idempotencyKey, machineId }) =>
+        Effect.flatMap(principal, (who) => team.revokeMachine(who, idempotencyKey, machineId)),
+      RevokeMember: ({ idempotencyKey, memberId }) =>
+        Effect.flatMap(principal, (who) => team.revokeMember(who, idempotencyKey, memberId)),
+      RenameSelf: ({ idempotencyKey, name }) =>
+        Effect.flatMap(principal, (who) => team.rename(who, idempotencyKey, name)),
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
       GetWorkstream: ({ workstreamId }) => store.getWorkstream(workstreamId),
       CreateWorkstream: ({ idempotencyKey, ...input }) =>
-        store.createWorkstream(engineerKey(idempotencyKey), input),
+        asMember(idempotencyKey, (key) => store.createWorkstream(key, input)),
       UpdateWorkstream: ({ idempotencyKey, ...edit }) =>
-        store.updateWorkstream(engineerKey(idempotencyKey), edit),
+        asMember(idempotencyKey, (key) => store.updateWorkstream(key, edit)),
       ListEntries: ({ workstreamId }) =>
         Effect.map(store.listEntries(workstreamId), (entries) => ({ entries })),
       WriteEntry: ({ workstreamId, entry, idempotencyKey, seenThrough, tellAgent }) =>
-        store.writeEntry(engineerKey(idempotencyKey), {
-          workstreamId,
-          author: engineer,
-          body: entry,
-          ...(seenThrough === undefined ? {} : { seenThrough }),
-          ...(tellAgent === undefined ? {} : { tellAgent })
-        }),
+        asMember(idempotencyKey, (key, author) =>
+          store.writeEntry(key, {
+            workstreamId,
+            author,
+            body: entry,
+            ...(seenThrough === undefined ? {} : { seenThrough }),
+            ...(tellAgent === undefined ? {} : { tellAgent })
+          })
+        ),
       AttachSession: ({ sessionId, workstreamId, idempotencyKey }) =>
-        store.attachSession(engineerKey(idempotencyKey), sessionId, workstreamId),
+        asMember(idempotencyKey, (key) => store.attachSession(key, sessionId, workstreamId)),
       DetachSession: ({ sessionId, idempotencyKey }) =>
-        store.detachSession(engineerKey(idempotencyKey), sessionId),
+        asMember(idempotencyKey, (key) => store.detachSession(key, sessionId)),
       FindSessionWorkstream: ({ sessionId }) =>
         Effect.map(store.findSessionWorkstream(sessionId), (workstream) => ({ workstream })),
       Subscribe: ({ sessionId, target, idempotencyKey }) =>
-        events.subscribe(engineerKey(idempotencyKey), { sessionId, target, createdBy: engineer }),
+        asMember(idempotencyKey, (key, createdBy) =>
+          events.subscribe(key, { sessionId, target, createdBy })
+        ),
       // Only a session named is refused as a checker: the engineer names none.
       Unsubscribe: ({ subscriptionId, idempotencyKey }) =>
-        events
-          .unsubscribe(engineerKey(idempotencyKey), subscriptionId)
-          .pipe(Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)),
+        asMember(idempotencyKey, (key) => events.unsubscribe(key, subscriptionId)).pipe(
+          Effect.catchTag("CheckerSubscriptionForbidden", Effect.die)
+        ),
       DismissEvent: ({ eventId, idempotencyKey }) =>
-        events.dismissEvent(engineerKey(idempotencyKey), eventId, engineer),
+        asMember(idempotencyKey, (key, author) => events.dismissEvent(key, eventId, author)),
       SetForgeToken: ({ provider, host, token, email, cloudId }) =>
         Effect.map(
           integrations.setToken({ provider, host }, token, { email, cloudId }),
@@ -109,7 +161,7 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
     const store = yield* WorkstreamStore
     const events = yield* EventStore
     const workflows = yield* WorkflowStore
-    const engineer = yield* configuredEngineer
+    const team = yield* TeamStore
     const jiraSites = yield* JiraSites
     return ManagerServerRpcs.of({
       IsWorkflowItemLinked: ({ workstreamId, address }) =>
@@ -162,7 +214,13 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       WriteWorkflowVersion: ({ idempotencyKey, ...input }) =>
         workflows.writeVersion(idempotencyKey, input),
       SubscribeWorkflow: ({ idempotencyKey, ...input }) =>
-        events.subscribeWorkflow(idempotencyKey, { ...input, createdBy: engineer }),
+        Effect.gen(function* () {
+          const who = yield* principal.pipe(Effect.mapError(memberRefused))
+          return yield* events.subscribeWorkflow(idempotencyKey, {
+            ...input,
+            createdBy: authorOf(team, who)
+          })
+        }),
       EndWorkflowSubscription: ({ idempotencyKey, ...input }) =>
         events.endWorkflowSubscription(idempotencyKey, input),
       ReportWorkflowEventDelivery: ({ idempotencyKey, ...input }) =>

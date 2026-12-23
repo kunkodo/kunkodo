@@ -2,6 +2,8 @@ import { Layer } from "effect"
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
 import { EventStore } from "./EventStore.ts"
+import { MachineConnections } from "./MachineConnections.ts"
+import { TeamStore } from "./TeamStore.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
@@ -14,9 +16,11 @@ import { WorkstreamStore } from "./WorkstreamStore.ts"
 export const StoresLive = Layer.mergeAll(
   WorkstreamStore.layer,
   EventStore.layer,
-  WorkflowStore.layer
+  WorkflowStore.layer,
+  TeamStore.layer
 ).pipe(
   Layer.provideMerge(ChangeFeed.layer),
   Layer.provideMerge(ChangeLog.layer),
-  Layer.provideMerge(IdGenerator.layer)
+  Layer.provideMerge(IdGenerator.layer),
+  Layer.provideMerge(MachineConnections.layer)
 )

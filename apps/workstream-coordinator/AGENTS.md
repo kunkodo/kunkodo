@@ -6,8 +6,8 @@ service holding workstreams. Licensed **FSL-1.1-ALv2** (see `LICENSE`).
 `src/main.ts` runs `CoordinatorLive` with `NodeRuntime.runMain`. It serves
 `ClientCoordinatorRpcs` at `/rpc/client` and `ManagerCoordinatorRpcs` at
 `/rpc/manager`, both over WebSocket. `Health` reports the package version on
-both groups. An authenticated client can ask the process to stop with
-`Shutdown`.
+both groups. A client authenticated with the local token can ask the process to
+stop with `Shutdown`.
 
 - **Store** (`src/WorkstreamStore.ts`): workstreams, entries and sessions in
   them (workstream-coordinator-core 0010–0014). Every write runs in a
@@ -16,13 +16,21 @@ both groups. An authenticated client can ask the process to stop with
   answer, and wakes `ChangeFeed` once committed. Never call a write inside a
   transaction. Entries and changes are never updated or deleted: the migration's
   triggers refuse it.
-- **The engineer and the agents.** The client group writes as the engineer,
-  named by `KUNKODO_ENGINEER_NAME` or the OS user name. The manager group acts
-  for a session, and the agent's limits (0003, 0013) are checked in the store,
-  not only in the Agent Manager. A detach also keeps when the session was last
-  detached (`session_detachments`), which `FindSessionWorkstream` on the manager
-  group answers as `detachedAt` for a session in none, so that its agent can be
-  told why (0028).
+- **Members and machines** (team-coordinator 0003, 0014–0016;
+  `src/TeamStore.ts`, `src/TeamAccess.ts`). Client writes use the authenticated
+  member's name and id, and `member:<id>` scopes their idempotency keys. The
+  solo Coordinator creates its first admin using `KUNKODO_ENGINEER_NAME` or the
+  OS user name. An empty Coordinator with Postgres, a non-default listen host or
+  a public authority writes a private `admin-code` for the first admin.
+  Enrolment exchanges an invitation code for a machine credential. Codes expire
+  after 24 hours and the store keeps them hashed. Membership and machine changes
+  go into the change log in the authorizing transaction, and revocation closes
+  machine sockets after commit.
+- **The Agent Manager.** Its group acts for a session, and the agent's limits
+  (0003, 0013) are checked in the store. A detach also keeps when the session
+  was last detached (`session_detachments`), which `FindSessionWorkstream` on
+  the manager group answers as `detachedAt` for a session in none, so that its
+  agent can be told why (0028).
 - **Checkers** (decision-review 0009, 0025). The Agent Manager declares the
   `checker` role on `AttachStartedSession`. The store keeps it in
   `checker_sessions` across moves and detaches. `WriteSessionCheck` requires
@@ -200,17 +208,21 @@ both groups. An authenticated client can ask the process to stop with
   subscribers with their events and calls, a `subscriber` on every event record,
   `managerId` on `Events`, `workflow_pointer` entries, and `ListJiraSites` and
   `IsWorkflowItemLinked` for the Agent Manager's writes. 0.9.0 is raised once
-  for epic 7 (team-coordinator): `changeLogId` on `Health` and `ReadChanges`.
+  for epic 7 (team-coordinator): `changeLogId` on `Health` and `ReadChanges`,
+  team members and machines with their changes and RPCs, and machine proofs.
 
-- **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
-  specific to the Coordinator. Only the placeholder and challenge are public
-  routes. The desktop origin `kunkodo://app` is allowed, along with origins set
-  in `KUNKODO_COORDINATOR_ALLOWED_ORIGINS` (comma-separated).
+- **Access:** `@kunkodo/local-server` uses proofs specific to the Coordinator.
+  `KUNKODO_COORDINATOR_LISTEN_HOST` defaults to `127.0.0.1`.
+  `KUNKODO_COORDINATOR_PUBLIC_ADDRESSES` is a comma-separated list of additional
+  accepted Host authorities. The placeholder, challenge and enrolment routes are
+  available before proof. The desktop origin `kunkodo://app` is allowed, along
+  with origins set in `KUNKODO_COORDINATOR_ALLOWED_ORIGINS` (comma-separated).
 - **Data:** without a database URL, its SQLite file is in the
   `workstream-coordinator` folder of the Kunkodo data root: the OS app-data
   location, or `KUNKODO_DATA_DIR` (decision 0031, `@kunkodo/data-directory`).
   The directory is private. The Coordinator acquires an exclusive SQLite lock
-  before taking its own `client-token`.
+  before taking its own `client-token`. Two Coordinators on different databases
+  need separate data directories.
 - **Postgres for a team** (team-coordinator 0002, 0011; `src/Postgres.ts`). With
   `KUNKODO_COORDINATOR_DATABASE_URL`, a `postgres://` URL to a database of its
   own, the record is there and not in the SQLite file; the token and the forge

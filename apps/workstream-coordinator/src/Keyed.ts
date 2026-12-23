@@ -1,8 +1,11 @@
 import {
+  type Author,
   type EnablementId,
   IdempotencyKeyReused,
   type IdempotencyKey,
   type ManagerId,
+  type MemberId,
+  type StoreError,
   type SessionId
 } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
@@ -11,12 +14,14 @@ import type { ChangeFeed } from "./ChangeFeed.ts"
 import { ownTransaction } from "./ChangeLog.ts"
 
 /**
- * Where an idempotency key belongs: the engineer's writes, through the client
- * group, or those made for one session or one enabled workflow, through the
+ * Where an idempotency key belongs: a member's writes through the client
+ * group, or those made for one session or one enabled workflow through the
  * Agent Manager's: an enabled workflow's by the Agent Manager that names it
  * too, so that no other gets its answers.
  */
 export type KeyScope =
+  | { readonly member: MemberId }
+  // The old scope is used by migration fixtures for writes made before members.
   | { readonly client: true }
   | { readonly session: SessionId }
   | { readonly enablement: EnablementId; readonly managerId: ManagerId }
@@ -24,14 +29,23 @@ export type KeyScope =
 export interface Idempotency {
   readonly scope: KeyScope
   readonly key: IdempotencyKey
+  readonly authorize?: Effect.Effect<void, StoreError>
 }
+
+/** The store reads a member's author name inside the transaction that uses it. */
+export type WriteAuthor = Author | Effect.Effect<Author, StoreError>
+
+export const resolveAuthor = (author: WriteAuthor) =>
+  Effect.isEffect(author) ? author : Effect.succeed(author)
 
 const scopeName = (scope: KeyScope) =>
   "session" in scope
     ? `session:${scope.session}`
     : "enablement" in scope
       ? `enablement:${scope.enablement}:${scope.managerId}`
-      : "client"
+      : "member" in scope
+        ? `member:${scope.member}`
+        : "client"
 
 /**
  * How the stores write (workstream-coordinator-core 0012): each write in a
@@ -74,8 +88,9 @@ export const makeWrites = (
   const keyed = <A, I, E, R>(
     operation: string,
     response: Schema.Codec<A, I>,
-    { scope, key }: Idempotency,
-    write: Effect.Effect<A, E, R>
+    { scope, key, authorize }: Idempotency,
+    write: Effect.Effect<A, E, R>,
+    permit?: Effect.Effect<void, E, R>
   ) => {
     const json = Schema.fromJsonString(response)
     const scoped = { scope: scopeName(scope), key }
@@ -85,6 +100,8 @@ export const makeWrites = (
       // It runs only once the transaction has committed, even if
       // releasing the connection then fails.
       yield* sql.afterCommit(feed.wake)
+      if (authorize !== undefined) yield* authorize
+      if (permit !== undefined) yield* permit
       const found = yield* findKey(scoped)
       if (Option.isSome(found)) {
         if (found.value.operation !== operation) {

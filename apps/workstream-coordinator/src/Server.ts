@@ -1,10 +1,8 @@
 import { NodeServices } from "@effect/platform-node"
 import {
-  ChallengeRoute,
-  ClientAccess,
-  connectionGuard,
+  MachineChallengeRoute,
   HideDefects,
-  layerLoopbackHttp,
+  layerHttp,
   placeholderHtml,
   placeholderPage,
   SensitiveHeaders,
@@ -20,6 +18,7 @@ import { ForgeTokens } from "./ForgeTokens.ts"
 import { Integrations } from "./Integrations.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { SingleProcess } from "./SingleProcess.ts"
+import { Access, coordinatorGuard, EnrollmentRoute } from "./TeamAccess.ts"
 import { StoresLive } from "./Stores.ts"
 import {
   ClientRpcHandlersLive,
@@ -43,12 +42,8 @@ const RpcRoutes = Layer.mergeAll(
   }).pipe(Layer.provide(ManagerRpcHandlersLive))
 ).pipe(Layer.provide([HideDefects.layer(serviceName), RpcSerialization.layerJson]))
 
-const HttpLive = Layer.unwrap(Effect.map(CoordinatorConfig, ({ port }) => layerLoopbackHttp(port)))
-
-const Guard = Layer.unwrap(
-  Effect.map(CoordinatorConfig, ({ allowedOrigins }) =>
-    connectionGuard(serviceName, allowedOrigins)
-  )
+const HttpLive = Layer.unwrap(
+  Effect.map(CoordinatorConfig, ({ port, listenHost }) => layerHttp(listenHost, port))
 )
 
 const PlaceholderPage = placeholderPage(
@@ -63,10 +58,7 @@ const IntegrationsLive = Integrations.layer.pipe(
 // The database is locked and migrated before the token is taken. The nonces of
 // its challenges are in memory: a proof is good only in the process that
 // issued its nonce (`SingleProcess`).
-const AccessLive = ClientAccess.layer(
-  "workstream-coordinator",
-  Effect.map(CoordinatorConfig, ({ dataDir }) => dataDir)
-).pipe(
+const AccessLive = Access.pipe(
   Layer.provideMerge(
     IntegrationsLive.pipe(
       Layer.provideMerge(StoresLive),
@@ -79,7 +71,13 @@ const AccessLive = ClientAccess.layer(
 
 /** Takes the port, locks a SQLite database, migrates it, and then takes the token. */
 const ServerLive = HttpRouter.serve(
-  Layer.mergeAll(Guard, ChallengeRoute, PlaceholderPage, RpcRoutes)
+  Layer.mergeAll(
+    coordinatorGuard(serviceName),
+    MachineChallengeRoute,
+    EnrollmentRoute,
+    PlaceholderPage,
+    RpcRoutes
+  )
 ).pipe(
   Layer.provide(AccessLive),
   Layer.provide(HttpLive),

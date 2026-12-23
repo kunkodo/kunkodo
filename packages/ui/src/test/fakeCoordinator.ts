@@ -255,6 +255,12 @@ export const coordinatorStore = (
   const handlers: Handlers = {
     Health: () => Effect.die("Not faked"),
     Shutdown: () => Effect.die("Not faked"),
+    ListMembers: () => Effect.die("Not faked"),
+    Invite: () => Effect.die("Not faked"),
+    ChangeMemberRole: () => Effect.die("Not faked"),
+    RevokeMachine: () => Effect.die("Not faked"),
+    RevokeMember: () => Effect.die("Not faked"),
+    RenameSelf: () => Effect.die("Not faked"),
     Subscribe: ({ sessionId, target, idempotencyKey }) =>
       once("Subscribe", idempotencyKey, () =>
         Effect.gen(function* () {

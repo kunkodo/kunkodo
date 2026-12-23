@@ -3,6 +3,7 @@ import { unknownType } from "./Extensible.ts"
 import { ForgeItemMetadata } from "./Forge.ts"
 import { ChangeLogId, SessionId, WorkstreamId } from "./Ids.ts"
 import { Timestamp } from "./Session.ts"
+import { Invitation, Machine, Member } from "./Team.ts"
 import { EventRecord, Subscription } from "./Subscription.ts"
 import { Workflow, WorkflowVersion } from "./Workflow.ts"
 import { Attachment, Entry, Workstream } from "./Workstream.ts"
@@ -42,7 +43,10 @@ const KnownChange = Schema.Union([
     version: WorkflowVersion
   }),
   // A forge item was read anew: what the Coordinator now knows of it (0004).
-  Schema.Struct({ type: Schema.Literal("forge_item"), metadata: ForgeItemMetadata })
+  Schema.Struct({ type: Schema.Literal("forge_item"), metadata: ForgeItemMetadata }),
+  Schema.Struct({ type: Schema.Literal("member"), member: Member }),
+  Schema.Struct({ type: Schema.Literal("machine"), machine: Machine }),
+  Schema.Struct({ type: Schema.Literal("invitation"), invitation: Invitation })
 ])
 
 /**

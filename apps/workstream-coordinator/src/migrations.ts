@@ -459,6 +459,45 @@ export const migrationSteps = {
       .uuidV7()
       .pipe(Effect.flatMap(Schema.decodeEffect(ChangeLogId)), Effect.orDie)
     yield* sql`INSERT INTO change_log (id) VALUES (${id})`
+    yield* sql`
+      CREATE TABLE members (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+        created BIGINT NOT NULL,
+        revoked BIGINT
+      )
+    `
+    yield* sql`
+      CREATE TABLE local_member (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        member_id TEXT NOT NULL REFERENCES members(id)
+      )
+    `
+    yield* sql`
+      CREATE TABLE machines (
+        id TEXT PRIMARY KEY NOT NULL,
+        member_id TEXT NOT NULL REFERENCES members(id),
+        manager_id TEXT,
+        label TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        created BIGINT NOT NULL,
+        revoked BIGINT
+      )
+    `
+    yield* sql`CREATE INDEX machines_by_member ON machines (member_id)`
+    yield* sql`
+      CREATE TABLE invitations (
+        id TEXT PRIMARY KEY NOT NULL,
+        code_hash TEXT NOT NULL UNIQUE,
+        name TEXT,
+        member_id TEXT REFERENCES members(id),
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+        created BIGINT NOT NULL,
+        expires BIGINT NOT NULL,
+        used BIGINT
+      )
+    `
     // INTEGER is 32 bits on Postgres and 64 on SQLite, and a cursor is a
     // number as large as the protocol's. Each foreign key is checked anew.
     yield* sql.onDialectOrElse({
