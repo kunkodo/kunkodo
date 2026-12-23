@@ -271,11 +271,20 @@ for (const { type, method, before, act, after } of cases) {
     it.effect("is unconfirmed after a store error, and the feed can settle it", () =>
       Effect.gen(function* () {
         const { store } = prepared(before)
+        const failure = new StoreError({ message: "Disk." })
         const workflows = yield* started(store, {
-          [method]: () => Effect.fail(new StoreError({ message: "Disk." }))
+          [method]: () => Effect.fail(failure)
         })
-        const { status, key } = yield* Effect.tryPromise(() => act(workflows))
+        const unconfirmed = yield* Effect.tryPromise(() => act(workflows))
+        const { status, key } = unconfirmed
         assert.strictEqual(status, "sent-but-unconfirmed")
+        assert.deepStrictEqual(
+          unconfirmed.status === "sent-but-unconfirmed" && unconfirmed.cause,
+          failure
+        )
+        // The cause stays once the action's timer is stopped.
+        for (let n = 0; n < 50; n++) yield* Effect.yieldNow
+        assert.deepStrictEqual(workflows.actions.getSnapshot(), [unconfirmed])
         if (type === "start") {
           // A run names the request that started it, and this is another's.
           yield* applied(workflows, store.publish({ type: "run", run: run(2) }))
@@ -504,7 +513,7 @@ it.effect("sends nothing without a live feed, and ends its wait when the feed st
   })
 )
 
-it("shows an enablement as asked for only while the reply is awaited", () => {
+it("shows an enablement as asked for only while it awaits confirmation", () => {
   const row = { ...enablement(1, { declinedVersion: 2 }), cursor: 1 }
   const choice = { enablementId: enablementId(1), expectedVersion: 1, version: 3 }
   const accept = { type: "choose-version", input: { ...choice, accept: true }, key: "a" } as const

@@ -49,8 +49,9 @@ keeps write tokens.
 - **The same request again is the same action** while the first is being sent or
   is unconfirmed, with the key it had. So a double click, or Start again after a
   lost reply, makes one run. Nothing is retried without the engineer.
-- **An enablement is shown as asked for only while the reply is awaited.** An
-  unconfirmed disable shows it as the feed has it, still enabled.
+- **An enablement is shown as asked for while the action awaits confirmation:**
+  the reply and then the feed, within the same 15 seconds. An unconfirmed
+  disable shows it as the feed has it, still enabled.
 - **Write tokens** use the code of the Coordinator's token calls, over the Agent
   Manager's: one change per host at a time, the list read when a view opens, on
   a reconnect and after each change, and a token in the call that sends it and

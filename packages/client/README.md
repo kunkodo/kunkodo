@@ -208,7 +208,7 @@ run, also while it is `sending`. An unconfirmed one turns `confirmed` once the
 feed shows it. A start's run has the action's `key` in its trigger. `retry(key)`
 sends exactly what was submitted, and `dismiss(key)` puts an outcome away. Pass
 an enablement through `withPendingEnablement` to show what was asked for while
-the reply is awaited.
+it awaits confirmation.
 
 `client.writeTokens` lists, sets and removes this Agent Manager's write tokens
 as the integration calls above do the Coordinator's: call `open()` while a view

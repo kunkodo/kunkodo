@@ -109,8 +109,9 @@ function sameAction(left: WorkflowAction, right: WorkflowAction) {
 }
 
 /**
- * An enablement as the engineer has asked for it while the reply is awaited.
- * Without one it is shown as the feed has it: a workflow must not look disabled
+ * An enablement as the engineer has asked for it while the action awaits its
+ * confirmation: the reply, then the feed, within their one deadline. Once
+ * unconfirmed it is shown as the feed has it: a workflow must not look disabled
  * when it may still run.
  */
 export function withPendingEnablement(
@@ -269,9 +270,10 @@ export function workflowActions(
     const timer = new AbortController()
     const giveUp = () => {
       request.abort()
-      if (!current()) return
+      // It runs too as its timer is stopped, with nothing left to give up on.
+      if (!current() || (attempt.ended && attempt.state.status !== "sending")) return
       attempt.ended = true
-      if (attempt.state.status !== "confirmed" && attempt.state.status !== "failed") conclude()
+      conclude()
     }
     void runtime
       .runPromise(Effect.sleep("15 seconds"), { signal: timer.signal })
