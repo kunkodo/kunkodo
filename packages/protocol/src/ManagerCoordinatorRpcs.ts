@@ -469,8 +469,8 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // again for another version, its live subscription becomes that version's;
   // for another workstream, it ends as `workflow_moved` and a new one is made.
   // For what it follows already, it answers with that subscription, its last
-  // cursor and the revision as it is. An enablement keeps its Agent Manager
-  // and its workflow for good.
+  // cursor and the revision as it is. An enablement keeps its machine and its
+  // workflow for good; the Agent Manager's name is only recorded.
   Rpc.make("SubscribeWorkflow", {
     payload: {
       ...enablementChangeFields,
@@ -519,8 +519,8 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // enablement may have been disabled meanwhile, or follow nothing: the write
   // was made all the same. What was done must be something that is done to
   // such an item (`WorkflowActionNotOnItem`), and the enablement the run's
-  // Agent Manager's and of the workflow (`EnablementMismatch`); one not seen
-  // before is theirs from then on.
+  // machine's and of the workflow (`EnablementMismatch`); one not seen before is
+  // that machine's from then on.
   Rpc.make("WriteWorkflowPointer", {
     payload: WriteWorkflowPointerInput,
     success: Written,

@@ -148,6 +148,16 @@ Each service's version is raised once for the epic: the Agent Manager from
 
 ## Backlog
 
+- **An orphaned enablement** (0017): when an Agent Manager's database is
+  replaced, its old enablements stay subscribed at the Coordinator; each later
+  event in that workstream is streamed and settled `workflow_disabled`, for
+  good. Only `EndWorkflowSubscription` ends one. End them when the machine's
+  Agent Manager reports which enablements it has, or let an admin end them.
+- **A first subscription taken for a restore** (0021): a subscription confirmed
+  between a reader's `Health` and its `resume`, on its first connection to a
+  log, looks like a cursor past the head; both readers start again from 0 with a
+  false warning. Give `resume` the cursor as it was before `Health`, as
+  `checkEnd` has.
 - **A sole admin can revoke their only machine** (0016). Define how to recover
   remote admin access after this happens.
 
