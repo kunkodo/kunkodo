@@ -3,6 +3,8 @@ import { Effect, Schema } from "effect"
 import { SessionId } from "./Ids.ts"
 import {
   maxTranscriptBatch,
+  maxTranscriptBatchBytes,
+  transcriptBatchBytes,
   maxTranscriptUpdateBytes,
   TranscriptUpdate,
   UploadTranscriptInput
@@ -31,7 +33,7 @@ it.effect("bounds a batch by count and UTF-8 bytes per update, including JSON es
       sessionUpdate: "notice",
       severity: "warning",
       title: "A",
-      description: '🧪"\\'.repeat(maxTranscriptUpdateBytes / 16)
+      description: '🧪"\\'.repeat(maxTranscriptUpdateBytes / 128)
     })
     const entry = { cursor: 1, timestamp: 1, updateJson: json, cut: null }
     const updates = Array.from({ length: maxTranscriptBatch }, (_, i) => ({
@@ -43,9 +45,14 @@ it.effect("bounds a batch by count and UTF-8 bytes per update, including JSON es
       updates
     })
     yield* assertRoundTrip(UploadTranscriptInput, maxBatch)
-    assert.isBelow(new TextEncoder().encode(JSON.stringify(maxBatch)).length, 16 * 1024 * 1024)
+    assert.isAtMost(transcriptBatchBytes(maxBatch.updates), maxTranscriptBatchBytes)
     yield* assertRejected(UploadTranscriptInput, { sessionId, updates: [...updates, entry] })
     yield* assertRejected(UploadTranscriptInput, { sessionId, updates: [] })
+    const full = JSON.stringify('🧪"\\'.repeat(maxTranscriptUpdateBytes / 16))
+    yield* assertRejected(UploadTranscriptInput, {
+      sessionId,
+      updates: updates.map((update) => ({ ...update, updateJson: full }))
+    })
     yield* assertRejected(UploadTranscriptInput, {
       sessionId,
       updates: [{ ...entry, updateJson: "🧪".repeat(maxTranscriptUpdateBytes / 4 + 1) }]

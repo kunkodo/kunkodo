@@ -40,7 +40,12 @@ import {
   WorkstreamId
 } from "./Ids.ts"
 import { SessionClosed, StoreError } from "./ManagerErrors.ts"
-import { InvalidTranscriptBatch, TranscriptSession, UploadTranscriptInput } from "./Transcript.ts"
+import {
+  InvalidTranscriptBatch,
+  TranscriptAttachment,
+  TranscriptSession,
+  UploadTranscriptInput
+} from "./Transcript.ts"
 import { Timestamp } from "./Session.ts"
 import {
   DeliveryOutcome,
@@ -177,6 +182,12 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       sessions: Schema.Array(TranscriptSession),
       changeLogId: Schema.String
     }),
+    error: StoreError
+  }),
+  Rpc.make("TranscriptAttachments", {
+    payload: { afterCursor: Schema.Natural },
+    stream: true,
+    success: TranscriptAttachment,
     error: StoreError
   }),
   Rpc.make("UploadTranscript", {

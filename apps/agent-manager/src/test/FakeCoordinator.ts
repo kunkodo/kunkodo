@@ -54,7 +54,9 @@ export const fakeCoordinator = (
                   ? () => Effect.succeed({ hosts: [] })
                   : tag === "IsWorkflowItemLinked"
                     ? () => Effect.succeed(true)
-                    : notFaked(tag))
+                    : tag === "TranscriptAttachments"
+                      ? () => Stream.never
+                      : notFaked(tag))
         ])
       ) as RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ManagerCoordinatorRpcs>>
       // The handlers need nothing: the fakes are plain effects.

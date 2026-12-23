@@ -24,27 +24,30 @@ links:
 
 ## Choice
 
-- **64 KiB per update** in UTF-8 JSON, before the RPC envelope. For long
-  streamed text, tool output and diff patches, keep the update's kind and
-  identifiers where the text can be shortened in place. Otherwise keep a JSON
-  preview as a warning at that cursor. Both retain a prefix on a Unicode
-  character boundary and end with a marker giving the count of omitted JSON
-  bytes. The Coordinator also keeps that count as `cut`. The Agent Manager's
-  copy is complete.
-- **Up to 16 updates in one upload.** The JSON text of each update is escaped
-  once more in the request. Even then the maximum is about 2 MiB plus framing,
-  within the Coordinator socket's 16 MiB bound. Reads and each follow page hold
-  up to 16 updates. A page reports the session's head as sampled for that read.
-  A follow replays after its cursor, then waits for committed writes to that
-  session. Transcript traffic has its own cursors and wakeups.
+- **64 KiB per update** in UTF-8 JSON, before the RPC envelope. Shorten text
+  leaves in place, including nested tool input, output, prompts and permission
+  requests. Preserve the kind, identifiers and tool status. If a known update's
+  structure alone is too large, reduce its collections and omit bulky structured
+  tool data. For an unknown update kind, keep a JSON preview at its cursor. The
+  shortened text marks the omitted JSON bytes, and `cut` carries that count on
+  the wire even when whole fields were omitted. The Agent Manager's copy is
+  complete.
+- **Up to 16 updates and 256 KiB per upload.** Count the escaped JSON array on
+  the wire. This leaves room for the RPC envelope within the Coordinator's 16
+  MiB socket bound. A batch has its own 60-second timeout, separate from
+  discovery. Reads and follow pages hold up to 16 updates. A read with a limit
+  of zero samples the head with no update bodies. A follow replays after its
+  cursor, then waits for committed writes to that session.
 - **One uploader per Agent Manager.** The local update log is the durable queue.
-  The worker pages through the connection's attached session ids and transcript
-  heads, 64 at a time. This picks up an attachment made by a client and a
-  session whose log predates this build. Each pass sends at most one batch per
-  session, to let newly opened sessions progress during a backfill. An idle or
-  failed pass waits two seconds. The manager stores confirmed cursors by session
-  and change-log identity. A lower remote head makes it replay from there,
-  including after a restore that kept the change-log identity.
+  A new connection reconciles attached heads in bounded pages once, then follows
+  attachments on the same connection it uploads on. It starts from the
+  Coordinator's head, including a head already imported or a lower one after a
+  restore with the same identity. Confirmed cursors are kept by log and session.
+  Attaching a session and appending a local update wake the uploader. Completed
+  sessions drop out of the upload queue. An idle uploader waits on the feed and
+  the local signal without querying the Coordinator. A session with more rows
+  goes behind other due sessions. Failed batches and broken connections back off
+  exponentially.
 - **Each cursor is written once.** The Coordinator checks active membership,
   already recorded ownership and current attachment in the upload transaction. A
   batch is contiguous and cannot skip past the head. A retry can overlap records
@@ -55,9 +58,10 @@ links:
   together (step 7).
 - **Source selection.** The client uses its Agent Manager's complete transcript
   when the session is there. A definite `SessionNotFound` switches the view to a
-  read-only fold of the Coordinator's transcript, with its own identity. A
-  failed Agent Manager call leaves source selection pending. The teammate
-  identity and screen are steps 9 and 10.
+  read-only fold of the Coordinator's transcript. Its persisted checkpoint
+  resumes on the same Coordinator log when the head still covers it. A failed
+  Agent Manager call leaves source selection pending. The teammate identity and
+  screen are steps 9 and 10.
 
 ## Options rejected
 

@@ -1,3 +1,4 @@
+import { TranscriptSignals } from "./TranscriptSignals.ts"
 import {
   InvalidQuestionAnswer,
   QuestionAlreadyAnswered,
@@ -80,7 +81,7 @@ export class QuestionStore extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const committed = ownTransaction(sql)
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(sql, (yield* TranscriptSignals).appended)
       const insert = SqlSchema.void({
         Request: IndexEntry,
         execute: ({ id, sessionId, cursor }) => sql`

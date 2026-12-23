@@ -1,6 +1,6 @@
 import { assert, layer } from "@effect/vitest"
 import { maxTranscriptBatch, StoreError, type UploadTranscriptUpdate } from "@kunkodo/protocol"
-import { Deferred, Effect, Fiber, Stream } from "effect"
+import { Deferred, Effect, Fiber, Option, Stream } from "effect"
 import { dialects } from "./test/Dialects.ts"
 import { enrolledMachine, managed, newSessionId, storesOn } from "./test/TestStores.ts"
 import { TranscriptStore } from "./TranscriptStore.ts"
@@ -53,6 +53,7 @@ for (const [name, sql] of dialects) {
           .pipe(Effect.flip)
         assert.strictEqual(revoked._tag, "StoreError")
         assert.deepStrictEqual(yield* transcripts.list(desktop), [])
+        assert.deepStrictEqual(yield* transcripts.attachment(desktop, sessionId), Option.none())
         assert.deepStrictEqual(yield* transcripts.list(laptop), [{ sessionId, headCursor: 0 }])
         assert.deepStrictEqual(yield* transcripts.list(laptop, sessionId), [])
         yield* workstreams.detachSession(member("detach"), sessionId)
@@ -61,6 +62,10 @@ for (const [name, sql] of dialects) {
           .pipe(Effect.flip)
         assert.strictEqual(detached._tag, "SessionNotAttached")
         assert.deepStrictEqual(yield* transcripts.list(laptop), [])
+        assert.deepStrictEqual(
+          yield* transcripts.attachment(laptop, sessionId),
+          Option.some({ sessionId, headCursor: null })
+        )
       })
     )
 
@@ -83,6 +88,10 @@ for (const [name, sql] of dialects) {
         assert.deepStrictEqual(yield* upload(row(1, "Different"), row(2)), { cursor: 2 })
         const rest = Array.from({ length: maxTranscriptBatch }, (_, i) => row(i + 3))
         yield* upload(rest[0]!, ...rest.slice(1))
+        assert.deepStrictEqual(yield* transcripts.read({ sessionId, limit: 0 }), {
+          updates: [],
+          headCursor: maxTranscriptBatch + 2
+        })
         const first = yield* transcripts.read({ sessionId, limit: 1000 })
         assert.lengthOf(first.updates, maxTranscriptBatch)
         assert.strictEqual(first.headCursor, maxTranscriptBatch + 2)

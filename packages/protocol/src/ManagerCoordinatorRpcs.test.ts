@@ -26,6 +26,7 @@ describe("ManagerCoordinatorRpcs", () => {
       "ReportWorkflowEventDelivery",
       "Subscribe",
       "SubscribeWorkflow",
+      "TranscriptAttachments",
       "Unsubscribe",
       "UploadTranscript",
       "WriteSessionCheck",
@@ -40,7 +41,7 @@ describe("ManagerCoordinatorRpcs", () => {
       [...ManagerCoordinatorRpcs.requests.values()]
         .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
         .map((rpc) => rpc._tag),
-      ["Events"]
+      ["TranscriptAttachments", "Events"]
     )
     for (const rpc of ManagerCoordinatorRpcs.requests.values()) {
       if (
@@ -51,6 +52,7 @@ describe("ManagerCoordinatorRpcs", () => {
           "GetWorkflow",
           "ListJiraSites",
           "ListTranscriptSessions",
+          "TranscriptAttachments",
           "IsWorkflowItemLinked"
         ].includes(rpc._tag)
       )

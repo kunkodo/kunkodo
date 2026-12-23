@@ -9,7 +9,7 @@ import {
   StoreError,
   TeamAccessDenied
 } from "@kunkodo/protocol"
-import { Clock, Effect, Option, Stream } from "effect"
+import { Clock, Effect, Filter, Option, Stream } from "effect"
 import packageJson from "../package.json" with { type: "json" }
 import { ChangeFeed } from "./ChangeFeed.ts"
 import { ChangeLog } from "./ChangeLog.ts"
@@ -210,6 +210,7 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
     const team = yield* TeamStore
     const transcripts = yield* TranscriptStore
     const log = yield* ChangeLog
+    const feed = yield* ChangeFeed
     const jiraSites = yield* JiraSites
     const health = yield* healthOf
     const connection = principal.pipe(Effect.mapError(memberRefused))
@@ -230,6 +231,30 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
           const sessions = yield* transcripts.list(machineOf(who), afterSessionId)
           return { sessions, changeLogId: log.id }
         }),
+      TranscriptAttachments: ({ afterCursor }) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const who = yield* connection
+            yield* memberOf(team, who)
+            const machine = machineOf(who)
+            return feed.subscribe(afterCursor).pipe(
+              Stream.filterMap(
+                Filter.fromPredicateOption(({ change }) => {
+                  switch (change.type) {
+                    case "session_attached":
+                      return Option.some(change.attachment.sessionId)
+                    case "session_detached":
+                      return Option.some(change.sessionId)
+                    default:
+                      return Option.none()
+                  }
+                })
+              ),
+              Stream.mapEffect((id) => transcripts.attachment(machine, id)),
+              Stream.filterMap(Filter.fromPredicateOption((entry) => entry))
+            )
+          })
+        ),
       UploadTranscript: (input) =>
         Effect.flatMap(connection, (who) =>
           transcripts.upload(machineOf(who), Effect.asVoid(memberOf(team, who)), input)

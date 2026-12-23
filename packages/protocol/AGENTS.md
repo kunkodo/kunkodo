@@ -124,10 +124,11 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   address.
 - **Shared transcripts** (team-coordinator 0022, `Transcript.ts`).
   `ListTranscriptSessions` discovers a machine's attached sessions and their
-  confirmed cursors. `UploadTranscript` sends a contiguous batch of up to 16
-  updates, at most 64 KiB of UTF-8 JSON each. `ReadTranscript` and
-  `TranscriptUpdates` carry the original session cursors and a cut count where
-  data was omitted.
+  confirmed cursors, then `TranscriptAttachments` follows changes. An
+  `UploadTranscript` batch holds up to 16 contiguous updates and 256 KiB of
+  escaped update envelopes, at most 64 KiB of UTF-8 JSON per update.
+  `ReadTranscript` and `TranscriptUpdates` carry the original session cursors
+  and a cut count where data was omitted.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as

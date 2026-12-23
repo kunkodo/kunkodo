@@ -114,6 +114,7 @@ const isCheckpoint = Schema.is(
   Schema.Struct({
     projection: Schema.Literal(transcriptProjection),
     storeId: Schema.NonEmptyString,
+    remote: Schema.optionalKey(Schema.Literal(true)),
     cursor: Schema.Natural,
     head: Schema.Natural,
     status: Schema.Struct({
@@ -195,7 +196,7 @@ function transcript(
               const coordinator = found.value
               const { headCursor, changeLogId } = yield* coordinator.ReadTranscript({
                 sessionId,
-                limit: 1
+                limit: 0
               })
               return {
                 headCursor,
@@ -214,8 +215,8 @@ function transcript(
           remoteSource = remote
           const resume =
             !log &&
-            !remote &&
             isCheckpoint(seed) &&
+            seed.remote === (remote ? true : undefined) &&
             seed.storeId === storeId &&
             seed.cursor <= seed.head &&
             seed.head <= headCursor
@@ -225,7 +226,8 @@ function transcript(
         const active = log
         const checkpoint = () => ({
           ...active.checkpoint(),
-          storeId: remote ? undefined : storeId,
+          storeId,
+          ...(remote ? { remote: true as const } : {}),
           projection: transcriptProjection
         })
         const position = () => ({

@@ -110,10 +110,12 @@ export class CoordinatorConnection extends Context.Service<
      * Access has 3 seconds and `use` 10, so it never takes long, whatever the
      * Coordinator does: an agent's tool call waits on it
      * (workstream-coordinator-core 0018). A lost connection or answer fails
-     * with `CoordinatorConnectionError`, and nothing is sent again.
+     * with `CoordinatorConnectionError`, and nothing is sent again. A
+     * long-lived reader supplies individual call bounds and owns recovery.
      */
     manager<A, E>(
-      use: (client: ManagerClient) => Effect.Effect<A, E | RpcClientError.RpcClientError>
+      use: (client: ManagerClient) => Effect.Effect<A, E | RpcClientError.RpcClientError>,
+      options?: { readonly longLived: true }
     ): Effect.Effect<A, Exclude<E, RpcClientError.RpcClientError> | CoordinatorConnectionError>
   }
 >()("kunkodo/agent-manager/CoordinatorConnection") {
@@ -213,17 +215,16 @@ export class CoordinatorConnection extends Context.Service<
         )
       )
       const manager = <A, E>(
-        use: (client: ManagerClient) => Effect.Effect<A, E | RpcClientError.RpcClientError>
+        use: (client: ManagerClient) => Effect.Effect<A, E | RpcClientError.RpcClientError>,
+        options?: { readonly longLived: true }
       ) =>
         dial.pipe(
-          Effect.flatMap((client) =>
-            use(client).pipe(
-              Effect.timeoutOrElse({
-                duration: managerCallTime,
-                orElse: unconfirmed
-              })
-            )
-          ),
+          Effect.flatMap((client) => {
+            const call = use(client)
+            return options?.longLived
+              ? call
+              : call.pipe(Effect.timeoutOrElse({ duration: managerCallTime, orElse: unconfirmed }))
+          }),
           Effect.scoped,
           Effect.mapError((error) =>
             isRpcClientError(error)
@@ -244,7 +245,7 @@ export class CoordinatorConnection extends Context.Service<
       const context = yield* Effect.context<Effect.Services<ReturnType<typeof start>>>()
       return CoordinatorConnection.of({
         start: (...args) => Effect.provide(start(...args), context),
-        manager: (use) => Effect.provide(manager(use), context),
+        manager: (use, options) => Effect.provide(manager(use, options), context),
         events: (from, managerId) =>
           Stream.unwrap(
             Effect.gen(function* () {

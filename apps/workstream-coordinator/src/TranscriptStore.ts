@@ -8,6 +8,7 @@ import {
   SessionUpdate,
   type StoreError,
   type TranscriptPage,
+  type TranscriptAttachment,
   TranscriptRange,
   TranscriptSession,
   transcriptSessionPageSize,
@@ -30,6 +31,10 @@ export class TranscriptStore extends Context.Service<
       machine: OwningMachine,
       afterSessionId?: SessionId
     ): Effect.Effect<readonly TranscriptSession[], StoreError>
+    attachment(
+      machine: OwningMachine,
+      sessionId: SessionId
+    ): Effect.Effect<Option.Option<TranscriptAttachment>, StoreError>
     upload(
       machine: OwningMachine,
       authorize: Effect.Effect<void, StoreError>,
@@ -158,11 +163,14 @@ export class TranscriptStore extends Context.Service<
           const { cursor: headCursor } = yield* head(input.sessionId)
           if (headCursor === 0 && Option.isNone(yield* attached(input.sessionId)))
             return yield* new SessionNotFound({ sessionId: input.sessionId })
-          const updates = yield* range({
-            ...input,
-            through: headCursor,
-            limit: Math.min(input.limit, maxTranscriptBatch)
-          })
+          const updates =
+            input.limit === 0
+              ? []
+              : yield* range({
+                  ...input,
+                  through: headCursor,
+                  limit: Math.min(input.limit, maxTranscriptBatch)
+                })
           return { updates, headCursor }
         },
         sql.withTransaction,
@@ -178,6 +186,20 @@ export class TranscriptStore extends Context.Service<
             machine,
             ...(afterSessionId === undefined ? {} : { afterSessionId })
           }).pipe(Effect.catchTags(storeFailures("TranscriptStore.list"))),
+        attachment: Effect.fn("TranscriptStore.attachment")(
+          function* (machine, sessionId) {
+            if (!(yield* owners.has(machine, sessionId))) return Option.none()
+            const headCursor = Option.isSome(yield* attached(sessionId))
+              ? (yield* head(sessionId)).cursor
+              : null
+            return Option.some({ sessionId, headCursor })
+          },
+          sql.withTransaction,
+          Effect.catchTags({
+            ...storeFailures("TranscriptStore.attachment"),
+            NoSuchElementError: Effect.die
+          })
+        ),
         upload: commit,
         read,
         follow: (sessionId, afterCursor = 0) =>

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
+  ChangeLogId,
   EntryId,
   type AgentEvent,
   WorkstreamId,
@@ -129,6 +130,54 @@ describe("session feeds", () => {
         try: () => teammate.prompt({ prompt: [text("Cannot send to a teammate's session")] }),
         catch: (error) => assert.instanceOf(error, FeedUnavailable)
       }).pipe(Effect.flip)
+    })
+  )
+
+  it.effect("samples only a remote head and resumes its cached fold on the same Coordinator", () =>
+    Effect.gen(function* () {
+      const manager = yield* fakeLayer({
+        GetSession: ({ sessionId: id }) => Effect.fail(new SessionNotFound({ sessionId: id })),
+        SessionListUpdates: () => Stream.concat(Stream.succeed(listReady("local")), Stream.never)
+      })
+      const cursors: number[] = []
+      const limits: number[] = []
+      let changeLogId = ChangeLogId.make("01960000-1111-7111-8111-111111111112")
+      const client = createClient(
+        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+        (options) => options,
+        () => manager,
+        () =>
+          coordinatorLayerWith({
+            ReadTranscript: ({ limit }) =>
+              Effect.sync(() => {
+                limits.push(limit)
+                return { updates: [], headCursor: 1, changeLogId }
+              }),
+            TranscriptUpdates: ({ afterCursor = 0 }) => {
+              cursors.push(afterCursor)
+              const notice = event(1, {
+                sessionUpdate: "notice",
+                severity: "info",
+                title: changeLogId
+              })
+              return afterCursor > 0
+                ? Stream.never
+                : Stream.concat(Stream.succeed({ ...notice, cut: null }), Stream.never)
+            }
+          })
+      )
+      yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
+      const remote = client.session(sessionId)
+      yield* Effect.tryPromise(() => remote.entries.preload())
+      yield* Effect.tryPromise(() => remote.entries.reload())
+      yield* until(() => cursors.length === 2)
+      assert.deepStrictEqual(cursors, [0, 1])
+      changeLogId = ChangeLogId.make("01960000-1111-7111-8111-111111111113")
+      yield* Effect.tryPromise(() => remote.entries.reload())
+      yield* until(() => cursors.length === 3)
+      assert.deepStrictEqual(cursors, [0, 1, 0])
+      assert.deepStrictEqual(limits, [0, 0, 0])
+      assert.deepInclude([...remote.entries.values()][0], { title: changeLogId })
     })
   )
 

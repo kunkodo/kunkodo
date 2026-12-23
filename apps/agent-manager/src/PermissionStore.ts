@@ -1,3 +1,4 @@
+import { TranscriptSignals } from "./TranscriptSignals.ts"
 import {
   InvalidPermissionOption,
   PermissionAlreadyAnswered,
@@ -94,7 +95,7 @@ export class PermissionStore extends Context.Service<
     PermissionStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(sql, (yield* TranscriptSignals).appended)
       const committed = ownTransaction(sql)
 
       const columns = sql`

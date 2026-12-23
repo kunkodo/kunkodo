@@ -92,8 +92,8 @@ backoff), so the package runs in browsers, Electron and Node alike.
   patch can change a finished row. Always test replay as well as live use. Keep
   the checkpoint with the finished entries it describes. A definite missing
   session from the local Agent Manager lets `Client.ts` read the Coordinator's
-  read-only transcript. The remote fold resumes in memory by the Coordinator's
-  change-log identity and never seeds from the local transcript checkpoint.
+  read-only transcript. Its checkpoint resumes by Coordinator change-log
+  identity and source, verified against a head-only read.
 - **WorkstreamClient.ts** owns the workstream, entry, attachment, subscription,
   event, forge item and workflow version collections over the Coordinator's
   change feed. Pending writes stay separate from the collections and confirm

@@ -120,7 +120,11 @@ export const promptWaits = (sql: SqlClient.SqlClient) => sql`
 `
 
 /** Statements on the update log. Each runs in the calling store's transaction. */
-export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effect.void) => {
+export const makeSessionLog = (
+  sql: SqlClient.SqlClient,
+  transcriptAppended: (sessionId: SessionId) => Effect.Effect<void>,
+  workflowChanged = Effect.void
+) => {
   // One statement reads the last cursor and inserts the next, and it
   // inserts nothing when the session does not exist.
   const insertNext = SqlSchema.findOneOption({
@@ -235,6 +239,7 @@ export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effec
       }
     }
     if (listed.has(stored.sessionUpdate)) yield* setRevision(sessionId)
+    yield* sql.afterCommit(transcriptAppended(sessionId))
     return row.value
   })
 
