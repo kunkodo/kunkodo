@@ -60,13 +60,25 @@ const make = Effect.gen(function* () {
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.discardStateWrite").SqlError)
   )
 
-  /** Ends the receipts of every workflow for an item that is now in another state. */
+  /**
+   * Ends the receipts of every workflow for an item that is now in another
+   * state: but where a workflow set that one too, only its receipts from
+   * before. Of two writes soon after each other, the first can be told of
+   * after the second was made.
+   */
   const observe = Effect.fn("WorkflowEventOrigin.observe")(
     function* ({ event, createdAt }: RecordedEvent) {
       if (event.type !== "forge_state_changed") return
-      yield* sql`UPDATE workflow_state_writes SET ended_at = ${createdAt}
+      const status = event.status ?? null
+      yield* sql`UPDATE workflow_state_writes AS receipt SET ended_at = ${createdAt}
         WHERE item = ${stateItem(event.item.url)} AND ended_at IS NULL AND at <= ${createdAt}
-          AND (state <> ${event.state} OR status IS NOT ${event.status ?? null})`
+          AND (state <> ${event.state} OR status IS NOT ${status})
+          AND NOT EXISTS (
+            SELECT 1 FROM workflow_state_writes AS own
+            WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+              AND own.state = ${event.state} AND own.status IS ${status}
+              AND own.ended_at IS NULL AND own.at < receipt.at
+          )`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.observe").SqlError)
   )

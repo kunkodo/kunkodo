@@ -114,13 +114,15 @@ links:
   of the item in that state is the workflow's own write, in every workstream and
   for every enablement of it on this Agent Manager, however often and however
   late it is told. A later event of the item in another state, for any workflow,
-  ends the receipt. The next event in the written state is then somebody else's
-  and can start a run. "Later" goes by when the Coordinator recorded an event,
-  so one delivered late or read again is judged as of its own time. Receipts
-  belong to the Agent Manager that made the write. Two costs are accepted. When
-  others reopen and close an item again with no reading of it in between, that
-  close still counts as the workflow's own. And a reading made just before the
-  write but recorded just after it, in another state, ends the receipt early.
+  ends the receipt, unless the workflow set that state too and before it: of two
+  writes soon after each other, the first can be told of once the second is
+  made. The next event in the written state is then somebody else's and can
+  start a run. "Later" goes by when the Coordinator recorded an event, so one
+  delivered late or read again is judged as of its own time. Receipts belong to
+  the Agent Manager that made the write. Two costs are accepted. When others
+  reopen and close an item again with no reading of it in between, that close
+  still counts as the workflow's own. And a reading made just before the write
+  but recorded just after it, in another state, ends the receipt early.
 - **Keep engine history when a run ends** (0012). The cluster's generic
   `deleteProcessed` uses entity type and age, which could remove completed
   activities of a run that is still waiting. `clearAddress` deletes completed

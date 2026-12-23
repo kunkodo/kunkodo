@@ -54,6 +54,25 @@ it.effect("takes a state for the workflow's own until the item is seen in anothe
   }).pipe(Effect.provide(layer))
 )
 
+it.effect("knows both of two writes when the first is told of after the second", () =>
+  Effect.gen(function* () {
+    const origin = yield* WorkflowEventOrigin
+    const tell = Effect.fnUntraced(function* (createdAt: number, state: string) {
+      const change = changed(pull, createdAt, state)
+      yield* origin.observe(change)
+      return yield* origin.ownWrite(change, workflow)
+    })
+    yield* origin.recordStateWrite(workflow, "run:close", { itemUrl: pull, state: "closed" })
+    yield* TestClock.adjust(1000)
+    yield* origin.recordStateWrite(workflow, "run:reopen", { itemUrl: pull, state: "open" })
+    assert.isTrue(yield* tell(1500, "closed"))
+    assert.isTrue(yield* tell(2000, "open"))
+    // Closed again, which is no longer the first write's, and so opened again.
+    assert.isFalse(yield* tell(3000, "closed"))
+    assert.isFalse(yield* tell(4000, "open"))
+  }).pipe(Effect.provide(layer))
+)
+
 it.effect("tells a Jira issue's statuses apart, and forgets a write that was refused", () =>
   Effect.gen(function* () {
     const origin = yield* WorkflowEventOrigin

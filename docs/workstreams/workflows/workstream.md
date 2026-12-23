@@ -188,8 +188,9 @@ fake GitHub for the writes:
   pointer when a provider applies the write after Kunkodo's final reading. The
   cancelled run gives the engineer the item's address to check meanwhile.
 - **A decision write whose reply was lost** (0011): recover its confirmed id for
-  a workflow's trigger and agent result. A replay of the same tool call records
-  the id when the Coordinator confirms it.
+  a workflow's trigger and agent result. A repeat of the same call in that turn
+  records the id when the Coordinator confirms it; one in a later turn is too
+  late for either.
 - **Flagging every step after an unvouched event** (0015): only the turn that
   held the event flags its decisions, not a later step in the same session.
 - **Gates** (0001): approval gating later work (decision-review 0001), a
