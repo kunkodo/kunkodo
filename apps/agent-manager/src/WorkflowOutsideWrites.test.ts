@@ -228,10 +228,11 @@ it.effect("explains Jira's account check scope when myself refuses a write token
 })
 
 it.effect("takes a Jira write token only for the cloudId its own site gives", () => {
-  let tenant: () => Response = () => Response.json({ cloudId: "linked-site" })
+  let tenant: { readonly cloudId: string } | undefined = { cloudId: "linked-site" }
   const { forge, at } = fixture((fetcher) => async (input, init) => {
     const { pathname } = new URL(String(input))
-    return pathname === "/_edge/tenant_info" ? tenant() : fetcher(input, init)
+    if (pathname !== "/_edge/tenant_info") return fetcher(input, init)
+    return tenant === undefined ? new Response(null, { status: 404 }) : Response.json(tenant)
   })
   return Effect.gen(function* () {
     const tokens = yield* ForgeWriteTokens
@@ -247,13 +248,13 @@ it.effect("takes a Jira write token only for the cloudId its own site gives", ()
     assert.strictEqual(other.problem, "cloud_id_unverified")
     assert.include(other.message, "another Jira site")
     // A given cloudId does not stand in for a site that does not say its own.
-    tenant = () => new Response(null, { status: 404 })
+    tenant = undefined
     const unread = yield* Effect.flip(set)
     assert(unread._tag === "ForgeTokenRejected")
     assert.strictEqual(unread.problem, "cloud_id_unverified")
     assert.deepStrictEqual(yield* tokens.list, [])
     assert.deepStrictEqual(forge.asked, [])
-    tenant = () => Response.json({ cloudId: "example-cloud" })
+    tenant = { cloudId: "example-cloud" }
     assert.deepStrictEqual(yield* set, { ...keys.jira, login: "Jira Writer" })
   }).pipe(Effect.provide(at))
 })

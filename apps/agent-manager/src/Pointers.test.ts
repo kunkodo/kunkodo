@@ -4,7 +4,6 @@ import {
   type AgentKind,
   EntryId,
   NotSessionWorkstream,
-  type SessionUpdate,
   StoreError,
   ToolCallId,
   WorkstreamId
@@ -25,7 +24,15 @@ import { commitFile, seedRepository, tempFolder, testGit } from "./test/TestGit.
 import { PointersLive } from "./Pointers.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
 import { workstreamOf } from "./test/StaleEntries.ts"
-import { ended, logged, managerAt, newSession, quiet, startTurn, text } from "./test/TestManager.ts"
+import {
+  ended,
+  logged,
+  managerAt,
+  newSession,
+  quiet,
+  startTurn,
+  text as said
+} from "./test/TestManager.ts"
 import { seedProject, seedSession, storesAt, tempDataDir, TestStores } from "./test/TestStores.ts"
 
 const workstreamId = WorkstreamId.make("01a29999-ba48-73a4-a31e-00b154acfdc9")
@@ -184,7 +191,7 @@ for (const kind of ["claude", "codex"] as const)
         assert.strictEqual(write.entry.action, "issue_opened")
         assert.strictEqual(asked, 1)
         // A turn with no call at Jira asks for no sites.
-        yield* manager.prompt(session.id, text("Nothing at Jira."))
+        yield* manager.prompt(session.id, said("Nothing at Jira."))
         yield* agent.nextTurn
         agent.emit(ended)
         yield* logged(session.id, "idle: end_turn", 2)

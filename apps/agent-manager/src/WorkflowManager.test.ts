@@ -703,12 +703,12 @@ it.live(
       })
       const engineer = { type: "person", name: "Ada" } as const
       const dispute = Effect.fn("dispute")(function* (in_: WorkstreamId) {
-        const write = (body: Parameters<typeof store.writeEntry>[1]["body"], key: string) =>
+        const add = (body: Parameters<typeof store.writeEntry>[1]["body"], key: string) =>
           store.writeEntry(
             { scope: { client: true }, key: `${in_}:${key}` },
             { workstreamId: in_, author: engineer, body }
           )
-        const { entry } = yield* write(
+        const { entry } = yield* add(
           {
             type: "decision",
             choice: "Keep it.",
@@ -721,10 +721,7 @@ it.live(
           },
           "decision"
         )
-        yield* write(
-          { type: "review", verdict: "dispute", targets: [entry.id], text: "" },
-          "review"
-        )
+        yield* add({ type: "review", verdict: "dispute", targets: [entry.id], text: "" }, "review")
       })
 
       // The first subscription is made, and then the link goes: its reply is
@@ -748,19 +745,17 @@ it.live(
       yield* Effect.gen(function* () {
         const workflows = yield* WorkflowManager
         const { id: projectId } = yield* seedProject()
-        const enable = (workstreamId: WorkstreamId) =>
+        const enable = (in_: WorkstreamId) =>
           workflows.enable({
             projectId,
-            workstreamId,
+            workstreamId: in_,
             workflowId: workflow.id,
             version: 1,
-            idempotencyKey: `enable:${workstreamId}`
+            idempotencyKey: `enable:${in_}`
           })
-        const startedIn = (workstreamId: WorkstreamId) =>
+        const startedIn = (in_: WorkstreamId) =>
           workflows.updates().pipe(
-            Stream.filter(
-              ({ change }) => change.type === "run" && change.run.workstreamId === workstreamId
-            ),
+            Stream.filter(({ change }) => change.type === "run" && change.run.workstreamId === in_),
             Stream.runHead,
             Effect.timeoutOption("8 seconds"),
             Effect.map(Option.isSome)
@@ -1531,8 +1526,8 @@ it.live("does not start the same workflow from its posted comment or its state c
         state: "open" | "closed",
         later: number
       ) {
-        const at = to === elsewhere ? otherWorkstream : workstreamId
-        const change = { workstreamId: at, item: triggerItem, author, state }
+        const place = to === elsewhere ? otherWorkstream : workstreamId
+        const change = { workstreamId: place, item: triggerItem, author, state }
         yield* events.send(to, { type: "forge_state_changed", ...change }, later)
         return yield* Queue.take(events.reports)
       })

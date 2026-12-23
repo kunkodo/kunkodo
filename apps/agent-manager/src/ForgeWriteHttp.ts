@@ -123,9 +123,8 @@ const make = Effect.gen(function* () {
   ) =>
     Effect.suspend(() => {
       Object.assign(meter, until)
-      const { host, retryAt, writeAt } = meter
       return sql`INSERT INTO workflow_write_hosts (host, retry_at, write_at)
-        VALUES (${host}, ${retryAt}, ${writeAt})
+        VALUES (${meter.host}, ${meter.retryAt}, ${meter.writeAt})
         ON CONFLICT (host) DO UPDATE SET retry_at = excluded.retry_at, write_at = excluded.write_at`
     }).pipe(Effect.ignore({ log: true }))
 
@@ -284,13 +283,13 @@ const make = Effect.gen(function* () {
     connect,
     /**
      * One at a time per host. Work that the host limits runs again once it may,
-     * up to the third time that the host itself refused. `refused` counts those,
+     * up to the third time that the host itself refused. `countRefusal` counts those,
      * past a restart. Without it nothing waits.
      */
     serialized: <A, E, R, E2 = never, R2 = never>(
       host: string,
       work: Effect.Effect<A, E, R>,
-      refused?: Effect.Effect<number, E2, R2>
+      countRefusal?: Effect.Effect<number, E2, R2>
     ) =>
       Effect.gen(function* () {
         const locked = meterFor(host).lock.withPermits(1)(work)
@@ -299,13 +298,13 @@ const make = Effect.gen(function* () {
           if (result._tag === "Success") return result.success
           const failure = result.failure
           if (
-            refused === undefined ||
+            countRefusal === undefined ||
             !(failure instanceof ForgeWriteRefused) ||
             failure.waitUntil === undefined
           )
             return yield* Effect.fail(failure)
           // One with no status is Kunkodo's own, before anything was sent.
-          if (failure.status !== undefined && (yield* refused) >= maxAttempts)
+          if (failure.status !== undefined && (yield* countRefusal) >= maxAttempts)
             return yield* Effect.fail(failure)
           const now = yield* Clock.currentTimeMillis
           if (failure.waitUntil > now) yield* Effect.sleep(failure.waitUntil - now)

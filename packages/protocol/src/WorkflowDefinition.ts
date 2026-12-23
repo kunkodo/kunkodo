@@ -179,7 +179,7 @@ const AgentStep = tagged("agent", {
 })
 
 /** A path segment that a URL drops when it is read, so that no address can name it. */
-export const isDotSegment = (text: string) => text === "." || text === ".."
+export const isDotSegment = (segment: string) => segment === "." || segment === ".."
 
 const LabelName = line(maxLabelLength).check(
   Schema.makeFilter(
