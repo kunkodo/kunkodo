@@ -1,8 +1,8 @@
 import { SessionId } from "@kunkodo/protocol"
 import { Layer, type Schema } from "effect"
-import type { SqlClient } from "effect/sql"
+import { Migrator, type SqlClient } from "effect/sql"
 import { JiraSites } from "../JiraSites.ts"
-import { runMigrations } from "../migrations.ts"
+import { migrationSteps, runMigrations } from "../migrations.ts"
 import { StoresLive } from "../Stores.ts"
 
 /**
@@ -16,6 +16,16 @@ export const storesOn = (client: Layer.Layer<SqlClient.SqlClient, unknown>) =>
     Layer.provideMerge(Layer.effectDiscard(runMigrations)),
     Layer.provideMerge(client)
   )
+
+/** A Coordinator as it was after the migration with this id. */
+export const runMigrationsThrough = (last: number) =>
+  Migrator.make({})({
+    loader: Migrator.fromRecord(
+      Object.fromEntries(
+        Object.entries(migrationSteps).filter(([name]) => Number.parseInt(name, 10) <= last)
+      )
+    )
+  })
 
 let sessions = 0
 /** A new session id: the Coordinator never checks that a session exists. */

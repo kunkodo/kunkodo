@@ -12,30 +12,20 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Layer, Schema, Stream } from "effect"
-import { Migrator, SqlClient, SqlSchema } from "effect/sql"
+import { SqlClient, SqlSchema } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
 import { EventStore } from "./EventStore.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { migrationSteps, runMigrations } from "./migrations.ts"
+import { runMigrations } from "./migrations.ts"
 import { StoresLive } from "./Stores.ts"
 import { dialects } from "./test/Dialects.ts"
-import { workflowDefinition } from "./test/TestStores.ts"
+import { runMigrationsThrough, workflowDefinition } from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 // The migrator's bookkeeping table: one row per applied migration.
 const AppliedMigration = Schema.Struct({ migration_id: Schema.Int, name: Schema.String })
-
-/** A Coordinator as it was after the migration with this id. */
-const runMigrationsThrough = (last: number) =>
-  Migrator.make({})({
-    loader: Migrator.fromRecord(
-      Object.fromEntries(
-        Object.entries(migrationSteps).filter(([name]) => Number.parseInt(name, 10) <= last)
-      )
-    )
-  })
 
 // A decision from before linked items, and a forge link as it was stored.
 const earlierId = (n: number) => EntryId.make(`01a28c92-e3d4-75c9-ad5b-5d05d75f38${10 + n}`)

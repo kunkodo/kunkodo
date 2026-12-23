@@ -125,8 +125,12 @@ it.effect("polls forges no more often than every 10 seconds", () =>
 
 it.effect("takes a Postgres database, and never shows its password", () =>
   Effect.gen(function* () {
-    for (const scheme of ["postgres", "postgresql"]) {
-      const url = `${scheme}://kunkodo:s3cret@db.example:5432/kunkodo?sslmode=require`
+    for (const url of [
+      "postgres://kunkodo:s3cret@db.example:5432/kunkodo?sslmode=require",
+      "postgresql://kunkodo:s3cret%2F%3F%23%40@[::1]/team-kunkodo?connect_timeout=10",
+      "postgres://kunkodo@%2Fvar%2Frun%2Fpostgresql/kunkodo",
+      "postgres://db.example/kunkodo?application_name=k&options=-c%20search_path%3Dk"
+    ]) {
       const config = yield* read({
         KUNKODO_DATA_DIR: "/data",
         KUNKODO_COORDINATOR_DATABASE_URL: url
@@ -137,16 +141,35 @@ it.effect("takes a Postgres database, and never shows its password", () =>
     for (const refused of [
       "mysql://kunkodo:s3cret@db.example/kunkodo",
       "kunkodo:s3cret@db.example/kunkodo",
-      "postgres://kunkodo:s3cret@db.example:port/kunkodo"
+      "postgres://kunkodo:s3cret@db.example:port/kunkodo",
+      // Read as the name of a database, which Postgres repeats.
+      "postgres:kunkodo:s3cret@db.example/kunkodo",
+      "postgres:kunkodo:s3cret@db.example/kunkodo?host=db.example&user=kunkodo&dbname=kunkodo",
+      "postgres:/kunkodo:s3cret@db.example/kunkodo",
+      "postgres:///kunkodo:s3cret@db.example/kunkodo",
+      "postgres://db.example/kunkodo:s3cret@db.example",
+      "postgres://db.example/kunkodo%3As3cret%40db.example",
+      // A password with a character that has to be encoded.
+      "postgres://kunkodo:5/s3cret@db.example/kunkodo",
+      "postgres://kunkodo:5?s3cret@db.example/kunkodo",
+      "postgres://kunkodo:5#s3cret@db.example/kunkodo",
+      "postgres://kunkodo:%s3cret@db.example/kunkodo",
+      // Credentials and names in one place only, and nothing the driver quotes.
+      "postgres://db.example/kunkodo?user=kunkodo&password=s3cret",
+      "postgres://kunkodo:s3cret@db.example/kunkodo?dbname=other",
+      "postgres://kunkodo@db.example/kunkodo?sslmode=s3cret",
+      "postgres://kunkodo@db.example/kunkodo?connect_timeout=s3cret",
+      "postgres://kunkodo:s3cret@db.example",
+      "postgres://kunkodo:s3cret@db.example/"
     ]) {
       const error = yield* read({
         KUNKODO_DATA_DIR: "/data",
         KUNKODO_COORDINATOR_DATABASE_URL: refused
       }).pipe(Effect.flip)
       const shown = `${String(error)} ${inspect(error, { depth: 20 })} ${JSON.stringify(error)}`
-      assert.include(shown, "KUNKODO_COORDINATOR_DATABASE_URL")
+      assert.include(shown, "KUNKODO_COORDINATOR_DATABASE_URL", refused)
       assert.include(shown, "Expected a URL such as postgres://")
-      assert.notInclude(shown, "s3cret")
+      assert.notInclude(shown, "s3cret", refused)
     }
   })
 )

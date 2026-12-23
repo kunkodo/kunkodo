@@ -1,10 +1,10 @@
 import { PgClient } from "@effect/sql-pg"
 import { PgliteClient } from "@effect/sql-pglite"
 import { SqliteClient } from "@effect/sql-sqlite-node"
-import { Clock, Effect, Layer, Redacted } from "effect"
+import { Clock, Effect, Layer, Redacted, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import type { SqlClient } from "effect/sql"
-import { layerPostgres } from "../Postgres.ts"
+import { layerPostgres, PostgresUrl } from "../Postgres.ts"
 
 /**
  * A real Postgres to test on, or none: CI has one. Its user must be able to
@@ -13,29 +13,36 @@ import { layerPostgres } from "../Postgres.ts"
 export const testPostgresUrl = process.env["KUNKODO_TEST_POSTGRES_URL"]
 
 /**
- * A database of the test's own on that server, dropped when the scope closes,
- * whoever is still connected to it.
+ * A database of the test's own on the server at `server`, dropped when the
+ * scope closes, whoever is still connected to it.
  */
-export const makePostgresDatabase = Effect.gen(function* () {
-  const server = testPostgresUrl
-  if (server === undefined) return yield* Effect.die(new Error("No Postgres to test on"))
+export const makePostgresDatabaseOn = Effect.fn("makePostgresDatabaseOn")(function* (
+  server: string
+) {
+  // Refused as the setting is: `dbname` would override the path, and put every
+  // test in one database.
+  const admin = yield* Schema.decodeEffect(PostgresUrl)(server)
   const random = yield* SecureRandom.SecureRandom
   const name = `kunkodo_test_${(yield* random.uuidV7()).replaceAll("-", "")}`
   const asAdmin = (statement: string) =>
     Effect.gen(function* () {
       const sql = yield* PgClient.PgClient
       yield* sql.unsafe(statement)
-    }).pipe(
-      Effect.provide(PgClient.layerFrom(PgClient.makeClient({ url: Redacted.make(server) }))),
-      Effect.scoped
-    )
+    }).pipe(Effect.provide(PgClient.layerFrom(PgClient.makeClient({ url: admin }))), Effect.scoped)
   yield* Effect.acquireRelease(asAdmin(`CREATE DATABASE ${name}`), () =>
     Effect.orDie(asAdmin(`DROP DATABASE ${name} WITH (FORCE)`))
   )
   const url = new URL(server)
   url.pathname = `/${name}`
   return Redacted.make(url.href)
-}).pipe(Effect.provide(SecureRandom.layerWebCrypto))
+}, Effect.provide(SecureRandom.layerWebCrypto))
+
+/** `makePostgresDatabaseOn` the server to test on. */
+export const makePostgresDatabase = Effect.suspend(() =>
+  testPostgresUrl === undefined
+    ? Effect.die(new Error("No Postgres to test on"))
+    : makePostgresDatabaseOn(testPostgresUrl)
+)
 
 // The pool looks for idle connections every minute of its clock. It gets the
 // real one: a test that moves its own by years would wait for every look.

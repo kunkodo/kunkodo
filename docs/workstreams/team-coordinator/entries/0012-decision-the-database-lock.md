@@ -32,8 +32,11 @@ open.
   runs. It sets `statement_timeout`, `lock_timeout` and `idle_session_timeout`
   to none for itself, whatever the server or the URL sets.
 - **When that connection ends, the process stops,** with an error and exit code
-  1, and whatever runs it starts it again. It learns of it from a `LISTEN` on
-  the same connection, on which nothing is ever sent.
+  1, and whatever runs it starts it again. That holds from the moment it has the
+  lock: a process still migrating or starting goes no further. It has five
+  seconds to close, since a write that waits on the database cannot be
+  interrupted. It learns of the loss from a `LISTEN` on the same connection, on
+  which nothing is ever sent.
 - **A side gone without a word** is found by TCP keepalives: the process gives
   up on Postgres after about 20 seconds, and Postgres on the process after about
   25, so that a holder cut off from its database stops before another can take

@@ -36,6 +36,8 @@ const launch = Effect.fnUntraced(function* (
         cwd: root,
         env: {
           ...process.env,
+          // Never the engineer's own: a test names its database, or has none.
+          KUNKODO_COORDINATOR_DATABASE_URL: undefined,
           KUNKODO_DATA_DIR: root,
           KUNKODO_COORDINATOR_PORT: String(port),
           KUNKODO_COORDINATOR_ALLOWED_ORIGINS: origins,

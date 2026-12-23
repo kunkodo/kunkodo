@@ -77,19 +77,49 @@ const AccessLive = ClientAccess.layer(
   )
 )
 
-/**
- * Waits to be a Postgres database's only process, takes the port, locks a
- * SQLite one, migrates the database, and then takes the token. The wait comes
- * before the port, so that nobody connects to a process that cannot answer,
- * and one started beside the last takes the port once that one lets go of it.
- */
-export const CoordinatorLive = HttpRouter.serve(
+/** Takes the port, locks a SQLite database, migrates it, and then takes the token. */
+const ServerLive = HttpRouter.serve(
   Layer.mergeAll(Guard, ChallengeRoute, PlaceholderPage, RpcRoutes)
 ).pipe(
   Layer.provide(AccessLive),
   Layer.provide(HttpLive),
   Layer.provide(SensitiveHeaders),
-  Layer.provideMerge(Shutdown.layer(serviceName)),
-  Layer.provideMerge(SingleProcess.layer),
-  Layer.provide([CoordinatorConfig.layer, NodeServices.layer])
+  Layer.provideMerge(Shutdown.layer(serviceName))
+)
+
+/**
+ * How long the server has to close once the lock is lost. A write that waits
+ * on the database is never interrupted, and would hold it open for as long as
+ * the database does.
+ */
+const closingTime = 5_000
+
+const exitWithin = (millis: number) =>
+  Effect.sync(() => {
+    setTimeout(() => process.exit(1), millis).unref()
+  })
+
+/**
+ * Runs the Coordinator until it is asked to stop. It waits to be a Postgres
+ * database's only process before it starts anything else, so that nobody
+ * connects to one that cannot answer, and one started beside the last takes
+ * the port once that one lets go of it. From then on it is only for as long as
+ * it has the lock: whatever it is at, starting or serving, ends when the lock
+ * is lost, and it fails, at the latest after `closingTime`. That is why the
+ * server is not one of the layers here.
+ */
+export const runCoordinator = Effect.gen(function* () {
+  const { lost } = yield* SingleProcess
+  const serving = Effect.gen(function* () {
+    const shutdown = yield* Shutdown
+    yield* shutdown.requested
+  }).pipe(Effect.provide(ServerLive))
+  yield* Effect.raceFirst(
+    serving,
+    Effect.tapError(lost, () => exitWithin(closingTime))
+  )
+}).pipe(
+  Effect.provide(
+    SingleProcess.layer.pipe(Layer.provideMerge([CoordinatorConfig.layer, NodeServices.layer]))
+  )
 )

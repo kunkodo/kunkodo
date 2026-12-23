@@ -14,10 +14,11 @@ import {
   rpcSubprotocol,
   SessionId
 } from "@kunkodo/protocol"
-import { Effect, Fiber, FileSystem, Layer, Redacted, Stream } from "effect"
+import { Effect, Fiber, FileSystem, Layer, Option, Redacted, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient } from "effect/rpc"
 import { Socket } from "effect/socket"
+import { SqlClient } from "effect/sql"
 import { connect } from "node:net"
 import { networkInterfaces } from "node:os"
 import { join } from "node:path"
@@ -37,6 +38,7 @@ import { layerPostgres } from "../src/Postgres.ts"
 import { makePostgresDatabase, testPostgresUrl } from "../src/test/Dialects.ts"
 import { credentials } from "../src/test/FakeJira.ts"
 import { endLockHolder, locksBecome } from "../src/test/PostgresLocks.ts"
+import { runMigrationsThrough } from "../src/test/TestStores.ts"
 
 // Use the same production client transport while the public CoordinatorClient
 // still awaits proof support in step 6.
@@ -518,6 +520,61 @@ it.live(
   90_000
 )
 
+it.live("keeps to its own SQLite file, whatever database this process was told of", () =>
+  Effect.gen(function* () {
+    const name = "KUNKODO_COORDINATOR_DATABASE_URL"
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const before = process.env[name]
+        process.env[name] = "postgres://127.0.0.1:1/not-for-tests"
+        return before
+      }),
+      (before) =>
+        Effect.sync(() => {
+          if (before === undefined) delete process.env[name]
+          else process.env[name] = before
+        })
+    )
+    const server = yield* start(yield* tempRoot)
+    const fs = yield* FileSystem.FileSystem
+    assert.isTrue(yield* fs.exists(join(server.directory, "coordinator.sqlite")))
+  }).pipe(Effect.provide(NodeFileSystem.layer))
+)
+
+it.live("never prints the database's password when it cannot start", () =>
+  Effect.gen(function* () {
+    const refused = [
+      "postgres:kunkodo:REVIEW_CANARY@127.0.0.1/db?host=127.0.0.1&port=1&user=kunkodo",
+      "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:port/db",
+      "postgres://127.0.0.1:1/db?user=kunkodo&password=REVIEW_CANARY",
+      "postgres://kunkodo:%REVIEW_CANARY@127.0.0.1:1/db"
+    ]
+    const unreachable = "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:1/db"
+    const answered: Array<string> = []
+    if (testPostgresUrl !== undefined) {
+      // Postgres repeats the name of a database that is not there. The first
+      // form, which has no `//`, once named one after the credentials.
+      const url = new URL(testPostgresUrl)
+      const { host, hostname, port, username } = url
+      refused.unshift(
+        `postgres:${username}:REVIEW_CANARY@${host}/db?host=${hostname}&port=${port}&user=${username}`
+      )
+      url.password = "REVIEW_CANARY"
+      url.pathname = "/not-there"
+      answered.push(url.href)
+    }
+    const urls = [...refused, unreachable, ...answered]
+    for (const url of urls) {
+      const { code, output } = yield* start(yield* tempRoot, "", {
+        KUNKODO_COORDINATOR_DATABASE_URL: url
+      }).pipe(Effect.flip)
+      assert.strictEqual(code, 1, url)
+      assert.notInclude(output, "REVIEW_CANARY", url)
+      if (refused.includes(url)) assert.include(output, "KUNKODO_COORDINATOR_DATABASE_URL", url)
+    }
+  })
+)
+
 // The built server's own Postgres client, and its lock, where there is a
 // Postgres to run on.
 it.live.skipIf(testPostgresUrl === undefined)(
@@ -564,4 +621,80 @@ it.live.skipIf(testPostgresUrl === undefined)(
         assert.include(second.log(), "DatabaseLockLost")
       }).pipe(Effect.provide(layerPostgres(url)))
     }).pipe(Effect.provide(NodeFileSystem.layer))
+)
+
+/** Waits until another session waits for a lock on `changes`. */
+const changesAwaited = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient
+  const waiting = sql`
+    SELECT 1 FROM pg_locks WHERE relation = 'changes'::regclass AND NOT granted
+  `
+  while ((yield* waiting).length === 0) yield* Effect.sleep("20 millis")
+})
+
+it.live.skipIf(testPostgresUrl === undefined)(
+  "starts nothing more once its lock is lost while it migrates",
+  () =>
+    Effect.gen(function* () {
+      const url = yield* makePostgresDatabase
+      const root = yield* tempRoot
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const fs = yield* FileSystem.FileSystem
+        yield* runMigrationsThrough(6)
+        const starting = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            // The next migration changes this table, so it waits here.
+            yield* sql`LOCK TABLE changes IN ACCESS EXCLUSIVE MODE`
+            const fiber = yield* Effect.forkScoped(
+              start(root, "", { KUNKODO_COORDINATOR_DATABASE_URL: Redacted.value(url) }),
+              { startImmediately: true }
+            )
+            yield* changesAwaited
+            yield* endLockHolder
+            yield* locksBecome()
+            // It ends while the table is still locked. Were it to wait for that,
+            // the lock would go now, and it would go on.
+            yield* Fiber.await(fiber).pipe(Effect.timeoutOption("10 seconds"))
+            return fiber
+          })
+        )
+        const { code, output } = yield* Fiber.join(starting).pipe(Effect.flip)
+        assert.strictEqual(code, 1)
+        assert.include(output, "DatabaseLockLost")
+        assert.notInclude(output, "Listening on")
+        assert.isFalse(yield* fs.exists(clientTokenPath(join(root, "workstream-coordinator"))))
+        assert.deepStrictEqual(
+          yield* sql`SELECT MAX(migration_id) AS last FROM effect_sql_migrations`,
+          [{ last: 6 }]
+        )
+      }).pipe(Effect.provide(layerPostgres(url)))
+    }).pipe(Effect.provide(NodeFileSystem.layer))
+)
+
+it.live.skipIf(testPostgresUrl === undefined)(
+  "stops once its lock is lost, though a write is stuck in the database",
+  () =>
+    Effect.gen(function* () {
+      const url = yield* makePostgresDatabase
+      const server = yield* start(yield* tempRoot, "", {
+        KUNKODO_COORDINATOR_DATABASE_URL: Redacted.value(url)
+      })
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`LOCK TABLE changes IN ACCESS EXCLUSIVE MODE`
+            const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+            yield* Effect.forkScoped(
+              client.CreateWorkstream({ title: "Stuck", idempotencyKey: "stuck" })
+            )
+            yield* changesAwaited
+            yield* endLockHolder
+            const exited = yield* server.exited.pipe(Effect.timeoutOption("15 seconds"))
+            assert.deepStrictEqual(Option.getOrUndefined(exited), { code: 1, signal: null })
+          })
+        )
+      }).pipe(Effect.provide([layerPostgres(url), rpcOn(server, "/rpc/client")]), Effect.scoped)
+    })
 )

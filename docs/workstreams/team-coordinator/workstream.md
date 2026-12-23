@@ -76,6 +76,8 @@ Recorded as the epic goes, for the operator's review at the end:
   `ReadChanges`. Supersedes workstream-coordinator-core 0012, restating it.
 - **The database's lock** (0012): taken before the port, on a connection of its
   own; a process that loses it stops.
+- **The database's URL** (0013): one form, credentials only before the `@`, and
+  a refusal that never repeats it.
 
 ## Steps
 

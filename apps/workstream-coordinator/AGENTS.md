@@ -214,17 +214,20 @@ both groups. An authenticated client can ask the process to stop with
 - **Postgres for a team** (team-coordinator 0002, 0011; `src/Postgres.ts`). With
   `KUNKODO_COORDINATOR_DATABASE_URL`, a `postgres://` URL to a database of its
   own, the record is there and not in the SQLite file; the token and the forge
-  tokens stay in the data directory. The URL is a secret: `CoordinatorConfig`
-  checks and redacts it, since the driver's own error quotes it. `int8` reads as
-  a number, and a value beyond the safe integers fails its query: register
-  codecs only on the Coordinator's own registry, never with the driver's global
-  `PgTypes.register`.
+  tokens stay in the data directory. The URL is a secret: `PostgresUrl` takes
+  one form of it and redacts it (0013), since the driver and Postgres quote the
+  parts of a malformed one. Never give the driver a URL that it did not check.
+  `int8` reads as a number, and a value beyond the safe integers fails its
+  query: register codecs only on the Coordinator's own registry, never with the
+  driver's global `PgTypes.register`.
 - **One process** (`src/SingleProcess.ts`). On Postgres it holds an advisory
   lock on a connection of its own, taken before the port and the migrations; a
   second process waits for it. If that connection ends, the process exits with
-  an error and must be started again. It connects directly, or through a pooler
-  that keeps sessions (not PgBouncer's transaction mode). `SingleProcess` lists
-  what only one process may do. Add to that list, and say so in the code,
+  an error, whether it was starting or serving (`runCoordinator` in
+  `src/Server.ts`), and must be started again. Start nothing outside
+  `ServerLive`, which ends with the lock. It connects directly, or through a
+  pooler that keeps sessions (not PgBouncer's transaction mode). `SingleProcess`
+  lists what only one process may do. Add to that list, and say so in the code,
   whatever else is kept in memory for every client or runs in the background.
 - **Two dialects:** its store is SQLite, or Postgres for teams (decision 0020),
   so migrations (`src/migrations.ts`) and queries must stay dialect-portable:
