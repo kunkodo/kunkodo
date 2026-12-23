@@ -33,6 +33,14 @@ export type WorkflowId = typeof WorkflowId.Type
 export const EnablementId = UUIDv7.pipe(Schema.brand("EnablementId"))
 export type EnablementId = typeof EnablementId.Type
 
+/**
+ * A Coordinator's change log: made with its database, and kept for as long as
+ * the log is (team-coordinator 0004). A cursor means something only in the log
+ * it was read from.
+ */
+export const ChangeLogId = UUIDv7.pipe(Schema.brand("ChangeLogId"))
+export type ChangeLogId = typeof ChangeLogId.Type
+
 export const ManagerId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,100}$/)).pipe(
   Schema.brand("ManagerId")
 )

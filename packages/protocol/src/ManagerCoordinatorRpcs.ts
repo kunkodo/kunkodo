@@ -28,7 +28,7 @@ import {
   WorkflowVersionConflict,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
-import { HealthStatus } from "./Health.ts"
+import { CoordinatorHealth } from "./Health.ts"
 import {
   EnablementId,
   EventId,
@@ -159,7 +159,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   Rpc.make("ListJiraSites", {
     success: Schema.Struct({ hosts: Schema.Array(ForgeHost) })
   }),
-  Rpc.make("Health", { success: HealthStatus }),
+  Rpc.make("Health", { success: CoordinatorHealth }),
   Rpc.make("ListWorkstreams", {
     payload: { sessionId: SessionId },
     success: Schema.Struct({ workstreams: Schema.Array(Workstream) }),

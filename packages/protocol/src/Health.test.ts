@@ -1,6 +1,8 @@
-import { describe, it } from "@effect/vitest"
+import { assert, describe, it } from "@effect/vitest"
+import { Effect, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
-import { HealthStatus } from "./Health.ts"
+import { CoordinatorHealth, HealthStatus } from "./Health.ts"
+import { ChangeLogId } from "./Ids.ts"
 
 describe("HealthStatus", () => {
   it.effect("round-trips through JSON", () =>
@@ -9,5 +11,26 @@ describe("HealthStatus", () => {
 
   it.effect("rejects a status other than ok", () =>
     assertRejected(HealthStatus, { status: "down", version: "1.2.3" })
+  )
+})
+
+describe("CoordinatorHealth", () => {
+  const changeLogId = ChangeLogId.make("01a2a399-c3c7-7787-936f-2593fcbeb267")
+
+  it.effect("round-trips through JSON, with its change log or from before it", () =>
+    Effect.gen(function* () {
+      yield* assertRoundTrip(CoordinatorHealth, { status: "ok", version: "0.9.0", changeLogId })
+      yield* assertRoundTrip(CoordinatorHealth, { status: "ok", version: "0.8.0" })
+    })
+  )
+
+  it.effect("is read by a client from before the change log's id", () =>
+    Effect.gen(function* () {
+      const read = Schema.decodeUnknownEffect(HealthStatus)
+      assert.deepStrictEqual(yield* read({ status: "ok", version: "0.9.0", changeLogId }), {
+        status: "ok",
+        version: "0.9.0"
+      })
+    })
   )
 })

@@ -18,6 +18,7 @@ const config = Layer.succeed(
     port: 0,
     allowedOrigins: [],
     dataDir: "",
+    databaseUrl: undefined,
     engineerName: "Ada",
     forgePollInterval: Duration.seconds(60),
     forgeLoopbackOrigins: {}

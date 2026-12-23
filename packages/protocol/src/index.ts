@@ -7,7 +7,7 @@ export { ClientManagerRpcs } from "./ClientManagerRpcs.ts"
 export * from "./Content.ts"
 export * from "./CoordinatorErrors.ts"
 export * from "./DecisionStatus.ts"
-export { HealthStatus } from "./Health.ts"
+export { CoordinatorHealth, HealthStatus } from "./Health.ts"
 export * from "./Ids.ts"
 export * from "./Integration.ts"
 export {

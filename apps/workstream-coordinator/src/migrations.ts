@@ -1,5 +1,13 @@
 import { canonicalItemUrl } from "@kunkodo/protocol"
-import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@kunkodo/protocol"
+import {
+  Change,
+  ChangeLogId,
+  Entry,
+  Links,
+  SessionId,
+  Subscription,
+  SubscriptionId
+} from "@kunkodo/protocol"
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
@@ -438,8 +446,46 @@ export const migrationSteps = {
     `
     yield* sql`CREATE INDEX workstream_items_url ON workstream_items (url)`
     yield* keepLinkedNow
-  })
+  }),
+
+  // The team Coordinator (team-coordinator 0002, 0004).
+  "0007_team_coordinator": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // Which change log this is, in its one row, for whoever keeps a cursor of
+    // it. Made here and never changed.
+    yield* sql`CREATE TABLE change_log (id TEXT PRIMARY KEY NOT NULL)`
+    const random = yield* SecureRandom.SecureRandom
+    const id = yield* random
+      .uuidV7()
+      .pipe(Effect.flatMap(Schema.decodeEffect(ChangeLogId)), Effect.orDie)
+    yield* sql`INSERT INTO change_log (id) VALUES (${id})`
+    // INTEGER is 32 bits on Postgres and 64 on SQLite, and a cursor is a
+    // number as large as the protocol's. Each foreign key is checked anew.
+    yield* sql.onDialectOrElse({
+      pg: () =>
+        Effect.forEach(
+          cursorColumns,
+          ([table, column]) =>
+            sql`ALTER TABLE ${sql(table)} ALTER COLUMN ${sql(column)} TYPE BIGINT`,
+          { discard: true }
+        ),
+      orElse: () => Effect.void
+    })
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto))
 }
+
+/** Every column that holds a cursor and was made INTEGER, by migration 0006. */
+const cursorColumns = [
+  ["changes", "cursor"],
+  ["entries", "cursor"],
+  ["session_attachments", "cursor"],
+  ["session_detachments", "cursor"],
+  ["subscriptions", "cursor"],
+  ["forge_items", "cursor"],
+  ["workflow_versions", "cursor"],
+  ["events", "created_cursor"],
+  ["events", "cursor"]
+] as const
 
 /**
  * What is linked in each workstream as the migration runs, but for links and

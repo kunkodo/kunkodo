@@ -179,6 +179,10 @@ both groups. An authenticated client can ask the process to stop with
   source trust (decision-review 0026). A review's optional `seenThrough` cursor
   lets the store refuse with `ReviewConflict` if a person's review of one of its
   targets committed after that cursor (0016).
+- **Change-log identity** (team-coordinator 0004). Migration
+  `0007_team_coordinator` writes one UUIDv7 row to `change_log`, never changed.
+  `ChangeLog.id` has it, and `Health` on both groups and `ReadChanges` answer it
+  as `changeLogId`: a cursor means something only in the log it was read from.
 - **Version:** `version` in `package.json` is what `Health` reports. Raise the
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
   0.5.0 adds checker sessions and the `check` entry, requires source trust on
@@ -195,25 +199,47 @@ both groups. An authenticated client can ask the process to stop with
   (workflows): the library of workflows and its calls, enabled workflows as
   subscribers with their events and calls, a `subscriber` on every event record,
   `managerId` on `Events`, `workflow_pointer` entries, and `ListJiraSites` and
-  `IsWorkflowItemLinked` for the Agent Manager's writes.
+  `IsWorkflowItemLinked` for the Agent Manager's writes. 0.9.0 is raised once
+  for epic 7 (team-coordinator): `changeLogId` on `Health` and `ReadChanges`.
 
 - **Access:** `@kunkodo/local-server` listens on `127.0.0.1` with proofs
   specific to the Coordinator. Only the placeholder and challenge are public
   routes. The desktop origin `kunkodo://app` is allowed, along with origins set
   in `KUNKODO_COORDINATOR_ALLOWED_ORIGINS` (comma-separated).
-- **Data:** its SQLite file is in the `workstream-coordinator` folder of the
-  Kunkodo data root: the OS app-data location, or `KUNKODO_DATA_DIR` (decision
-  0031, `@kunkodo/data-directory`). The directory is private. The Coordinator
-  acquires an exclusive SQLite lock before taking its own `client-token`.
-- **Two dialects:** its store is SQLite now and Postgres for teams (decision
-  0020), so migrations (`src/migrations.ts`) and queries must stay
-  dialect-portable: TEXT ids and JSON, BIGINT millisecond timestamps, no STRICT
-  tables, explicit `CAST`s for parameters in an `INSERT … SELECT`, and the
-  generic `Migrator.make`. Branch with `sql.onDialectOrElse` only where it
-  cannot be avoided, as the triggers do.
+- **Data:** without a database URL, its SQLite file is in the
+  `workstream-coordinator` folder of the Kunkodo data root: the OS app-data
+  location, or `KUNKODO_DATA_DIR` (decision 0031, `@kunkodo/data-directory`).
+  The directory is private. The Coordinator acquires an exclusive SQLite lock
+  before taking its own `client-token`.
+- **Postgres for a team** (team-coordinator 0002, 0011; `src/Postgres.ts`). With
+  `KUNKODO_COORDINATOR_DATABASE_URL`, a `postgres://` URL to a database of its
+  own, the record is there and not in the SQLite file; the token and the forge
+  tokens stay in the data directory. The URL is a secret: `CoordinatorConfig`
+  checks and redacts it, since the driver's own error quotes it. `int8` reads as
+  a number, and a value beyond the safe integers fails its query: register
+  codecs only on the Coordinator's own registry, never with the driver's global
+  `PgTypes.register`.
+- **One process** (`src/SingleProcess.ts`). On Postgres it holds an advisory
+  lock on a connection of its own, taken before the port and the migrations; a
+  second process waits for it. If that connection ends, the process exits with
+  an error and must be started again. It connects directly, or through a pooler
+  that keeps sessions (not PgBouncer's transaction mode). `SingleProcess` lists
+  what only one process may do. Add to that list, and say so in the code,
+  whatever else is kept in memory for every client or runs in the background.
+- **Two dialects:** its store is SQLite, or Postgres for teams (decision 0020),
+  so migrations (`src/migrations.ts`) and queries must stay dialect-portable:
+  TEXT ids and JSON, BIGINT millisecond timestamps, cursors and other counters
+  of the log (an INTEGER is 32 bits on Postgres), no STRICT tables, explicit
+  `CAST`s for parameters in an `INSERT … SELECT`, and the generic
+  `Migrator.make`. Branch with `sql.onDialectOrElse` only where it cannot be
+  avoided, as the triggers do.
 - **Tests:** the migrations, the store and the feed on SQLite and on PGlite
   (`@effect/sql-pglite`, see `src/test/Dialects.ts` and `storesOn` in
-  `src/test/TestStores.ts`), and the RPC handlers with `RpcTest`.
-  `pnpm test:e2e` starts the built server and checks its access rules, its
-  startup lock, and a round trip of workstreams, entries and the change feed
-  across a restart.
+  `src/test/TestStores.ts`), and the RPC handlers with `RpcTest`. When
+  `KUNKODO_TEST_POSTGRES_URL` names a Postgres 14 or later whose user can create
+  databases, they run on it too, each test in a database of its own that it
+  drops, and so do the tests of the driver and the lock, here and in
+  `pnpm test:e2e`. CI has one; run them before you change a query, a migration
+  or the lock. `pnpm test:e2e` starts the built server and checks its access
+  rules, its startup lock, and a round trip of workstreams, entries and the
+  change feed across a restart.

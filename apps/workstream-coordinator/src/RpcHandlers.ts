@@ -15,7 +15,13 @@ import { WorkstreamStore } from "./WorkstreamStore.ts"
 /** The most changes one `ReadChanges` returns. The client asks again. */
 export const maxChangesPerRead = 1000
 
-const health = () => Effect.succeed({ status: "ok" as const, version: packageJson.version })
+/** `Health`, on both groups: with the log that a cursor kept by the caller has to be of. */
+const healthOf = Effect.map(
+  ChangeLog,
+  ({ id }) =>
+    () =>
+      Effect.succeed({ status: "ok" as const, version: packageJson.version, changeLogId: id })
+)
 
 export const ClientServerRpcs = ClientCoordinatorRpcs.middleware(HideDefects)
 export const ManagerServerRpcs = ManagerCoordinatorRpcs.middleware(HideDefects)
@@ -43,7 +49,7 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
     const workflows = yield* WorkflowStore
     const engineer = yield* configuredEngineer
     return ClientServerRpcs.of({
-      Health: health,
+      Health: yield* healthOf,
       Shutdown: () => Effect.as(shutdown.request, {}),
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
       GetWorkstream: ({ workstreamId }) => store.getWorkstream(workstreamId),
@@ -110,7 +116,7 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
         events.isWorkflowItemLinked(workstreamId, address),
       ListJiraSites: () =>
         Effect.map(jiraSites.current, (sites) => ({ hosts: [...sites].toSorted() })),
-      Health: health,
+      Health: yield* healthOf,
       ListWorkstreams: () => Effect.map(store.listWorkstreams, (workstreams) => ({ workstreams })),
       GetWorkstream: ({ workstreamId }) => store.getWorkstream(workstreamId),
       ListEntries: ({ workstreamId }) =>

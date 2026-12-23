@@ -68,6 +68,7 @@ const configAt = (dataDir: string) =>
       port: 0,
       allowedOrigins: [],
       dataDir,
+      databaseUrl: undefined,
       engineerName: "Ada",
       forgePollInterval: interval,
       forgeLoopbackOrigins: {}

@@ -1,7 +1,7 @@
 import { dataDirectory } from "@kunkodo/data-directory"
 import { AllowedOrigin } from "@kunkodo/local-server"
 import { AgentName, ForgeLoopbackOrigins } from "@kunkodo/protocol"
-import { Config, Context, Duration, Effect, Layer, Schema } from "effect"
+import { Config, Context, Duration, Effect, Layer, type Redacted, Schema } from "effect"
 import { userInfo } from "node:os"
 
 // The name that the engineer's entries are written under when none is set.
@@ -10,6 +10,16 @@ const osUserName = Effect.try(() => userInfo().username).pipe(
   // Some systems have no user record for the process: the name only labels
   // the engineer's own entries, so a placeholder will do.
   Effect.orElseSucceed(() => "engineer")
+)
+
+// Checked here, where a refusal names the setting: the driver's own quotes the
+// URL, and with it the password.
+const DatabaseUrl = Schema.RedactedFromValue(
+  Schema.String.check(
+    Schema.makeFilter((text) => /^postgres(ql)?:$/.test(URL.parse(text)?.protocol ?? ""), {
+      message: "Expected a URL such as postgres://user:password@host:5432/database"
+    })
+  )
 )
 
 /** How long the poller waits between rounds at a host, unless told otherwise. */
@@ -25,6 +35,11 @@ const minForgePollInterval = Duration.seconds(10)
  * - `KUNKODO_DATA_DIR`: the Kunkodo data root; the SQLite file lives in its
  *   `workstream-coordinator` folder. Defaults to the OS app-data location
  *   (decision 0031, see `@kunkodo/data-directory`).
+ * - `KUNKODO_COORDINATOR_DATABASE_URL`: the Postgres database that a team's
+ *   Coordinator keeps its record in, such as
+ *   `postgres://user:password@host:5432/database` (team-coordinator 0002). One
+ *   of its own, connected to directly or through a pooler that keeps
+ *   sessions. Unset, the record is in the SQLite file.
  * - `KUNKODO_ENGINEER_NAME`: the name of the person who uses the desktop app,
  *   written as the author of what they write and review
  *   (workstream-coordinator-core 0014). Defaults to the OS user name.
@@ -42,6 +57,8 @@ export class CoordinatorConfig extends Context.Service<
     readonly port: number
     readonly allowedOrigins: ReadonlyArray<string>
     readonly dataDir: string
+    /** The team's Postgres database, or none for the SQLite file. */
+    readonly databaseUrl: Redacted.Redacted<string> | undefined
     // Held to an agent's name's limits, so that no author name makes a change
     // larger than the log takes.
     readonly engineerName: typeof AgentName.Type
@@ -58,6 +75,10 @@ export class CoordinatorConfig extends Context.Service<
         "KUNKODO_COORDINATOR_ALLOWED_ORIGINS"
       ).pipe(Config.withDefault([]))
       const dataDir = yield* dataDirectory("workstream-coordinator")
+      const databaseUrl = yield* Config.schema(
+        DatabaseUrl,
+        "KUNKODO_COORDINATOR_DATABASE_URL"
+      ).pipe(Config.withDefault(undefined))
       const engineerName = yield* Config.schema(AgentName, "KUNKODO_ENGINEER_NAME").pipe(
         Config.withDefault(yield* osUserName)
       )
@@ -73,6 +94,7 @@ export class CoordinatorConfig extends Context.Service<
         port,
         allowedOrigins,
         dataDir,
+        databaseUrl,
         engineerName,
         forgePollInterval,
         forgeLoopbackOrigins

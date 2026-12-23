@@ -16,7 +16,7 @@ import {
   WorkflowNotFound,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
-import { HealthStatus } from "./Health.ts"
+import { CoordinatorHealth } from "./Health.ts"
 import { EventId, SessionId, SubscriptionId, WorkflowId, WorkstreamId } from "./Ids.ts"
 import {
   ForgeTokenInput,
@@ -72,7 +72,7 @@ const UpdateWorkstreamPayload = Schema.Struct({
 
 /** What every Coordinator answers first: see `ClientManagerRpcs`. */
 const HealthRpcs = RpcGroup.make(
-  Rpc.make("Health", { payload: Schema.Void, success: HealthStatus, error: Schema.Never }),
+  Rpc.make("Health", { payload: Schema.Void, success: CoordinatorHealth, error: Schema.Never }),
   Rpc.make("Shutdown", { payload: Schema.Void, success: Schema.Struct({}), error: Schema.Never })
 )
 

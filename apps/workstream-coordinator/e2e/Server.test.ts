@@ -33,7 +33,10 @@ import {
   urlOf
 } from "./support/BuiltServer.ts"
 import { openFakeJira } from "./support/FakeJiraServer.ts"
+import { layerPostgres } from "../src/Postgres.ts"
+import { makePostgresDatabase, testPostgresUrl } from "../src/test/Dialects.ts"
 import { credentials } from "../src/test/FakeJira.ts"
+import { endLockHolder, locksBecome } from "../src/test/PostgresLocks.ts"
 
 // Use the same production client transport while the public CoordinatorClient
 // still awaits proof support in step 6.
@@ -193,15 +196,19 @@ it.live("requires the Coordinator proof on both groups even if token bytes match
 it.live("checks Health on both groups and stops on authenticated Shutdown", () =>
   Effect.gen(function* () {
     const server = yield* start(yield* tempRoot)
-    const expected = { status: "ok", version: packageJson.version }
+    const expected = { status: "ok" as const, version: packageJson.version }
     assert.notStrictEqual(expected.version, "0.0.0")
     yield* Effect.gen(function* () {
       const client = yield* RpcClient.make(ManagerCoordinatorRpcs)
-      assert.deepStrictEqual(yield* client.Health(), expected)
+      const { changeLogId, ...health } = yield* client.Health()
+      assert.deepStrictEqual(health, expected)
+      assert.isDefined(changeLogId)
     }).pipe(Effect.provide(rpcOn(server, "/rpc/manager")), Effect.scoped)
     yield* Effect.gen(function* () {
       const client = yield* RpcClient.make(ClientCoordinatorRpcs)
-      assert.deepStrictEqual(yield* client.Health(), expected)
+      const { changeLogId, ...health } = yield* client.Health()
+      assert.deepStrictEqual(health, expected)
+      assert.isDefined(changeLogId)
       // Shutdown can close the connection before the answer reaches us.
       yield* Effect.result(client.Shutdown())
     }).pipe(Effect.provide(rpcOn(server, "/rpc/client")), Effect.scoped)
@@ -509,4 +516,52 @@ it.live(
       }).pipe(Effect.provide(rpcOn(server, "/rpc/client")))
     }).pipe(Effect.scoped),
   90_000
+)
+
+// The built server's own Postgres client, and its lock, where there is a
+// Postgres to run on.
+it.live.skipIf(testPostgresUrl === undefined)(
+  "keeps a team's record in Postgres, one process at a time, and stops once its lock is lost",
+  () =>
+    Effect.gen(function* () {
+      const url = yield* makePostgresDatabase
+      const environment = { KUNKODO_COORDINATOR_DATABASE_URL: Redacted.value(url) }
+      yield* Effect.gen(function* () {
+        const first = yield* start(yield* tempRoot, "", environment)
+        // Another container on the same database: a data directory of its own.
+        const starting = yield* Effect.forkChild(start(yield* tempRoot, "", environment), {
+          startImmediately: true
+        })
+        yield* locksBecome(true, false)
+        const before = yield* Effect.gen(function* () {
+          const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+          const { workstream } = yield* client.CreateWorkstream({
+            title: "On Postgres",
+            idempotencyKey: "create"
+          })
+          const { changeLogId } = yield* client.Health()
+          assert.isUndefined(starting.pollUnsafe())
+          // Shutdown can close the connection before the answer reaches us.
+          yield* Effect.result(client.Shutdown())
+          return { workstream, changeLogId }
+        }).pipe(Effect.provide(rpcOn(first, "/rpc/client")), Effect.scoped)
+        assert.deepStrictEqual(yield* first.exited, { code: 0, signal: null })
+
+        const second = yield* Fiber.join(starting)
+        assert.include(second.log(), "Waiting for it to stop")
+        yield* Effect.gen(function* () {
+          const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+          assert.strictEqual((yield* client.Health()).changeLogId, before.changeLogId)
+          assert.deepStrictEqual(yield* client.ListWorkstreams({}), {
+            workstreams: [before.workstream]
+          })
+        }).pipe(Effect.provide(rpcOn(second, "/rpc/client")), Effect.scoped)
+        const fs = yield* FileSystem.FileSystem
+        assert.isFalse(yield* fs.exists(join(second.directory, "coordinator.sqlite")))
+
+        yield* endLockHolder
+        assert.deepStrictEqual(yield* second.exited, { code: 1, signal: null })
+        assert.include(second.log(), "DatabaseLockLost")
+      }).pipe(Effect.provide(layerPostgres(url)))
+    }).pipe(Effect.provide(NodeFileSystem.layer))
 )

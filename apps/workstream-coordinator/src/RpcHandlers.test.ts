@@ -14,6 +14,7 @@ import { Duration, Effect, FileSystem, Layer, Redacted, type Schema, Stream } fr
 import { RpcTest } from "effect/rpc"
 import { TestClock } from "effect/testing"
 import packageJson from "../package.json" with { type: "json" }
+import { ChangeLog } from "./ChangeLog.ts"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens } from "./ForgeTokens.ts"
@@ -27,7 +28,7 @@ import {
 import { fakeForge } from "./test/FakeForge.ts"
 import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 
-const expected = { status: "ok", version: packageJson.version }
+const expected = { status: "ok", version: packageJson.version } as const
 const defects = HideDefects.layer("Workstream Coordinator")
 const forge = fakeForge()
 forge.tokens.set("the-engineers-token", { login: "ada", id: 1 })
@@ -42,6 +43,7 @@ const config = Layer.unwrap(
         port: 0,
         allowedOrigins: [],
         dataDir,
+        databaseUrl: undefined,
         engineerName: "Ada",
         forgePollInterval: Duration.seconds(60),
         forgeLoopbackOrigins: {}
@@ -77,8 +79,10 @@ describe("Coordinator RPC handlers", () => {
   it.effect("Health on both groups, and Shutdown requests a stop", () =>
     Effect.gen(function* () {
       const { client, manager } = yield* clients
-      assert.deepStrictEqual(yield* client.Health(), expected)
-      assert.deepStrictEqual(yield* manager.Health(), expected)
+      const { id: changeLogId } = yield* ChangeLog
+      assert.deepStrictEqual(yield* client.Health(), { ...expected, changeLogId })
+      assert.deepStrictEqual(yield* manager.Health(), { ...expected, changeLogId })
+      assert.strictEqual((yield* client.ReadChanges({ limit: 1 })).changeLogId, changeLogId)
       const shutdown = yield* Shutdown
       assert.deepStrictEqual(yield* client.Shutdown(), {})
       yield* shutdown.requested

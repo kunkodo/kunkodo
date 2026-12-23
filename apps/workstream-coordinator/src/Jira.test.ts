@@ -72,6 +72,7 @@ const configAt = (dataDir: string, loopback: Readonly<Record<string, string>> = 
       port: 0,
       allowedOrigins: [],
       dataDir,
+      databaseUrl: undefined,
       engineerName: "Ada",
       forgePollInterval: interval,
       forgeLoopbackOrigins: loopback

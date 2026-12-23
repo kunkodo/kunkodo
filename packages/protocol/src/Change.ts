@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { unknownType } from "./Extensible.ts"
 import { ForgeItemMetadata } from "./Forge.ts"
-import { SessionId, WorkstreamId } from "./Ids.ts"
+import { ChangeLogId, SessionId, WorkstreamId } from "./Ids.ts"
 import { Timestamp } from "./Session.ts"
 import { EventRecord, Subscription } from "./Subscription.ts"
 import { Workflow, WorkflowVersion } from "./Workflow.ts"
@@ -73,7 +73,13 @@ export const ChangeRange = Schema.Struct({
 })
 export type ChangeRange = typeof ChangeRange.Type
 
+/**
+ * `changeLogId` names the log that the page and its head are of, so that a
+ * cursor kept from another is not used on it (team-coordinator 0004).
+ * Coordinators before 0.9.0 leave it out.
+ */
 export const ChangePage = Schema.Struct({
+  changeLogId: Schema.optionalKey(ChangeLogId),
   changes: Schema.Array(ChangeEnvelope),
   headCursor: Schema.Natural
 })
