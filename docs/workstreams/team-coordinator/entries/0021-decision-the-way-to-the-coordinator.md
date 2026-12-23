@@ -56,8 +56,9 @@ How an Agent Manager comes to its Coordinator, and what it keeps of it, where
   that is then used, so an answer is never put down to another log.
   - A log not met before is read from the start, and told of every closed
     session.
-  - A cursor past the log's end is of what the log was before a restore. Both
-    readers start again at their next connection and the closures are reported
+  - A cursor past the log's end is of what the log was before a restore. Whoever
+    finds it, a reader as it connects or a subscription as it is confirmed, has
+    both readers connect and start again at once, and the closures are reported
     again, though the identity is the same.
   - An earlier log's rows stay, for a machine that goes back.
   - What was kept before logs had an identity is under an empty one, where an

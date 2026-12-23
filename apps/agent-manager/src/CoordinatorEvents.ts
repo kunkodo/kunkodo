@@ -196,8 +196,16 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
     )
   )
   yield* Effect.gen(function* () {
+    const { sessions: rewound } = store.rewound
     while (true) {
-      yield* consume
+      yield* rewound.close
+      // The other reader found that the log went back: from its start, and with
+      // its closures reported again, on a connection made now.
+      const moved = yield* Effect.raceFirst(
+        Effect.as(consume, false),
+        Effect.as(rewound.await, true)
+      )
+      if (moved) continue
       yield* Effect.sleep(delay)
       delay = Math.min(delay * 2, maxDelay)
     }

@@ -315,13 +315,14 @@ const make = Effect.gen(function* () {
     }
   }).pipe(Effect.forkScoped)
   yield* Effect.gen(function* () {
-    // A confirmed subscription opens the latch once it has set the cursor, or
-    // moved it back: the reader starts again from there.
+    // A confirmed subscription that has set the cursor or moved it back, or a
+    // log found to have gone back: the reader starts again from there.
+    const { workflows: rewound } = cursors.rewound
     while (true) {
-      yield* signals.eventsReady.close
+      yield* rewound.close
       const moved = yield* Effect.raceFirst(
         Effect.as(consumeEvents, false),
-        Effect.as(signals.eventsReady.await, true)
+        Effect.as(rewound.await, true)
       )
       if (moved) continue
       yield* Effect.sleep(eventDelay)

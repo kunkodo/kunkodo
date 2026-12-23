@@ -1,5 +1,5 @@
 import { ChangeCursor, SessionId, type StoreError } from "@kunkodo/protocol"
-import { Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Latch, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import type { CoordinatorLog } from "./CoordinatorConnection.ts"
 import { storeFailures } from "./StoreFailure.ts"
@@ -10,6 +10,7 @@ export type EventReader = typeof Reader.Type
 
 const Key = Schema.Struct({ logId: Schema.String, reader: Reader })
 const CursorRow = Schema.Struct({ cursor: Schema.Natural })
+const LogCursor = Schema.Struct({ logId: Schema.String, cursor: Schema.Natural })
 const Closure = Schema.Struct({ logId: Schema.String, sessionId: SessionId })
 
 /**
@@ -24,15 +25,33 @@ export class CoordinatorEventStore extends Context.Service<
   CoordinatorEventStore,
   {
     /**
+     * Opened once a reader's place in a log was moved back by another than
+     * itself: whatever stream it has open, it has to connect and `resume`
+     * again. It closes the latch before it does.
+     */
+    readonly rewound: Readonly<Record<EventReader, Latch.Latch>>
+    /**
      * Where a reader goes on in the log it has connected to: after the last
      * event it handled there, or from the start in a log it has not read. A
      * cursor past the log's end is of what the log was before, as when a
      * backup of it was restored: nothing that was kept of it holds, for either
-     * reader or for the closures.
+     * reader or for the closures, and the other reader is sent back too.
      */
     resume(reader: EventReader, log: CoordinatorLog): Effect.Effect<number, StoreError>
     /** The reader's cursor in the log, or none when it has not read there. */
     cursor(reader: EventReader, logId: string): Effect.Effect<Option.Option<number>, StoreError>
+    /** The reader's cursor in every log it has read, by the log's identity. */
+    cursors(reader: EventReader): Effect.Effect<ReadonlyMap<string, number>, StoreError>
+    /**
+     * As `resume` finds a log that went back, for one who asked where it ends
+     * and is not the reader. `before` is the reader's cursor as it was before
+     * that was asked: one that reads meanwhile passes the end that was told.
+     */
+    checkEnd(
+      reader: EventReader,
+      log: CoordinatorLog,
+      before: number | undefined
+    ): Effect.Effect<void, StoreError>
     /** Whether the reader has read any log. */
     hasRead(reader: EventReader): Effect.Effect<boolean, StoreError>
     /**
@@ -46,10 +65,11 @@ export class CoordinatorEventStore extends Context.Service<
       to: number
     ): Effect.Effect<void, StoreError>
     /**
-     * Has the reader begin no later than after the cursor: true when it was
-     * further on, or had not read there, and has to begin again.
+     * Has the reader begin no later than after the cursor, and again if it was
+     * further on or had not read there. First see that the log did not go back
+     * (`checkEnd`): the cursor would hide it from the reader.
      */
-    moveBack(reader: EventReader, logId: string, to: number): Effect.Effect<boolean, StoreError>
+    moveBack(reader: EventReader, logId: string, to: number): Effect.Effect<void, StoreError>
     /** The closed sessions that the log's Coordinator has not confirmed. */
     pendingClosures(logId: string): Effect.Effect<ReadonlyArray<SessionId>, StoreError>
     closurePending(logId: string, id: SessionId): Effect.Effect<boolean, StoreError>
@@ -60,11 +80,19 @@ export class CoordinatorEventStore extends Context.Service<
     CoordinatorEventStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
+      const rewound = { sessions: yield* Latch.make(), workflows: yield* Latch.make() }
+      const sendBack = (reader: EventReader) => sql.afterCommit(Effect.asVoid(rewound[reader].open))
       const find = SqlSchema.findOneOption({
         Request: Key,
         Result: CursorRow,
         execute: ({ logId, reader }) =>
           sql`SELECT cursor FROM coordinator_cursors WHERE log_id = ${logId} AND reader = ${reader}`
+      })
+      const findAll = SqlSchema.findAll({
+        Request: Reader,
+        Result: LogCursor,
+        execute: (reader) =>
+          sql`SELECT log_id AS "logId", cursor FROM coordinator_cursors WHERE reader = ${reader}`
       })
       const findAny = SqlSchema.findOneOption({
         Request: Reader,
@@ -127,6 +155,27 @@ export class CoordinatorEventStore extends Context.Service<
         Effect.catchTags(storeFailures("CoordinatorEventStore.cursor"))
       )
 
+      const cursors = Effect.fn("CoordinatorEventStore.cursors")(
+        function* (reader: EventReader) {
+          return new Map((yield* findAll(reader)).map((row) => [row.logId, row.cursor]))
+        },
+        Effect.catchTags(storeFailures("CoordinatorEventStore.cursors"))
+      )
+
+      // Nothing kept of the log holds: both readers begin again, and every
+      // closure is reported again.
+      const startOver = Effect.fnUntraced(function* (
+        logId: string,
+        read: number,
+        headCursor: number
+      ) {
+        yield* Effect.logWarning(
+          `The Coordinator's change log ends at ${headCursor}, before cursor ${read} read from it: it was restored or replaced. Its events are read again from the start.`
+        )
+        yield* forget(logId)
+        yield* forgetClosures(logId)
+      })
+
       const resume = Effect.fn("CoordinatorEventStore.resume")(
         function* (reader: EventReader, { id: logId, headCursor }: CoordinatorLog) {
           const found = Option.getOrUndefined(yield* find({ logId, reader }))
@@ -135,31 +184,49 @@ export class CoordinatorEventStore extends Context.Service<
             return 0
           }
           if (headCursor === undefined || found.cursor <= headCursor) return found.cursor
-          yield* Effect.logWarning(
-            `The Coordinator's change log ends at ${headCursor}, before cursor ${found.cursor} read from it: it was restored or replaced. Its events are read again from the start.`
-          )
-          yield* forget(logId)
-          yield* forgetClosures(logId)
+          yield* startOver(logId, found.cursor, headCursor)
+          yield* sendBack(reader === "sessions" ? "workflows" : "sessions")
           return 0
         },
         sql.withTransaction,
         Effect.catchTags(storeFailures("CoordinatorEventStore.resume"))
       )
 
+      const checkEnd = Effect.fn("CoordinatorEventStore.checkEnd")(
+        function* (
+          reader: EventReader,
+          { id: logId, headCursor }: CoordinatorLog,
+          before: number | undefined
+        ) {
+          if (headCursor === undefined || before === undefined || before <= headCursor) return
+          // The reader may have found it out itself since.
+          const found = Option.getOrUndefined(yield* find({ logId, reader }))
+          if (found === undefined || found.cursor <= headCursor) return
+          yield* startOver(logId, found.cursor, headCursor)
+          yield* sendBack("sessions")
+          yield* sendBack("workflows")
+        },
+        sql.withTransaction,
+        Effect.catchTags(storeFailures("CoordinatorEventStore.checkEnd"))
+      )
+
       const moveBack = Effect.fn("CoordinatorEventStore.moveBack")(
         function* (reader: EventReader, logId: string, to: number) {
           const found = yield* find({ logId, reader })
-          if (Option.isSome(found) && found.value.cursor <= to) return false
+          if (Option.isSome(found) && found.value.cursor <= to) return
           yield* set({ logId, reader, cursor: to })
-          return true
+          yield* sendBack(reader)
         },
         sql.withTransaction,
         Effect.catchTags(storeFailures("CoordinatorEventStore.moveBack"))
       )
 
       return CoordinatorEventStore.of({
+        rewound,
         resume,
         cursor,
+        cursors,
+        checkEnd,
         moveBack,
         hasRead: (reader) =>
           findAny(reader).pipe(

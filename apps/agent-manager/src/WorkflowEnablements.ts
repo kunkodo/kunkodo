@@ -311,9 +311,13 @@ const make = Effect.gen(function* () {
       const result = yield* coordinator
         .manager((client) =>
           Effect.gen(function* () {
-            const { id: logId } = yield* coordinatorLogOf(client)
+            const before = yield* cursors.cursors("workflows")
+            const log = yield* coordinatorLogOf(client)
+            // Before the answer's position is kept, which can be past the log's
+            // end as it is now and would hide that it went back.
+            yield* cursors.checkEnd("workflows", log, before.get(log.id))
             const { revision: confirmed, cursor } = yield* change(client)
-            return { logId, revision: confirmed, cursor }
+            return { logId: log.id, revision: confirmed, cursor }
           })
         )
         .pipe(
@@ -347,19 +351,18 @@ const make = Effect.gen(function* () {
           )
         )
       if (Option.isNone(result)) return
-      const moved = yield* sql.withTransaction(
+      yield* sql.withTransaction(
         Effect.gen(function* () {
           const { logId, revision: confirmedRevision, cursor } = result.value
           yield* apply(confirmedRevision, following ? 1 : 0)
-          if (!following || cursor === null) return false
+          if (!following || cursor === null) return
           // All enablements share the reader. A reply that was lost can give
           // a subscription from before the cursor, with events already
           // recorded for it: read on from there. What was delivered since is
           // no longer pending, so it does not come again.
-          return yield* cursors.moveBack("workflows", logId, cursor)
+          yield* cursors.moveBack("workflows", logId, cursor)
         })
       )
-      if (moved) yield* signals.eventsReady.open
     },
     Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
   )

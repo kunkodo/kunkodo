@@ -536,6 +536,46 @@ it.effect("reads each change log from its own cursor, and reports closures to ea
   }).pipe(Effect.provide(NodeServices.layer))
 )
 
+it.effect(
+  "reads again, and reports closures again, when the other reader finds the log went back",
+  () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const changeLogId = ChangeLogId.make("01a28d6d-51b4-7691-9683-00000000001a")
+      const asked: Array<number> = []
+      const reports: Array<SessionId> = []
+      const coordinator = fakeCoordinator(undefined, {
+        Health: () =>
+          Effect.succeed({ status: "ok", version: "0.9.0", changeLogId, headCursor: 70, time: 1 }),
+        // A stream that stays open: nothing but the other reader says it.
+        Events: ({ afterCursor = 0 }) => {
+          asked.push(afterCursor)
+          return Stream.never
+        },
+        EndSessionSubscriptions: ({ sessionId }) =>
+          Effect.sync(() => {
+            reports.push(sessionId)
+            return { subscriptions: [], cursor: null }
+          })
+      })
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const store = yield* CoordinatorEventStore
+        const { id } = yield* newSession()
+        yield* manager.close(id)
+        yield* quiet
+        yield* store.advance("sessions", changeLogId, 0, 60)
+        yield* store.moveBack("workflows", changeLogId, 500)
+        yield* quiet
+        assert.deepStrictEqual([asked, reports], [[0], [id]])
+        yield* store.resume("workflows", { id: changeLogId, headCursor: 70 })
+        yield* quiet
+        assert.deepStrictEqual(asked, [0, 0])
+        assert.deepStrictEqual(reports, [id, id])
+      }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer))
+)
+
 it.effect("lets go of the closure of a session that the Coordinator has on another machine", () =>
   Effect.gen(function* () {
     const dataDir = yield* tempDataDir

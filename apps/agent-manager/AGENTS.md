@@ -163,7 +163,8 @@ its client (client decision 0002). Settings come from `Config`
     identity (team-coordinator 0004, 0021), the cursors of the last events the
     sessions' and the workflows' readers handled, and the closed sessions the
     Coordinator has confirmed. Never keep or use a cursor without the log it is
-    of (`coordinatorLogOf`, on the connection that it came from).
+    of (`coordinatorLogOf`, on the connection that it came from). `rewound`
+    starts a reader again whose place another moved back.
   - `CheckerStore`: the checker's settings (one row, none for the defaults:
     off), snapshots at ordinary session starts and turn boundaries, pending
     evidence writes, the boundaries that evidenced decisions with the files
