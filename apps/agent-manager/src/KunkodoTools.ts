@@ -839,10 +839,13 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
               idempotencyKey: writeKey(tool, input)
             })
           )
-          if (valid.type === "decision")
+          // For the turn that wrote it, which the entry says: a repeat of its
+          // key, in a later turn too, is answered with the first entry.
+          const { id: decisionId, session, workstreamId } = written.entry
+          if (valid.type === "decision" && session?.id === sessionId)
             yield* checkerStore.recordWorkflowDecision(
-              { sessionId, turn, workstreamId: id },
-              written.entry.id
+              { sessionId, turn: session.turn, workstreamId },
+              decisionId
             )
           return written
         })

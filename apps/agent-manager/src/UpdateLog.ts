@@ -24,6 +24,7 @@ import {
   keyScopeOf,
   makeSessionLog,
   ownTransaction,
+  promptWaits,
   StoredUpdate
 } from "./SessionLog.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
@@ -373,7 +374,7 @@ export class UpdateLog extends Context.Service<
             JOIN session_updates u ON u.session_id = p.session_id AND u.cursor = p.cursor
             JOIN sessions s ON s.id = p.session_id
             WHERE p.session_id = ${sessionId} AND s.state = 'idle' AND s.closed_at IS NULL
-              AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+              AND ${promptWaits(sql)}
             ORDER BY p.cursor
             LIMIT 1
           `
@@ -474,8 +475,8 @@ export class UpdateLog extends Context.Service<
         Result: Schema.Struct({ found: Schema.Literal(1) }),
         execute: (sessionId) =>
           sql`
-            SELECT 1 AS found FROM prompts
-            WHERE session_id = ${sessionId} AND dispatched_at IS NULL AND dropped_at IS NULL
+            SELECT 1 AS found FROM prompts p
+            WHERE p.session_id = ${sessionId} AND ${promptWaits(sql)}
             LIMIT 1
           `
       })

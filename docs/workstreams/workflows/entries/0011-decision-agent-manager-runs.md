@@ -53,12 +53,20 @@ links:
   result or a reason from session creation. On restart the session manager
   records an interrupted turn as failed, which settles the workflow's durable
   wait without dispatching the prompt again.
+- **A decision belongs to the turn that wrote it.** A decision's session, turn
+  and workstream are the ones the Coordinator stamped on the entry, not those of
+  the call that it answered: a repeat of the call's key, in a later turn too, is
+  answered with the first entry. So the turn that only repeated it starts no
+  run.
 - **A failed agent turn or outside write is a step result.** The following steps
   may branch on it. Reaching the end of the sequence or taking a branch with
   `goto: { type: "end" }` completes the run (0012). A branch exceeding its cap
   or a step that cannot be started fails the run. Cancellation stops the run's
-  own active or queued prompt by id and bars later steps from starting. The feed
-  exposes `cancelling` as soon as cancellation is recorded.
+  own active or queued prompt by id and bars later steps from starting. From the
+  commit that records the cancel request, no prompt of the run is dispatched:
+  the queue's own query leaves it out, so a restart that starts the sessions'
+  waiting prompts before it takes up the cancellation sends nothing either. The
+  feed exposes `cancelling` as soon as cancellation is recorded.
 - **Wait for local work.** Startup scans durable pending work. A committed
   reservation, a cancellation request or a subscription change wakes the worker.
   The event reader waits for a subscription's first cursor. Pending work and

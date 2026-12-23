@@ -37,6 +37,7 @@ import {
   internalError,
   makeSessionLog,
   nextRevision,
+  promptWaits,
   ownTransaction
 } from "./SessionLog.ts"
 import { TouchKey } from "./StaleOverlap.ts"
@@ -563,8 +564,7 @@ export class SessionStore extends Context.Service<
             SELECT id FROM sessions
             WHERE closed_at IS NULL AND EXISTS (
               SELECT 1 FROM prompts p
-              WHERE p.session_id = sessions.id
-                AND p.dispatched_at IS NULL AND p.dropped_at IS NULL
+              WHERE p.session_id = sessions.id AND ${promptWaits(sql)}
             )
             ORDER BY created_at, id
           `

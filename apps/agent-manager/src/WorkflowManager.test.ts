@@ -32,7 +32,7 @@ import { KunkodoTools, KunkodoToolsLive, McpCaller } from "./KunkodoTools.ts"
 import { SessionManager } from "./SessionManager.ts"
 import { FakeDriver } from "./test/FakeDriver.ts"
 import { fakeCoordinator, type ManagerHandlers } from "./test/FakeCoordinator.ts"
-import { ended, managerAt, says, startTurn } from "./test/TestManager.ts"
+import { ended, logged, managerAt, says, startTurn } from "./test/TestManager.ts"
 import { seedProject, tempDataDir } from "./test/TestStores.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
 
@@ -287,6 +287,140 @@ it.live(
           decisions: [decisionId]
         })
         assert.strictEqual((yield* workflows.list()).runs.length, 1)
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer)),
+  { timeout: 20_000 }
+)
+
+it.live("starts one run for a decision that a later turn's repeat of the call confirms again", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    let first: Effect.Success<ReturnType<NonNullable<ManagerHandlers["WriteSessionEntry"]>>>
+    const coordinator = library(
+      { name: "Example", trigger: { type: "decisions_written" }, steps: [write] },
+      {
+        // As the Coordinator answers a repeat of a key: with what it wrote first.
+        WriteSessionEntry: ({ session, entry, agent: name }) =>
+          Effect.sync(
+            () =>
+              (first ??= {
+                entry: {
+                  id: decisionId,
+                  workstreamId,
+                  author: { type: "agent", name },
+                  createdAt: 1,
+                  session,
+                  body: entry
+                },
+                cursor: 1
+              })
+          )
+      }
+    )
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const manager = yield* SessionManager
+      const { id: projectId } = yield* seedProject()
+      yield* workflows.enable({
+        projectId,
+        workstreamId,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable"
+      })
+      const { id: sessionId } = yield* manager.create({ projectId, agent: "claude" })
+      const driver = yield* startTurn(sessionId)
+      const decide = Effect.gen(function* () {
+        const tools = yield* KunkodoTools
+        const answers = yield* tools.handle("write_decision", {
+          workstreamId,
+          choice: "Keep it.",
+          optionsRejected: "",
+          rationale: "It works.",
+          authority: "own-call",
+          needsReview: false,
+          idempotencyKey: "same"
+        })
+        yield* Stream.runDrain(answers)
+        driver.emit(ended)
+      }).pipe(
+        Effect.provide(KunkodoToolsLive),
+        Effect.provideService(
+          McpCaller,
+          McpCaller.of({ sessionId, agent: "claude", checker: false })
+        )
+      )
+      yield* decide
+      yield* logged(sessionId, "idle: end_turn")
+      yield* manager.prompt(sessionId, [{ type: "text", text: "Again." }], "second")
+      yield* driver.nextTurn
+      yield* decide
+      yield* logged(sessionId, "idle: end_turn", 2)
+      // Reserved in the transaction that ends the turn, so all there by now.
+      assert.deepStrictEqual(
+        (yield* workflows.list()).runs.map(({ run }) => run.trigger),
+        [{ type: "decisions_written", turn: 1, sessionId, decisions: [decisionId] }]
+      )
+    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live(
+  "never sends a queued prompt once its run's cancellation is recorded, after a restart too",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library({
+        name: "Example",
+        trigger: { type: "manual" },
+        steps: [agent("claude")]
+      })
+      const { runId, sessionId } = yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const driver = yield* FakeDriver
+        // The agent's process never opens, so its prompt waits.
+        driver.holdOpen = Effect.never
+        const { id: projectId } = yield* seedProject()
+        const enabled = yield* workflows.enable({
+          projectId,
+          workstreamId,
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const run = yield* workflows.manualStart(enabled.id, "start")
+        yield* driver.nextOpen
+        const waiting = yield* workflows.updates().pipe(
+          Stream.map(({ change }) => (change.type === "step" ? change.step.sessionId : null)),
+          Stream.filter((id) => id !== null),
+          Stream.runHead
+        )
+        // What the engineer's cancel records first, as a kill right after it
+        // leaves it: here nothing wakes the worker that goes on from there.
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`
+          UPDATE workflow_runs SET cancelling = 1,
+            value = json_set(value, '$.state', 'cancelling')
+          WHERE id = ${run.runId}
+        `
+        return { runId: run.runId, sessionId: Option.getOrThrow(waiting) }
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const driver = yield* FakeDriver
+        const sessions = yield* SessionManager
+        yield* waitForRun(workflows, runId)
+        const { run, steps } = yield* workflows.read(runId)
+        assert.strictEqual(run.state, "cancelled")
+        assert.deepStrictEqual(
+          steps.map(({ state }) => state),
+          ["cancelled"]
+        )
+        // The session goes on with what the engineer asks next, and only that.
+        yield* sessions.prompt(sessionId, [{ type: "text", text: "Go on." }], "after")
+        const session = yield* driver.nextSession
+        assert.deepStrictEqual((yield* session.nextTurn).prompt, [{ type: "text", text: "Go on." }])
+        assert.strictEqual(driver.sessions.length, 1)
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }

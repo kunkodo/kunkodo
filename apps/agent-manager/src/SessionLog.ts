@@ -104,6 +104,21 @@ const listed = new Set<SessionUpdate["sessionUpdate"]>([
 export const nextRevision = (sql: SqlClient.SqlClient) =>
   sql`(SELECT COALESCE(MAX(revision), 0) + 1 FROM sessions)`
 
+/**
+ * Of the prompt `p`: that it waits to be sent. One of a workflow's run whose
+ * cancellation is recorded does not, whatever becomes of the Agent Manager
+ * before the prompt is dropped (workflows 0011).
+ */
+export const promptWaits = (sql: SqlClient.SqlClient) => sql`
+  p.dispatched_at IS NULL AND p.dropped_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM session_updates asked JOIN workflow_runs run
+      ON run.id = CASE WHEN json_valid(asked.update_json)
+        THEN json_extract(asked.update_json, '$.origin.step.runId') END
+    WHERE asked.session_id = p.session_id AND asked.cursor = p.cursor AND run.cancelling = 1
+  )
+`
+
 /** Statements on the update log. Each runs in the calling store's transaction. */
 export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effect.void) => {
   // One statement reads the last cursor and inserts the next, and it
