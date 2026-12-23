@@ -73,15 +73,14 @@ const make = Effect.gen(function* () {
       const sentAt = yield* Clock.currentTimeMillis
       yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase, sent_at) VALUES (${key}, ${encoded}, 'pending', ${sentAt})
         ON CONFLICT (key) DO NOTHING`
-      if (state !== undefined)
-        yield* events.recordStateWrite(run.workflowId, run.workstreamId, key, state)
+      if (state !== undefined) yield* events.recordStateWrite(run.workflowId, key, state)
     },
     sql.withTransaction,
     Effect.catchTags(storeFailures("WorkflowWriteJournal.begin"))
   )
   const discard = Effect.fn("WorkflowWriteJournal.discard")(
-    function* (key: string, run: WorkflowRunContext) {
-      yield* events.discardStateWrite(run.workflowId, key)
+    function* (key: string) {
+      yield* events.discardStateWrite(key)
       yield* sql`DELETE FROM workflow_outside_writes WHERE key = ${key} AND phase = 'pending'`
     },
     sql.withTransaction,

@@ -103,15 +103,24 @@ links:
   posts and suppresses comment events for the named workflow even when the write
   token uses another account. An agent's own comment through `gh` carries no
   marker. It is suppressed only when that login is the Coordinator read token's
-  account. For a state or Jira status change, match one pending receipt of this
-  workflow and workstream for the same item and destination, within ten minutes
-  of recording it. Bind the receipt to the event id so a retry still suppresses
-  it and a later change reaching the same state can run. In step 5, record the
-  receipt under the canonical item address (`canonicalItemUrl`) before making
-  the write. Label changes have no event in the protocol. State receipts belong
-  to the Agent Manager that made the write. An independent change to the same
-  destination during the receipt's lifetime can claim the receipt, including one
-  made by an engineer.
+  account. Label changes have no event in the protocol.
+- **A state the workflow set is its own until the item is seen in another.** No
+  forge lets a write mark a change of state or a Jira transition, so the Agent
+  Manager keeps a receipt: the workflow, the item, and the state (with the
+  status, at Jira) that the write sets. It is recorded under the canonical item
+  address, before the write, and dropped when the write is refused. A pull
+  request and its issue address are one item here, since they have one state.
+  While the item's latest observed state is the one the write set, every event
+  of the item in that state is the workflow's own write, in every workstream and
+  for every enablement of it on this Agent Manager, however often and however
+  late it is told. A later event of the item in another state, for any workflow,
+  ends the receipt. The next event in the written state is then somebody else's
+  and can start a run. "Later" goes by when the Coordinator recorded an event,
+  so one delivered late or read again is judged as of its own time. Receipts
+  belong to the Agent Manager that made the write. Two costs are accepted. When
+  others reopen and close an item again with no reading of it in between, that
+  close still counts as the workflow's own. And a reading made just before the
+  write but recorded just after it, in another state, ends the receipt early.
 - **Keep engine history when a run ends** (0012). The cluster's generic
   `deleteProcessed` uses entity type and age, which could remove completed
   activities of a run that is still waiting. `clearAddress` deletes completed
@@ -127,6 +136,16 @@ links:
 - **Use the session's latest turn or cancel the whole session.** A prompt can
   wait behind another one, and subsequent prompts can start while its result is
   being delivered to the engine.
+- **A receipt that matches one event** (this decision as first written). One
+  state change is an event for each workstream that links the item. With the
+  workflow enabled in two, its close of a pull request gave two events: the
+  first used up the receipt and the second started another run, which could
+  write again (the whole branch's review).
+- **A receipt that lasts a fixed time** (ten minutes, as first written). An
+  event can be recorded later than any time chosen: after a rate limit, a
+  Coordinator that was off, or a slow round of polling. The workflow then ran on
+  its own write (the same review). A longer time only makes that rarer, and
+  takes more of other people's changes for the workflow's.
 - **Match agent comments with a time window.** The window can mistake an
   unrelated comment on the item for the agent's. Late events and comments from
   pending turns can still loop. Waiting for an active turn delays processing of

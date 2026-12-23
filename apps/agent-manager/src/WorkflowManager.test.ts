@@ -1043,7 +1043,8 @@ const eventFixture = Effect.fn("workflowEventFixture")(function* (
   })
   const send = Effect.fn("workflowEventFixture.send")(function* (
     subscriber: WorkflowSubscriber,
-    event: AgentEvent
+    event: AgentEvent,
+    later = 0
   ) {
     const id = EventId.make(`01a29e15-8a35-7399-a92d-${String(++cursor).padStart(12, "0")}`)
     const value = {
@@ -1053,7 +1054,7 @@ const eventFixture = Effect.fn("workflowEventFixture")(function* (
         subscriber,
         event,
         delivery: { type: "pending" },
-        createdAt: yield* Clock.currentTimeMillis
+        createdAt: (yield* Clock.currentTimeMillis) + later
       }
     } satisfies EventEnvelope
     events.set(id, value)
@@ -1376,6 +1377,15 @@ it.live("does not start the same workflow from its posted comment or its state c
         idempotencyKey: "enable"
       })
       const subscriber = yield* Queue.take(events.subscribed)
+      const otherWorkstream = WorkstreamId.make("01a29e15-8a35-7399-a92d-bd877c493738")
+      yield* workflows.enable({
+        projectId,
+        workstreamId: otherWorkstream,
+        workflowId,
+        version: 1,
+        idempotencyKey: "enable elsewhere"
+      })
+      const elsewhere = yield* Queue.take(events.subscribed)
       const author = { provider: "github", login: "other-account", trust: "vouched" } as const
       yield* events.send(subscriber, {
         type: "forge_comment_added",
@@ -1402,16 +1412,27 @@ it.live("does not start the same workflow from its posted comment or its state c
         commentId: "own",
         body: body!
       })
-      yield* events.send(subscriber, {
-        type: "forge_state_changed",
-        workstreamId,
-        item: triggerItem,
-        author,
-        state: "closed"
+      assert.strictEqual(yield* Queue.take(events.reports), "own_write")
+      const minute = 60_000
+      const changed = Effect.fnUntraced(function* (
+        to: WorkflowSubscriber,
+        state: "open" | "closed",
+        later: number
+      ) {
+        const at = to === elsewhere ? otherWorkstream : workstreamId
+        const change = { workstreamId: at, item: triggerItem, author, state }
+        yield* events.send(to, { type: "forge_state_changed", ...change }, later)
+        return yield* Queue.take(events.reports)
       })
-      assert.strictEqual(yield* Queue.take(events.reports), "own_write")
-      assert.strictEqual(yield* Queue.take(events.reports), "own_write")
+      // The one close is an event in each workstream that links the item, and
+      // a later poll can tell of it again, however late.
+      assert.strictEqual(yield* changed(subscriber, "closed", 0), "own_write")
+      assert.strictEqual(yield* changed(elsewhere, "closed", 0), "own_write")
+      assert.strictEqual(yield* changed(elsewhere, "closed", 11 * minute), "own_write")
       assert.lengthOf((yield* workflows.list()).runs, 1)
+      // Someone opens it again: from then on a close is theirs, in both.
+      assert.strictEqual(yield* changed(elsewhere, "open", 20 * minute), "delivered")
+      assert.strictEqual(yield* changed(subscriber, "closed", 21 * minute), "delivered")
     }).pipe(Effect.provide(at(dir, events.coordinator, "claude", forge.layer)), Effect.scoped)
   }).pipe(Effect.provide(NodeServices.layer))
 )

@@ -453,17 +453,16 @@ export const migrations = Migrator.fromRecord({
     `
     yield* sql`
       CREATE TABLE workflow_state_writes (
+        write_key TEXT PRIMARY KEY NOT NULL,
         workflow_id TEXT NOT NULL,
-        workstream_id TEXT NOT NULL,
-        write_key TEXT NOT NULL,
-        item_url TEXT NOT NULL,
+        item TEXT NOT NULL,
         state TEXT NOT NULL,
         status TEXT,
         at INTEGER NOT NULL,
-        event_id TEXT,
-        PRIMARY KEY (workflow_id, write_key)
+        ended_at INTEGER
       ) STRICT
     `
+    yield* sql`CREATE INDEX workflow_state_writes_item ON workflow_state_writes (item)`
     yield* sql`
       CREATE TABLE workflow_decisions (
         session_id TEXT NOT NULL REFERENCES sessions (id),

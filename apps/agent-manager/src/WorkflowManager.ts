@@ -176,6 +176,8 @@ const make = Effect.gen(function* () {
     const { subscriber, id } = envelope.record
     if (subscriber.type !== "workflow" || subscriber.managerId !== enablements.managerId)
       return yield* enablements.advance(from, envelope.cursor)
+    // Whatever becomes of the event, it says how the item is now.
+    yield* origins.observe(envelope.record)
     const outcome = yield* enablements.withLock(outcomeOf(envelope))
     yield* coordinator
       .manager((client) =>

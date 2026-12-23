@@ -405,7 +405,8 @@ its client (client decision 0002). Settings come from `Config`
     begins with what started the run (`triggerPrompt`), which the prompt's
     origin carries as `trigger`.
   - `WorkflowEventOrigin`: which events a run's own writes caused: a comment by
-    its marker, a state or a Jira status by a receipt kept before the write.
+    its marker, a state or a Jira status by a receipt kept before the write,
+    which holds in every workstream until the item is seen in another state.
     Neither they, nor the engineer's comments, nor a run's own sessions start a
     run.
 - **Outside writes** (`src/WorkflowOutsideWrites.ts`, workflows 0016, 0021): a

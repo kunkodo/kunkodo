@@ -138,7 +138,7 @@ const make = Effect.gen(function* () {
               error._tag === "StoreError" ? error : refused("This workflow run has stopped.")
             )
           )
-        const discard = journal.discard(idempotencyKey, run)
+        const discard = journal.discard(idempotencyKey)
         const result = yield* mutation.send({
           beforeSend: Effect.andThen(
             beforeSend,
