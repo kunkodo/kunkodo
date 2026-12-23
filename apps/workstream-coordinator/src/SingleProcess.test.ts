@@ -2,7 +2,7 @@ import { PgClient } from "@effect/sql-pg"
 import { assert, describe, it } from "@effect/vitest"
 import { Context, Effect, Exit, Fiber, Layer, Redacted, Scope } from "effect"
 import { SingleProcess } from "./SingleProcess.ts"
-import { makePostgresDatabase, testPostgresUrl } from "./test/Dialects.ts"
+import { hasTestPostgres, makePostgresDatabase } from "./test/Dialects.ts"
 import { endLockHolder, locks, locksBecome } from "./test/PostgresLocks.ts"
 
 /** A process of the Coordinator at `url`, as far as its lock: closing the scope stops it. */
@@ -16,7 +16,7 @@ const startOn = Effect.fnUntraced(function* (url: Redacted.Redacted<string>) {
 })
 
 // With a real Postgres, and so real time.
-describe.skipIf(testPostgresUrl === undefined)("one process per Postgres database", () => {
+describe.skipIf(!hasTestPostgres)("one process per Postgres database", () => {
   it.live("makes the next process wait for the last to stop, whatever timeouts are set", () =>
     Effect.gen(function* () {
       const database = yield* makePostgresDatabase

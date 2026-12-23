@@ -3,7 +3,12 @@ import { Effect, Redacted, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { inspect } from "node:util"
 import { layerPostgres } from "./Postgres.ts"
-import { makePostgresDatabase, makePostgresDatabaseOn, testPostgresUrl } from "./test/Dialects.ts"
+import {
+  hasTestPostgres,
+  makePostgresDatabase,
+  makePostgresDatabaseOn,
+  testPostgres
+} from "./test/Dialects.ts"
 
 /** The database that `url` connects to, as Postgres says. */
 const databaseAt = (url: Redacted.Redacted<string>) =>
@@ -18,7 +23,7 @@ const databaseAt = (url: Redacted.Redacted<string>) =>
 
 // PGlite reads `int8` as a number by itself: only the driver of a real
 // Postgres reads a `bigint`.
-describe.skipIf(testPostgresUrl === undefined)("the Postgres client", () => {
+describe.skipIf(!hasTestPostgres)("the Postgres client", () => {
   it.effect("reads and writes int8 as a number, and refuses one it cannot hold", () =>
     Effect.gen(function* () {
       const url = yield* makePostgresDatabase
@@ -90,7 +95,7 @@ describe.skipIf(testPostgresUrl === undefined)("the Postgres client", () => {
 
   it.effect("tests on a database of its own, or on none", () =>
     Effect.gen(function* () {
-      const server = testPostgresUrl!
+      const server = Redacted.value(yield* testPostgres)
       const url = yield* makePostgresDatabaseOn(server)
       assert.match((yield* databaseAt(url)).name, /^kunkodo_test_/)
       assert.strictEqual(`/${(yield* databaseAt(url)).name}`, new URL(Redacted.value(url)).pathname)

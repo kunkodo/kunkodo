@@ -5,12 +5,12 @@ import type { SqlClient, SqlError } from "effect/sql"
 const { int8 } = PgTypes.OID
 
 /** The parameters a URL may have, and the values the driver takes without quoting them. */
-const parameters: Readonly<Record<string, RegExp>> = {
-  sslmode: /^(disable|allow|prefer|require|verify-ca|verify-full)$/,
-  connect_timeout: /^\d{1,6}$/,
-  application_name: /^/,
-  options: /^/
-}
+const parameters: ReadonlyMap<string, RegExp> = new Map([
+  ["sslmode", /^(disable|allow|prefer|require|verify-ca|verify-full)$/],
+  ["connect_timeout", /^\d{1,6}$/],
+  ["application_name", /^/],
+  ["options", /^/]
+])
 
 const decoded = (component: string) => {
   try {
@@ -30,7 +30,7 @@ const isPostgresUrl = (text: string) => {
     /^[^:]*$/.test(decoded(url.username) ?? ":") &&
     decoded(url.password) !== undefined &&
     /^\/[\w.-]+$/.test(url.pathname) &&
-    [...url.searchParams].every(([name, value]) => parameters[name]?.test(value) ?? false)
+    [...url.searchParams].every(([name, value]) => parameters.get(name)?.test(value) ?? false)
   )
 }
 

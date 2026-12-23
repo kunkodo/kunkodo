@@ -35,7 +35,7 @@ import {
 } from "./support/BuiltServer.ts"
 import { openFakeJira } from "./support/FakeJiraServer.ts"
 import { layerPostgres } from "../src/Postgres.ts"
-import { makePostgresDatabase, testPostgresUrl } from "../src/test/Dialects.ts"
+import { hasTestPostgres, makePostgresDatabase, testPostgres } from "../src/test/Dialects.ts"
 import { credentials } from "../src/test/FakeJira.ts"
 import { endLockHolder, locksBecome } from "../src/test/PostgresLocks.ts"
 import { runMigrationsThrough } from "../src/test/TestStores.ts"
@@ -543,41 +543,42 @@ it.live("keeps to its own SQLite file, whatever database this process was told o
 
 it.live("never prints the database's password when it cannot start", () =>
   Effect.gen(function* () {
-    const refused = [
-      "postgres:kunkodo:REVIEW_CANARY@127.0.0.1/db?host=127.0.0.1&port=1&user=kunkodo",
-      "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:port/db",
-      "postgres://127.0.0.1:1/db?user=kunkodo&password=REVIEW_CANARY",
-      "postgres://kunkodo:%REVIEW_CANARY@127.0.0.1:1/db"
-    ]
-    const unreachable = "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:1/db"
-    const answered: Array<string> = []
-    if (testPostgresUrl !== undefined) {
-      // Postgres repeats the name of a database that is not there. The first
-      // form, which has no `//`, once named one after the credentials.
-      const url = new URL(testPostgresUrl)
+    // Named, so that a failure says which without its URL.
+    const refused: Record<string, string> = {
+      "no //": "postgres:kunkodo:REVIEW_CANARY@127.0.0.1/db?host=127.0.0.1&port=1&user=kunkodo",
+      "a port that is none": "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:port/db",
+      "a password parameter": "postgres://127.0.0.1:1/db?user=kunkodo&password=REVIEW_CANARY",
+      "a stray %": "postgres://kunkodo:%REVIEW_CANARY@127.0.0.1:1/db",
+      "an unknown parameter": "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:1/db?constructor=oops"
+    }
+    const accepted: Record<string, string> = {
+      "nothing listening": "postgres://kunkodo:REVIEW_CANARY@127.0.0.1:1/db"
+    }
+    if (hasTestPostgres) {
+      // Postgres repeats the name of a database that is not there. The form
+      // with no `//` once named one after the credentials.
+      const url = new URL(Redacted.value(yield* testPostgres))
       const { host, hostname, port, username } = url
-      refused.unshift(
+      refused["no //, at a Postgres"] =
         `postgres:${username}:REVIEW_CANARY@${host}/db?host=${hostname}&port=${port}&user=${username}`
-      )
       url.password = "REVIEW_CANARY"
       url.pathname = "/not-there"
-      answered.push(url.href)
+      accepted["a database that is not there"] = url.href
     }
-    const urls = [...refused, unreachable, ...answered]
-    for (const url of urls) {
+    for (const [name, url] of Object.entries({ ...refused, ...accepted })) {
       const { code, output } = yield* start(yield* tempRoot, "", {
         KUNKODO_COORDINATOR_DATABASE_URL: url
       }).pipe(Effect.flip)
-      assert.strictEqual(code, 1, url)
-      assert.notInclude(output, "REVIEW_CANARY", url)
-      if (refused.includes(url)) assert.include(output, "KUNKODO_COORDINATOR_DATABASE_URL", url)
+      assert.strictEqual(code, 1, name)
+      assert.notInclude(output, "REVIEW_CANARY", name)
+      if (name in refused) assert.include(output, "KUNKODO_COORDINATOR_DATABASE_URL", name)
     }
   })
 )
 
 // The built server's own Postgres client, and its lock, where there is a
 // Postgres to run on.
-it.live.skipIf(testPostgresUrl === undefined)(
+it.live.skipIf(!hasTestPostgres)(
   "keeps a team's record in Postgres, one process at a time, and stops once its lock is lost",
   () =>
     Effect.gen(function* () {
@@ -632,7 +633,7 @@ const changesAwaited = Effect.gen(function* () {
   while ((yield* waiting).length === 0) yield* Effect.sleep("20 millis")
 })
 
-it.live.skipIf(testPostgresUrl === undefined)(
+it.live.skipIf(!hasTestPostgres)(
   "starts nothing more once its lock is lost while it migrates",
   () =>
     Effect.gen(function* () {
@@ -672,7 +673,7 @@ it.live.skipIf(testPostgresUrl === undefined)(
     }).pipe(Effect.provide(NodeFileSystem.layer))
 )
 
-it.live.skipIf(testPostgresUrl === undefined)(
+it.live.skipIf(!hasTestPostgres)(
   "stops once its lock is lost, though a write is stuck in the database",
   () =>
     Effect.gen(function* () {

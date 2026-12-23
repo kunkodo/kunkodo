@@ -6,11 +6,24 @@ import { SecureRandom } from "effect/crypto"
 import type { SqlClient } from "effect/sql"
 import { layerPostgres, PostgresUrl } from "../Postgres.ts"
 
+const testSetting = process.env["KUNKODO_TEST_POSTGRES_URL"]
+
 /**
- * A real Postgres to test on, or none: CI has one. Its user must be able to
- * create databases. Read here, where a test file decides which tests it has.
+ * Whether there is a real Postgres to test on, as in CI. Its user must be able
+ * to create databases. Read here, where a test file decides which tests it has.
  */
-export const testPostgresUrl = process.env["KUNKODO_TEST_POSTGRES_URL"]
+export const hasTestPostgres = testSetting !== undefined
+
+/**
+ * Its URL, once checked as the Coordinator's own setting is. No test reads the
+ * variable itself: what Node says of a malformed URL quotes it, password and
+ * all, and a failed test prints that.
+ */
+export const testPostgres = Effect.suspend(() =>
+  testSetting === undefined
+    ? Effect.die(new Error("No Postgres to test on"))
+    : Schema.decodeEffect(PostgresUrl)(testSetting)
+)
 
 /**
  * A database of the test's own on the server at `server`, dropped when the
@@ -38,10 +51,8 @@ export const makePostgresDatabaseOn = Effect.fn("makePostgresDatabaseOn")(functi
 }, Effect.provide(SecureRandom.layerWebCrypto))
 
 /** `makePostgresDatabaseOn` the server to test on. */
-export const makePostgresDatabase = Effect.suspend(() =>
-  testPostgresUrl === undefined
-    ? Effect.die(new Error("No Postgres to test on"))
-    : makePostgresDatabaseOn(testPostgresUrl)
+export const makePostgresDatabase = Effect.flatMap(testPostgres, (server) =>
+  makePostgresDatabaseOn(Redacted.value(server))
 )
 
 // The pool looks for idle connections every minute of its clock. It gets the
@@ -61,5 +72,5 @@ export const dialects: ReadonlyArray<readonly [string, Layer.Layer<SqlClient.Sql
   [
     ["SQLite", SqliteClient.layer({ filename: ":memory:" })],
     ["Postgres (PGlite)", PgliteClient.layer()],
-    ...(testPostgresUrl === undefined ? [] : [["Postgres", layerTestPostgres] as const])
+    ...(hasTestPostgres ? [["Postgres", layerTestPostgres] as const] : [])
   ]

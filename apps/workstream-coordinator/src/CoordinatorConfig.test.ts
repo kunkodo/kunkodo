@@ -158,6 +158,9 @@ it.effect("takes a Postgres database, and never shows its password", () =>
       "postgres://db.example/kunkodo?user=kunkodo&password=s3cret",
       "postgres://kunkodo:s3cret@db.example/kunkodo?dbname=other",
       "postgres://kunkodo@db.example/kunkodo?sslmode=s3cret",
+      "postgres://kunkodo@db.example/kunkodo?constructor=s3cret",
+      "postgres://kunkodo@db.example/kunkodo?toString=s3cret",
+      "postgres://kunkodo@db.example/kunkodo?__proto__=s3cret",
       "postgres://kunkodo@db.example/kunkodo?connect_timeout=s3cret",
       "postgres://kunkodo:s3cret@db.example",
       "postgres://kunkodo:s3cret@db.example/"
