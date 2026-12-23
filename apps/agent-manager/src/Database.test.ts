@@ -65,9 +65,7 @@ const everyMigration = [
   { migration_id: 14, name: "turn_evidence" },
   { migration_id: 15, name: "stale" },
   { migration_id: 16, name: "pointer_pending" },
-  { migration_id: 17, name: "workflows" },
-  { migration_id: 18, name: "workflow_outside_writes" },
-  { migration_id: 19, name: "workflow_write_sent_at" }
+  { migration_id: 17, name: "workflows" }
 ]
 
 describe("Agent Manager database", () => {
