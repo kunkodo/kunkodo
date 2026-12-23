@@ -23,12 +23,14 @@ links:
 
 ## Choice
 
-A Coordinator with Postgres or a configured network listener or public authority
-starts in team mode when its database is empty. Other Coordinators create the
-first local member from the configured engineer at startup. Once assigned, the
-first member stays the identity of the local token for client writes, including
-after a rename. Health and Shutdown work with the local token while a new team
-awaits enrolment.
+A Coordinator with Postgres, a non-default listen host or a public authority
+starts in team mode when its database is empty. An existing solo database with
+recorded changes keeps its configured engineer as the first local member even if
+the operator configures a public address during the upgrade. A bootstrap
+invitation already in the log identifies a team still awaiting enrolment. Once
+assigned, the first member stays the identity of the local token for client
+writes, including after a rename. Health and Shutdown work with the local token
+while a new team awaits enrolment.
 
 A new team writes `admin-code` with mode 0600 before committing its bootstrap
 invitation. A restart while still empty replaces the code and expires the
@@ -39,10 +41,19 @@ marks the code used. A secret, hash or code is never in a change log entry.
 
 Members can list the roster and enrol more of their own machines with `Invite`
 without a name. An invitation with a name requires an admin and creates an
-ordinary member when used. Active admins can change roles and revoke members or
-machines. The store refuses any change that removes the last active admin. The
-code's SHA-256 hash is its lookup key. An invitation's receipt can be replayed
-by its idempotency key, and its code appears only in the original response.
+ordinary member when used. Active admins can change roles, revoke members or
+machines, and withdraw any unused, unexpired invitation. The store refuses any
+change that removes the last active admin. Each invitation names its inviter
+except for bootstrap. Demoting an inviter expires their unused invitations for
+new members. Revoking an inviter expires all their unused invitations. These
+expirations are logged in the same transaction as the role change, revocation or
+withdrawal. Team changes carry the member id acting on them where the change has
+a human actor.
+
+The code's SHA-256 hash is its lookup key. The route checks for a live
+invitation before taking the change-log write lock, then checks it again within
+the enrolment transaction. An invitation's receipt can be replayed by its
+idempotency key, and its code appears only in the original response.
 
 Step 3 enables machine credentials on the client group. Step 4 opens the manager
 group to machines when session and enablement ownership go into the store. The

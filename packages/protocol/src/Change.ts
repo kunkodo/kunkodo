@@ -1,7 +1,7 @@
 import { Schema } from "effect"
 import { unknownType } from "./Extensible.ts"
 import { ForgeItemMetadata } from "./Forge.ts"
-import { ChangeLogId, SessionId, WorkstreamId } from "./Ids.ts"
+import { ChangeLogId, MemberId, SessionId, WorkstreamId } from "./Ids.ts"
 import { Timestamp } from "./Session.ts"
 import { Invitation, Machine, Member } from "./Team.ts"
 import { EventRecord, Subscription } from "./Subscription.ts"
@@ -44,16 +44,28 @@ const KnownChange = Schema.Union([
   }),
   // A forge item was read anew: what the Coordinator now knows of it (0004).
   Schema.Struct({ type: Schema.Literal("forge_item"), metadata: ForgeItemMetadata }),
-  Schema.Struct({ type: Schema.Literal("member"), member: Member }),
-  Schema.Struct({ type: Schema.Literal("machine"), machine: Machine }),
-  Schema.Struct({ type: Schema.Literal("invitation"), invitation: Invitation })
+  Schema.Struct({
+    type: Schema.Literal("member"),
+    member: Member,
+    actor: Schema.optionalKey(MemberId)
+  }),
+  Schema.Struct({
+    type: Schema.Literal("machine"),
+    machine: Machine,
+    actor: Schema.optionalKey(MemberId)
+  }),
+  Schema.Struct({
+    type: Schema.Literal("invitation"),
+    invitation: Invitation,
+    actor: Schema.optionalKey(MemberId)
+  })
 ])
 
 /**
  * One change to what the Coordinator holds. The log of them is the whole
  * record: a client that reads it from the start needs no other call to have
  * every workstream, entry, attachment, subscription, event, forge item's
- * metadata and workflow. Open, as `SessionUpdate` is.
+ * metadata, workflow, member, machine and invitation. Open, as `SessionUpdate` is.
  */
 export const Change = Schema.Union([
   KnownChange,

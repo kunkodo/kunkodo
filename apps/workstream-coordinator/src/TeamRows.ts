@@ -21,6 +21,7 @@ const MachineRow = Schema.Struct({
 })
 const InvitationRow = Schema.Struct({
   ...Invitation.fields,
+  invitedBy: Schema.NullOr(MemberId),
   name: Schema.NullOr(AgentName),
   memberId: Schema.NullOr(MemberId),
   used: Schema.NullOr(Timestamp)
@@ -35,8 +36,15 @@ const machineOf = ({ revoked, managerId, ...row }: typeof MachineRow.Type): Mach
   ...(managerId === null ? {} : { managerId })
 })
 
-const invitationOf = ({ name, memberId, used, ...row }: typeof InvitationRow.Type): Invitation => ({
+const invitationOf = ({
+  invitedBy,
+  name,
+  memberId,
+  used,
+  ...row
+}: typeof InvitationRow.Type): Invitation => ({
   ...row,
+  ...(invitedBy === null ? {} : { invitedBy }),
   ...(name === null ? {} : { name }),
   ...(memberId === null ? {} : { memberId }),
   ...(used === null ? {} : { used })
@@ -47,8 +55,19 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     'id, member_id AS "memberId", manager_id AS "managerId", label, created, revoked'
   )
   const invitationColumns = sql.literal(
-    'id, name, member_id AS "memberId", role, created, expires, used'
+    'id, invited_by AS "invitedBy", name, member_id AS "memberId", role, created, expires, used'
   )
+  // A bootstrap invitation itself writes to the log. Its presence identifies
+  // a team that is still awaiting its original member on restart.
+  const legacyRecord = SqlSchema.findOneOption({
+    Request: Schema.Void,
+    Result: Schema.Struct({ present: Schema.Literal(1) }),
+    execute: () => sql`
+      SELECT 1 AS present FROM changes WHERE cursor = 1
+        AND NOT EXISTS (SELECT 1 FROM invitations WHERE invited_by IS NULL)
+    `
+  })(undefined).pipe(Effect.map(Option.isSome))
+
   const members = SqlSchema.findAll({
     Request: Schema.Void,
     Result: MemberRow,
@@ -145,7 +164,24 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     Result: InvitationRow,
     execute: (now) => sql`
       UPDATE invitations SET expires = ${now}
-      WHERE role = 'admin' AND member_id IS NULL AND used IS NULL AND expires > ${now}
+      WHERE invited_by IS NULL AND used IS NULL AND expires > ${now}
+      RETURNING ${invitationColumns}
+    `
+  })
+
+  const expireInvitations = SqlSchema.findAll({
+    Request: Schema.Struct({
+      invitationId: Schema.optionalKey(InvitationId),
+      invitedBy: Schema.optionalKey(MemberId),
+      onlyNewMembers: Schema.optionalKey(Schema.Boolean),
+      now: Timestamp
+    }),
+    Result: InvitationRow,
+    execute: ({ invitationId, invitedBy, onlyNewMembers, now }) => sql`
+      UPDATE invitations SET expires = ${now}
+      WHERE used IS NULL AND expires > ${now}
+        AND ${invitationId === undefined ? sql`invited_by = ${invitedBy ?? null}` : sql`id = ${invitationId}`}
+        ${onlyNewMembers ? sql`AND member_id IS NULL` : sql.literal("")}
       RETURNING ${invitationColumns}
     `
   })
@@ -153,8 +189,8 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
   const createInvitation = SqlSchema.void({
     Request: Schema.Struct({ invitation: Invitation, hash: Schema.String }),
     execute: ({ invitation: i, hash }) => sql`
-      INSERT INTO invitations (id, code_hash, name, member_id, role, created, expires)
-      VALUES (${i.id}, ${hash}, ${i.name ?? null}, ${i.memberId ?? null}, ${i.role}, ${i.created}, ${i.expires})
+      INSERT INTO invitations (id, code_hash, invited_by, name, member_id, role, created, expires)
+      VALUES (${i.id}, ${hash}, ${i.invitedBy ?? null}, ${i.name ?? null}, ${i.memberId ?? null}, ${i.role}, ${i.created}, ${i.expires})
     `
   })
 
@@ -166,6 +202,7 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
   })
 
   return {
+    legacyRecord,
     members,
     localMember,
     saveMember,
@@ -181,6 +218,8 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
       revokeMachines(target).pipe(Effect.map((rows) => rows.map(machineOf))),
     findInvitation: (hash: string) =>
       findInvitation(hash).pipe(Effect.map(Option.map(invitationOf))),
+    expireInvitations: (input: Parameters<typeof expireInvitations>[0]) =>
+      expireInvitations(input).pipe(Effect.map((rows) => rows.map(invitationOf))),
     expireBootstrap: (now: number) =>
       bootstrapInvitations(now).pipe(Effect.map((rows) => rows.map(invitationOf)))
   }

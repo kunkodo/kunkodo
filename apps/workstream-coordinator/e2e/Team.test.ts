@@ -4,6 +4,7 @@ import { layerWebSocketProtocol } from "@kunkodo/client"
 import {
   challengePath,
   ClientCoordinatorRpcs,
+  desktopOrigin,
   MachineCredential,
   ManagerId,
   machineParameter
@@ -112,6 +113,12 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
       const { members, machines } = yield* client.ListMembers({})
       assert.include(members[0], { name: "Ada", role: "admin" })
       assert.strictEqual(machines[0]?.id, admin.machineId)
+      const unwanted = yield* client.Invite({ name: "Unused", idempotencyKey: "unused" })
+      const withdrawn = yield* client.WithdrawInvitation({
+        invitationId: unwanted.invitation.id,
+        idempotencyKey: "withdraw"
+      })
+      assert.isBelow(withdrawn.invitation.expires, unwanted.invitation.expires)
       const { code } = yield* client.Invite({ name: "Grace", idempotencyKey: "invite" })
       const managerId = ManagerId.make("teammates-manager")
       const enrolled = yield* enroll(server, {
@@ -123,6 +130,7 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
       const teammate = yield* decodeCredential(enrolled.text)
       const secret = Redacted.make(teammate.secret)
       const offer = () => proofFor(server, secret, "workstream-coordinator", teammate.machineId)
+      assert.strictEqual((yield* requestTo(server, yield* offer(), {}, "/rpc/manager")).status, 403)
       const { workstream } = yield* client.CreateWorkstream({
         title: "Ada's",
         idempotencyKey: "same"
@@ -164,7 +172,17 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
       assert.isDefined(machine.revoked)
       yield* active.closed.pipe(Effect.timeout("5 seconds"))
       const challenge = `${challengePath}?client=${"a".repeat(43)}&${machineParameter}=${teammate.machineId}`
-      assert.strictEqual((yield* requestTo(server, undefined, {}, challenge)).status, 401)
+      const refusal = yield* Effect.tryPromise(async (signal) => {
+        const response = await fetch(`http://127.0.0.1:${server.port}${challenge}`, {
+          signal,
+          headers: { origin: desktopOrigin }
+        })
+        await response.text()
+        return response
+      })
+      assert.strictEqual(refusal.status, 401)
+      assert.strictEqual(refusal.headers.get("access-control-allow-origin"), desktopOrigin)
+      assert.strictEqual(refusal.headers.get("vary"), "Origin")
       assert.strictEqual((yield* requestTo(server, pending)).status, 401)
       assert.deepStrictEqual(
         (yield* client.GetWorkstream({ workstreamId: work.id })).workstream,
@@ -180,4 +198,48 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
     }).pipe(Effect.provide(rpcOn(server, proofFor(server, localToken))), Effect.scoped)
     assert.deepStrictEqual(yield* server.exited, { code: 0, signal: null })
   }).pipe(Effect.provide([CryptoLive, NodeFileSystem.layer]))
+)
+
+it.live("publishes the expiration of an invitation when its inviter is revoked", () =>
+  Effect.gen(function* () {
+    const server = yield* start(yield* tempRoot, "", {
+      KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: "team.example"
+    })
+    yield* enrollAdmin(server)
+    const token = yield* tokenOf(server)
+    yield* Effect.gen(function* () {
+      const client = yield* RpcClient.make(ClientCoordinatorRpcs)
+      const { code } = yield* client.Invite({ name: "Another admin", idempotencyKey: "admin" })
+      const registered = yield* enroll(server, { code: code ?? "", label: "Laptop" })
+      const credential = yield* decodeCredential(registered.text)
+      const { machines } = yield* client.ListMembers({})
+      const machine = machines.find(({ id }) => id === credential.machineId)
+      if (machine === undefined)
+        return yield* Effect.die("The roster should contain the new machine")
+      yield* client.ChangeMemberRole({
+        memberId: machine.memberId,
+        role: "admin",
+        idempotencyKey: "promote"
+      })
+      const machineProof = proofFor(
+        server,
+        Redacted.make(credential.secret),
+        "workstream-coordinator",
+        credential.machineId
+      )
+      const { invitation, cursor } = yield* Effect.gen(function* () {
+        const another = yield* RpcClient.make(ClientCoordinatorRpcs)
+        return yield* another.Invite({ name: "Pending invitee", idempotencyKey: "pending" })
+      }).pipe(Effect.provide(rpcOn(server, machineProof)), Effect.scoped)
+      yield* client.RevokeMember({ memberId: machine.memberId, idempotencyKey: "revoke-member" })
+      const page = yield* client.ReadChanges({ afterCursor: cursor, limit: 10 })
+      const expired = page.changes.find(
+        ({ change }) =>
+          change.type === "invitation" &&
+          change.invitation.id === invitation.id &&
+          change.invitation.expires < invitation.expires
+      )
+      assert.isDefined(expired, "Revocation should publish the invitation's expiration")
+    }).pipe(Effect.provide(rpcOn(server, proofFor(server, token))), Effect.scoped)
+  }).pipe(Effect.provide(CryptoLive))
 )

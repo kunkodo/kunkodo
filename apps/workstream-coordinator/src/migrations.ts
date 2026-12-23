@@ -490,6 +490,7 @@ export const migrationSteps = {
       CREATE TABLE invitations (
         id TEXT PRIMARY KEY NOT NULL,
         code_hash TEXT NOT NULL UNIQUE,
+        invited_by TEXT REFERENCES members(id),
         name TEXT,
         member_id TEXT REFERENCES members(id),
         role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
@@ -498,6 +499,7 @@ export const migrationSteps = {
         used BIGINT
       )
     `
+    yield* sql`CREATE INDEX invitations_by_inviter ON invitations (invited_by)`
     // INTEGER is 32 bits on Postgres and 64 on SQLite, and a cursor is a
     // number as large as the protocol's. Each foreign key is checked anew.
     yield* sql.onDialectOrElse({

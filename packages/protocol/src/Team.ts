@@ -29,6 +29,7 @@ export type Machine = typeof Machine.Type
 /** The public record of an invitation. Neither the code nor its hash belongs here. */
 export const Invitation = Schema.Struct({
   id: InvitationId,
+  invitedBy: Schema.optionalKey(MemberId),
   name: Schema.optionalKey(AgentName),
   memberId: Schema.optionalKey(MemberId),
   role: MemberRole,
@@ -66,4 +67,4 @@ export class TeamAccessDenied extends Schema.TaggedError<
 export class TeamRecordNotFound extends Schema.TaggedError<
   TeamRecordNotFound,
   { readonly brand: unique symbol }
->()("TeamRecordNotFound", { record: Schema.Literals(["member", "machine"]) }) {}
+>()("TeamRecordNotFound", { record: Schema.Literals(["member", "machine", "invitation"]) }) {}

@@ -13,30 +13,38 @@ const local = { type: "local" } as const
 
 for (const [dialect, db] of dialects) {
   describe(`TeamStore on ${dialect}`, () => {
-    it.effect("logs the solo member once and carries forward the old client scope", () =>
-      Effect.gen(function* () {
-        const team = yield* TeamStore
-        const store = yield* WorkstreamStore
-        const old = yield* store.createWorkstream(
-          { scope: { client: true }, key: "create" },
-          { title: "Before upgrading" }
-        )
-        yield* team.initialize("Ada")
-        yield* team.initialize("Different environment")
-        const engineer = yield* team.actor(local)
-        assert.include(engineer, { role: "admin", name: "Ada" })
-        const replay = yield* store.createWorkstream(
-          { scope: { member: engineer.id }, key: "create" },
-          { title: "Retry" }
-        )
-        assert.deepStrictEqual(replay, old)
-        const log = yield* ChangeLog
-        const page = yield* log.readPage({ limit: 100 })
-        assert.deepStrictEqual(
-          page.changes.map(({ change }) => change.type),
-          ["workstream", "member"]
-        )
-      }).pipe(Effect.provide(storesOn(db)))
+    it.effect(
+      "keeps the solo engineer and client scope when an existing database gets a public address",
+      () =>
+        Effect.gen(function* () {
+          const team = yield* TeamStore
+          const store = yield* WorkstreamStore
+          const old = yield* store.createWorkstream(
+            { scope: { client: true }, key: "create" },
+            { title: "Before upgrading" }
+          )
+          let wroteAdminCode = false
+          yield* team.initialize("Ada", () =>
+            Effect.sync(() => {
+              wroteAdminCode = true
+            })
+          )
+          assert.isFalse(wroteAdminCode)
+          yield* team.initialize("Different environment")
+          const engineer = yield* team.actor(local)
+          assert.include(engineer, { role: "admin", name: "Ada" })
+          const replay = yield* store.createWorkstream(
+            { scope: { member: engineer.id }, key: "create" },
+            { title: "Retry" }
+          )
+          assert.deepStrictEqual(replay, old)
+          const log = yield* ChangeLog
+          const page = yield* log.readPage({ limit: 100 })
+          assert.deepStrictEqual(
+            page.changes.map(({ change }) => change.type),
+            ["workstream", "member"]
+          )
+        }).pipe(Effect.provide(storesOn(db)))
     )
 
     it.effect("consumes codes once, omits secrets from changes, and refuses an expired code", () =>
@@ -76,6 +84,85 @@ for (const [dialect, db] of dialects) {
         assert.isFalse(JSON.stringify(before).includes(code))
         assert.isFalse(JSON.stringify(before).includes("code_hash"))
         assert.isFalse(JSON.stringify(before).includes("secret"))
+      }).pipe(Effect.provide(storesOn(db)))
+    )
+
+    it.effect("withdraws invitations and expires them when the inviter loses authority", () =>
+      Effect.gen(function* () {
+        const team = yield* TeamStore
+        const log = yield* ChangeLog
+        yield* team.initialize("Ada")
+        const ada = yield* team.actor(local)
+        const joining = yield* team.invite(local, "grace", "Grace")
+        const { machineId } = yield* team.enroll({ code: joining.code ?? "", label: "Laptop" })
+        const credential = yield* team.credential(machineId)
+        if (credential === undefined) return yield* Effect.die("Grace's machine was enrolled")
+        const grace: MachinePrincipal = {
+          type: "machine",
+          machineId,
+          memberId: credential.memberId
+        }
+        const withdrawn = yield* team.invite(local, "withdraw-me", "Other")
+        const refusedWithdrawal = yield* team
+          .withdrawInvitation(grace, "withdraw", withdrawn.invitation.id)
+          .pipe(Effect.flip)
+        assert.include(refusedWithdrawal, { _tag: "TeamAccessDenied", reason: "admin_required" })
+        const receipt = yield* team.withdrawInvitation(local, "withdraw", withdrawn.invitation.id)
+        assert.deepStrictEqual(
+          yield* team.withdrawInvitation(local, "withdraw", withdrawn.invitation.id),
+          receipt
+        )
+        const withdrawUsed = yield* team
+          .withdrawInvitation(local, "used", joining.invitation.id)
+          .pipe(Effect.flip)
+        assert.include(withdrawUsed, { _tag: "TeamRecordNotFound", record: "invitation" })
+        const refusedEnrollment = yield* team
+          .enroll({ code: withdrawn.code ?? "", label: "Laptop" })
+          .pipe(Effect.flip)
+        assert.strictEqual(refusedEnrollment._tag, "EnrollmentRefused")
+
+        yield* team.changeRole(local, "promote", grace.memberId, "admin")
+        const named = yield* team.invite(grace, "named", "New member")
+        const own = yield* team.invite(grace, "own")
+        assert.strictEqual(named.invitation.invitedBy, grace.memberId)
+        yield* TestClock.adjust(1)
+        const demoted = yield* team.changeRole(local, "demote", grace.memberId, "member")
+        const afterDemotion = yield* log.readPage({ afterCursor: own.cursor, limit: 10 })
+        assert.deepStrictEqual(
+          afterDemotion.changes.map(({ change }) => change),
+          [
+            { type: "invitation", invitation: { ...named.invitation, expires: 1 }, actor: ada.id },
+            { type: "member", member: demoted.member, actor: ada.id }
+          ]
+        )
+        assert.strictEqual(
+          (yield* team.enroll({ code: named.code ?? "", label: "Laptop" }).pipe(Effect.flip))._tag,
+          "EnrollmentRefused"
+        )
+        yield* team.enroll({ code: own.code ?? "", label: "Second laptop" })
+
+        yield* team.changeRole(local, "promote-again", grace.memberId, "admin")
+        const another = yield* team.invite(grace, "another-member", "Another member")
+        const personal = yield* team.invite(grace, "personal")
+        yield* TestClock.adjust(1)
+        yield* team.revokeMember(local, "revoke", grace.memberId)
+        const afterRevocation = yield* log.readPage({ afterCursor: personal.cursor, limit: 10 })
+        assert.sameDeepMembers(
+          afterRevocation.changes
+            .map(({ change }) => change)
+            .filter(({ type }) => type === "invitation"),
+          [another, personal].map(({ invitation }) => ({
+            type: "invitation" as const,
+            invitation: { ...invitation, expires: 2 },
+            actor: ada.id
+          }))
+        )
+        for (const invitation of [another, personal]) {
+          const refused = yield* team
+            .enroll({ code: invitation.code ?? "", label: "Laptop" })
+            .pipe(Effect.flip)
+          assert.strictEqual(refused._tag, "EnrollmentRefused")
+        }
       }).pipe(Effect.provide(storesOn(db)))
     )
 

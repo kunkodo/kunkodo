@@ -6,6 +6,7 @@ import {
   type Enrollment,
   type IdempotencyKey,
   Invitation,
+  type InvitationId,
   type MachineId,
   Machine,
   type MemberId,
@@ -16,10 +17,12 @@ import {
   TeamRecordNotFound
 } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { SecureRandom } from "effect/crypto"
+import { Base64Url } from "effect/encoding"
 import { SqlClient, type SqlError } from "effect/sql"
-import { createHash, randomBytes } from "node:crypto"
+import { createHash } from "node:crypto"
 import { ChangeFeed } from "./ChangeFeed.ts"
-import { makeAppendChange, ownTransaction } from "./ChangeLog.ts"
+import { makeAppendChange } from "./ChangeLog.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { makeWrites } from "./Keyed.ts"
 import { MachineConnections } from "./MachineConnections.ts"
@@ -27,7 +30,6 @@ import { makeTeamRows } from "./TeamRows.ts"
 
 const invitationLifetime = 24 * 60 * 60 * 1000
 const hash = (code: string) => createHash("sha256").update(code).digest("hex")
-const newCode = () => randomBytes(16).toString("base64url")
 
 const MemberReceipt = Schema.Struct({ member: Member, cursor: ChangeCursor })
 const MachineReceipt = Schema.Struct({ machine: Machine, cursor: ChangeCursor })
@@ -49,6 +51,7 @@ const teamFailures = (operation: string) => {
 
 const makeTeamStore = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const random = yield* SecureRandom.SecureRandom
   const ids = yield* IdGenerator
   const feed = yield* ChangeFeed
   const connections = yield* MachineConnections
@@ -56,9 +59,16 @@ const makeTeamStore = Effect.gen(function* () {
   const append = makeAppendChange(sql)
   const { keyed, unkeyed } = makeWrites("TeamStore", sql, feed)
 
-  const keepMember = Effect.fnUntraced(function* (member: Member, now: number) {
+  const keepMember = Effect.fnUntraced(function* (member: Member, now: number, actor?: MemberId) {
     yield* rows.saveMember(member)
-    const { cursor } = yield* append({ type: "member", member }, now)
+    const { cursor } = yield* append(
+      {
+        type: "member",
+        member,
+        ...(actor === undefined ? {} : { actor })
+      },
+      now
+    )
     return { member, cursor }
   })
 
@@ -93,7 +103,7 @@ const makeTeamStore = Effect.gen(function* () {
     return member
   })
 
-  const actor = Effect.fn("TeamStore.actor")(
+  const readActor = Effect.fn("TeamStore.actor")(
     function* (principal: Principal) {
       return yield* findActor(principal)
     },
@@ -102,10 +112,14 @@ const makeTeamStore = Effect.gen(function* () {
 
   const list = Effect.fn("TeamStore.list")(
     function* (principal: Principal) {
+      yield* sql.onDialectOrElse({
+        pg: () => sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`,
+        orElse: () => Effect.void
+      })
       yield* findActor(principal)
       return { members: yield* rows.members, machines: yield* rows.machines }
     },
-    ownTransaction(sql),
+    sql.withTransaction,
     Effect.catchTags(teamFailures("list"))
   )
 
@@ -116,10 +130,26 @@ const makeTeamStore = Effect.gen(function* () {
     Effect.catchTags(teamFailures("credential"))
   )
 
+  const logInvitation = Effect.fnUntraced(function* (
+    invitation: Invitation,
+    now: number,
+    actor?: MemberId
+  ) {
+    const { cursor } = yield* append(
+      {
+        type: "invitation",
+        invitation,
+        ...(actor === undefined ? {} : { actor })
+      },
+      now
+    )
+    return { invitation, cursor }
+  })
+
   const keepInvitation = Effect.fnUntraced(function* (
     code: string,
     now: number,
-    forWhom: Pick<Invitation, "name" | "memberId" | "role">
+    forWhom: Pick<Invitation, "name" | "memberId" | "role" | "invitedBy">
   ) {
     const invitation: Invitation = {
       ...forWhom,
@@ -128,8 +158,7 @@ const makeTeamStore = Effect.gen(function* () {
       expires: now + invitationLifetime
     }
     yield* rows.createInvitation({ invitation, hash: hash(code) })
-    const { cursor } = yield* append({ type: "invitation", invitation }, now)
-    return { invitation, cursor }
+    return yield* logInvitation(invitation, now, invitation.invitedBy)
   })
 
   const initialize = <R = never>(
@@ -142,11 +171,11 @@ const makeTeamStore = Effect.gen(function* () {
         // The local member is assigned once. A revoked one still counts.
         if (Option.isSome(yield* rows.localMember)) return
         const now = yield* Clock.currentTimeMillis
-        if (writeAdminCode !== undefined) {
-          for (const invitation of yield* rows.expireBootstrap(now)) {
-            yield* append({ type: "invitation", invitation }, now)
-          }
-          const code = newCode()
+        for (const invitation of yield* rows.expireBootstrap(now)) {
+          yield* logInvitation(invitation, now)
+        }
+        if (writeAdminCode !== undefined && !(yield* rows.legacyRecord)) {
+          const code = Base64Url.encode(yield* random.randomBytes(16))
           yield* keepInvitation(code, now, { role: "admin" })
           // The file must exist before the code can commit. A restart before
           // commit replaces the unusable file while the Coordinator is empty.
@@ -159,60 +188,67 @@ const makeTeamStore = Effect.gen(function* () {
       })
     ).pipe(Effect.catchTags(teamFailures("initialize")))
 
-  const enroll = (input: Enrollment) =>
-    unkeyed(
-      "enroll",
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
-        const invitation = Option.getOrUndefined(yield* rows.findInvitation(hash(input.code)))
-        if (
-          invitation === undefined ||
-          invitation.used !== undefined ||
-          invitation.expires <= now
-        ) {
-          return yield* new EnrollmentRefused()
-        }
-        let memberId = invitation.memberId
-        if (memberId === undefined) {
-          const bootstrap = invitation.role === "admin"
-          if (bootstrap && Option.isSome(yield* rows.localMember))
-            return yield* new EnrollmentRefused()
-          memberId = yield* ids.memberId
-          yield* keepMember(
-            {
-              id: memberId,
-              name: invitation.name ?? input.name ?? input.label,
-              role: invitation.role,
-              created: now
-            },
-            now
-          )
-          if (bootstrap) yield* keepLocalMember(memberId)
-        } else {
-          const member = Option.getOrUndefined(yield* rows.findMember(memberId))
-          if (member === undefined || member.revoked !== undefined)
-            return yield* new EnrollmentRefused()
-        }
-        const machineId = yield* ids.machineId
-        const secret = randomBytes(32).toString("base64url")
-        const { label, managerId } = input
-        const machine = {
-          id: machineId,
-          memberId,
-          label,
-          created: now,
-          ...(managerId === undefined ? {} : { managerId })
-        }
-        yield* rows.createMachine({ machine, secret })
-        yield* append({ type: "machine", machine }, now)
-        yield* rows.useInvitation({ id: invitation.id, memberId, now })
-        yield* append(
-          { type: "invitation", invitation: { ...invitation, memberId, used: now } },
-          now
-        )
-        return { machineId, secret }
-      })
-    ).pipe(Effect.catchTags(teamFailures("enroll")))
+  const activeInvitation = Effect.fnUntraced(function* (codeHash: string) {
+    const now = yield* Clock.currentTimeMillis
+    const invitation = Option.getOrUndefined(yield* rows.findInvitation(codeHash))
+    if (invitation === undefined || invitation.used !== undefined || invitation.expires <= now) {
+      return yield* new EnrollmentRefused()
+    }
+    return { invitation, now }
+  })
+
+  const enroll = Effect.fn("TeamStore.enroll")(
+    function* (input: Enrollment) {
+      const codeHash = hash(input.code)
+      // Most refusals never enter the write transaction. Re-read after taking
+      // its lock because another request or an admin may have used the code.
+      yield* activeInvitation(codeHash)
+      return yield* unkeyed(
+        "enroll",
+        Effect.gen(function* () {
+          const { invitation, now } = yield* activeInvitation(codeHash)
+          let memberId = invitation.memberId
+          if (memberId === undefined) {
+            const bootstrap = invitation.role === "admin"
+            if (bootstrap && Option.isSome(yield* rows.localMember))
+              return yield* new EnrollmentRefused()
+            memberId = yield* ids.memberId
+            yield* keepMember(
+              {
+                id: memberId,
+                name: invitation.name ?? input.name ?? input.label,
+                role: invitation.role,
+                created: now
+              },
+              now,
+              memberId
+            )
+            if (bootstrap) yield* keepLocalMember(memberId)
+          } else {
+            const member = Option.getOrUndefined(yield* rows.findMember(memberId))
+            if (member === undefined || member.revoked !== undefined)
+              return yield* new EnrollmentRefused()
+          }
+          const machineId = yield* ids.machineId
+          const secret = Base64Url.encode(yield* random.randomBytes(32))
+          const { label, managerId } = input
+          const machine = {
+            id: machineId,
+            memberId,
+            label,
+            created: now,
+            ...(managerId === undefined ? {} : { managerId })
+          }
+          yield* rows.createMachine({ machine, secret })
+          yield* append({ type: "machine", machine, actor: memberId }, now)
+          yield* rows.useInvitation({ id: invitation.id, memberId, now })
+          yield* logInvitation({ ...invitation, memberId, used: now }, now, memberId)
+          return { machineId, secret }
+        })
+      )
+    },
+    Effect.catchTags(teamFailures("enroll"))
+  )
 
   const changeTeam = <A, I>(
     operation: string,
@@ -254,13 +290,13 @@ const makeTeamStore = Effect.gen(function* () {
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis
           const member = yield* findActor(principal)
-          code = newCode()
+          code = Base64Url.encode(yield* random.randomBytes(16))
           return yield* keepInvitation(
             code,
             now,
             name === undefined
-              ? { memberId, name: member.name, role: member.role }
-              : { name, role: "member" }
+              ? { memberId, invitedBy: memberId, name: member.name, role: member.role }
+              : { name, invitedBy: memberId, role: "member" }
           )
         })
     )
@@ -269,6 +305,32 @@ const makeTeamStore = Effect.gen(function* () {
       code === undefined ? receipt : { ...receipt, code }
     return answer
   })
+
+  const expireInvitations = Effect.fnUntraced(function* (
+    target: Parameters<typeof rows.expireInvitations>[0],
+    actor: MemberId
+  ) {
+    const expired = yield* rows.expireInvitations(target)
+    return yield* Effect.forEach(expired, (invitation) =>
+      logInvitation(invitation, target.now, actor)
+    )
+  })
+
+  const withdrawInvitation = (
+    principal: Principal,
+    key: IdempotencyKey,
+    invitationId: InvitationId
+  ) =>
+    changeTeam("WithdrawInvitation", InvitationReceipt, principal, key, true, (actor) =>
+      Effect.gen(function* () {
+        const [receipt] = yield* expireInvitations(
+          { invitationId, now: yield* Clock.currentTimeMillis },
+          actor
+        )
+        if (receipt === undefined) return yield* new TeamRecordNotFound({ record: "invitation" })
+        return receipt
+      })
+    )
 
   const activeMember = Effect.fnUntraced(function* (id: MemberId) {
     const member = Option.getOrUndefined(yield* rows.findMember(id))
@@ -285,11 +347,15 @@ const makeTeamStore = Effect.gen(function* () {
   })
 
   const changeRole = (principal: Principal, key: IdempotencyKey, id: MemberId, role: MemberRole) =>
-    changeTeam("ChangeMemberRole", MemberReceipt, principal, key, true, () =>
+    changeTeam("ChangeMemberRole", MemberReceipt, principal, key, true, (actor) =>
       Effect.gen(function* () {
         const member = yield* activeMember(id)
-        if (role !== "admin") yield* keepAnAdmin(member)
-        return yield* keepMember({ ...member, role }, yield* Clock.currentTimeMillis)
+        const now = yield* Clock.currentTimeMillis
+        if (member.role === "admin" && role === "member") {
+          yield* keepAnAdmin(member)
+          yield* expireInvitations({ invitedBy: id, onlyNewMembers: true, now }, actor)
+        }
+        return yield* keepMember({ ...member, role }, now, actor)
       })
     )
 
@@ -297,40 +363,45 @@ const makeTeamStore = Effect.gen(function* () {
     changeTeam("RenameSelf", MemberReceipt, principal, key, false, (id) =>
       Effect.gen(function* () {
         const member = yield* activeMember(id)
-        return yield* keepMember({ ...member, name }, yield* Clock.currentTimeMillis)
+        return yield* keepMember({ ...member, name }, yield* Clock.currentTimeMillis, id)
       })
     )
 
   const revokeMachines = Effect.fnUntraced(function* (
-    target: Parameters<typeof rows.revokeMachines>[0]
+    target: Parameters<typeof rows.revokeMachines>[0],
+    actor: MemberId
   ) {
     const machines = yield* rows.revokeMachines(target)
     return yield* Effect.forEach(machines, (machine) =>
       Effect.gen(function* () {
         yield* sql.afterCommit(connections.revoke(machine.id))
-        const { cursor } = yield* append({ type: "machine", machine }, target.now)
+        const { cursor } = yield* append({ type: "machine", machine, actor }, target.now)
         return { machine, cursor }
       })
     )
   })
 
   const revokeMachine = (principal: Principal, key: IdempotencyKey, machineId: MachineId) =>
-    changeTeam("RevokeMachine", MachineReceipt, principal, key, true, () =>
+    changeTeam("RevokeMachine", MachineReceipt, principal, key, true, (actor) =>
       Effect.gen(function* () {
-        const [receipt] = yield* revokeMachines({ machineId, now: yield* Clock.currentTimeMillis })
+        const [receipt] = yield* revokeMachines(
+          { machineId, now: yield* Clock.currentTimeMillis },
+          actor
+        )
         if (receipt === undefined) return yield* new TeamRecordNotFound({ record: "machine" })
         return receipt
       })
     )
 
   const revokeMember = (principal: Principal, key: IdempotencyKey, id: MemberId) =>
-    changeTeam("RevokeMember", MemberReceipt, principal, key, true, () =>
+    changeTeam("RevokeMember", MemberReceipt, principal, key, true, (actor) =>
       Effect.gen(function* () {
         const member = yield* activeMember(id)
         yield* keepAnAdmin(member)
         const now = yield* Clock.currentTimeMillis
-        yield* revokeMachines({ memberId: id, now })
-        return yield* keepMember({ ...member, revoked: now }, now)
+        yield* expireInvitations({ invitedBy: id, now }, actor)
+        yield* revokeMachines({ memberId: id, now }, actor)
+        return yield* keepMember({ ...member, revoked: now }, now, actor)
       })
     )
 
@@ -338,9 +409,10 @@ const makeTeamStore = Effect.gen(function* () {
     initialize,
     enroll,
     list,
-    actor,
+    actor: readActor,
     credential,
     invite,
+    withdrawInvitation,
     changeRole,
     rename,
     revokeMachine,
@@ -351,5 +423,7 @@ const makeTeamStore = Effect.gen(function* () {
 export class TeamStore extends Context.Service<TeamStore, Effect.Success<typeof makeTeamStore>>()(
   "kunkodo/workstream-coordinator/TeamStore"
 ) {
-  static readonly layer = Layer.effect(TeamStore, makeTeamStore)
+  static readonly layer = Layer.effect(TeamStore, makeTeamStore).pipe(
+    Layer.provide(SecureRandom.layerWebCrypto)
+  )
 }

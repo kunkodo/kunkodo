@@ -257,6 +257,7 @@ export const coordinatorStore = (
     Shutdown: () => Effect.die("Not faked"),
     ListMembers: () => Effect.die("Not faked"),
     Invite: () => Effect.die("Not faked"),
+    WithdrawInvitation: () => Effect.die("Not faked"),
     ChangeMemberRole: () => Effect.die("Not faked"),
     RevokeMachine: () => Effect.die("Not faked"),
     RevokeMember: () => Effect.die("Not faked"),

@@ -51,10 +51,6 @@ export const coordinatorGuard = (serviceName: string) =>
         track: (principal, request, app) =>
           Effect.scoped(
             Effect.gen(function* () {
-              // Remote manager requests need machine ownership checks, added in step 4.
-              if (request.url.split("?", 1)[0] === "/rpc/manager") {
-                return HttpServerResponse.empty({ status: 403 })
-              }
               const { socket } = NodeHttpServerRequest.toIncomingMessage(request)
               yield* Effect.acquireRelease(
                 Effect.sync(() =>

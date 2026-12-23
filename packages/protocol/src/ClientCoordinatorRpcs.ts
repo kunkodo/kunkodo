@@ -19,6 +19,7 @@ import {
 import { CoordinatorHealth } from "./Health.ts"
 import {
   EventId,
+  InvitationId,
   MachineId,
   MemberId,
   SessionId,
@@ -304,6 +305,11 @@ const TeamRpcs = RpcGroup.make(
       code: Schema.optionalKey(InvitationCode),
       ...Logged
     }),
+    error: TeamWriteError
+  }),
+  Rpc.make("WithdrawInvitation", {
+    payload: { invitationId: InvitationId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ invitation: Invitation, ...Logged }),
     error: TeamWriteError
   }),
   Rpc.make("ChangeMemberRole", {

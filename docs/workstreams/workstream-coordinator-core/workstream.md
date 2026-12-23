@@ -51,7 +51,9 @@ Recorded as the epic goes, for the operator's review at the end:
   dependencies; that item of 0001 is dropped: 0008.
 
 - **Shared local server.** One Node package owns the guard and startup. The
-  Agent Manager keeps its 0.1 proof exchange for older clients: 0009.
+  Agent Manager keeps its 0.1 proof exchange for older clients. 0009 is
+  superseded and restated by
+  [team-coordinator 0014](../team-coordinator/entries/0014-decision-coordinator-guard-and-lock.md).
 - **Records on the wire.** Workstreams, entries with a body per kind, links as
   structs, Markdown text; open values when read and closed when written; a
   change log that carries full states: 0010.

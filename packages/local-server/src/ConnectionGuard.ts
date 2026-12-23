@@ -113,15 +113,17 @@ const challengeRoute = (machines: boolean) =>
               : machineIds.length === 1 && Schema.is(MachineId)(machineId)
                 ? yield* access.machineChallenge(host, clientNonce, machineId)
                 : undefined
-          if (answer === undefined) return yield* refuse(401, "machine", "unenrolled or revoked")
-          return HttpServerResponse.jsonUnsafe(answer, {
-            headers: {
-              "cache-control": "no-store",
-              ...(origin === undefined
-                ? {}
-                : { "access-control-allow-origin": origin, vary: "Origin" })
-            }
-          })
+          const headers = {
+            "cache-control": "no-store",
+            ...(origin === undefined
+              ? {}
+              : { "access-control-allow-origin": origin, vary: "Origin" })
+          }
+          if (answer === undefined) {
+            const response = yield* refuse(401, "machine", "unenrolled or revoked")
+            return HttpServerResponse.setHeaders(response, headers)
+          }
+          return HttpServerResponse.jsonUnsafe(answer, { headers })
         })
       )
     })

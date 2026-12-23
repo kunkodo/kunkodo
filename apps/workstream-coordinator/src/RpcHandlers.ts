@@ -91,6 +91,10 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
       ListMembers: () => Effect.flatMap(principal, team.list),
       Invite: ({ idempotencyKey, name }) =>
         Effect.flatMap(principal, (who) => team.invite(who, idempotencyKey, name)),
+      WithdrawInvitation: ({ idempotencyKey, invitationId }) =>
+        Effect.flatMap(principal, (who) =>
+          team.withdrawInvitation(who, idempotencyKey, invitationId)
+        ),
       ChangeMemberRole: ({ idempotencyKey, memberId, role }) =>
         Effect.flatMap(principal, (who) => team.changeRole(who, idempotencyKey, memberId, role)),
       RevokeMachine: ({ idempotencyKey, machineId }) =>

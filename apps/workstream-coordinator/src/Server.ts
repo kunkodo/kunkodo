@@ -1,5 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import {
+  ConnectionPrincipal,
   MachineChallengeRoute,
   HideDefects,
   layerHttp,
@@ -8,8 +9,8 @@ import {
   SensitiveHeaders,
   Shutdown
 } from "@kunkodo/local-server"
-import { Effect, Layer } from "effect"
-import { FetchHttpClient, HttpRouter } from "effect/http"
+import { Effect, Layer, Option } from "effect"
+import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http"
 import { RpcSerialization, RpcServer } from "effect/rpc"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { DatabaseLive } from "./Database.ts"
@@ -29,17 +30,31 @@ import {
 
 const serviceName = "Workstream Coordinator"
 
+const ManagerRoute = Layer.unwrap(
+  Effect.gen(function* () {
+    const serve = yield* RpcServer.toHttpEffectWebsocket(ManagerServerRpcs, {
+      disableFatalDefects: true
+    })
+    return HttpRouter.add(
+      "GET",
+      "/rpc/manager",
+      Effect.gen(function* () {
+        // Apply this after route selection, before upgrading the connection.
+        const principal = Option.getOrUndefined(yield* Effect.serviceOption(ConnectionPrincipal))
+        if (principal?.type !== "local") return HttpServerResponse.empty({ status: 403 })
+        return yield* serve
+      })
+    )
+  })
+).pipe(Layer.provide(ManagerRpcHandlersLive))
+
 const RpcRoutes = Layer.mergeAll(
   RpcServer.layerHttp({
     group: ClientServerRpcs,
     path: "/rpc/client",
     disableFatalDefects: true
   }).pipe(Layer.provide(ClientRpcHandlersLive)),
-  RpcServer.layerHttp({
-    group: ManagerServerRpcs,
-    path: "/rpc/manager",
-    disableFatalDefects: true
-  }).pipe(Layer.provide(ManagerRpcHandlersLive))
+  ManagerRoute
 ).pipe(Layer.provide([HideDefects.layer(serviceName), RpcSerialization.layerJson]))
 
 const HttpLive = Layer.unwrap(
