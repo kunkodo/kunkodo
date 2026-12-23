@@ -4,6 +4,8 @@ import {
   accessKey,
   challengeParameter,
   challengePath,
+  MachineId,
+  machineParameter,
   makeNonce,
   proveServer,
   rpcSubprotocol
@@ -94,6 +96,23 @@ describe("proveAccess", () => {
       assert.deepStrictEqual(asked?.headers, {})
       const sent = JSON.stringify([listener.asked, offered])
       assert.notInclude(sent, listener.state.token)
+    })
+  )
+
+  it.effect("names the machine whose secret it proves, and sends no secret", () =>
+    Effect.gen(function* () {
+      const listener = fakeListener(undefined, "workstream-coordinator")
+      const machineId = MachineId.make("01a2a399-c3c7-7787-936f-2593fcbeb267")
+      const secret = Redacted.make(listener.state.token)
+      const offered = yield* proveAccess(
+        "workstream-coordinator",
+        url,
+        Effect.succeed({ machineId, secret })
+      ).pipe(Effect.provide([listener.layer, CryptoLive]))
+      assert.isTrue(yield* listener.admits(url, offered))
+      const asked = new URL(listener.asked[0]?.url ?? "")
+      assert.strictEqual(asked.searchParams.get(machineParameter), machineId)
+      assert.notInclude(JSON.stringify([listener.asked, offered]), listener.state.token)
     })
   )
 

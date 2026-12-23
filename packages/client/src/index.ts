@@ -1,4 +1,10 @@
-export { AccessUnproven, type ClientToken, proveAccess } from "./AccessProof.ts"
+export {
+  type AccessSecret,
+  AccessUnproven,
+  type ClientToken,
+  type MachineAccess,
+  proveAccess
+} from "./AccessProof.ts"
 export {
   AgentManagerClient,
   type AgentManagerOptions,

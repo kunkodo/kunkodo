@@ -5,6 +5,7 @@ import {
   accessKey,
   authorityOf,
   challengeUrl,
+  type MachineId,
   makeNonce,
   proveClient,
   subprotocolsWith,
@@ -14,6 +15,19 @@ import { Effect, Redacted, Schema, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
 
 /**
+ * A machine's credential at a Coordinator it is enrolled with (team-coordinator
+ * 0003): its secret takes the token's place, and its id, which the challenge
+ * names, says whose secret it is.
+ */
+export interface MachineAccess {
+  readonly machineId: MachineId
+  readonly secret: Redacted.Redacted<string>
+}
+
+/** What a client proves that it has: the service's token, or its machine's secret. */
+export type AccessSecret = Redacted.Redacted<string> | MachineAccess
+
+/**
  * A service's client token (client decision 0004), or how to get it.
  *
  * The service keeps it in a file that only a program of the engineer's
@@ -21,11 +35,10 @@ import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http"
  * the desktop app's page gets it from its main process. Give an effect where
  * the token can change, which it does only when the service restarts:
  * it is run again for every connection, so a client that was refused with an
- * old token connects with the new one by itself.
+ * old token connects with the new one by itself. An enrolled machine has its
+ * own secret instead (`MachineAccess`).
  */
-export type ClientToken<E = never> =
-  | Redacted.Redacted<string>
-  | Effect.Effect<Redacted.Redacted<string>, E>
+export type ClientToken<E = never> = AccessSecret | Effect.Effect<AccessSecret, E>
 
 /**
  * Why a connection to the service did not complete.
@@ -129,14 +142,17 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
   const http = yield* HttpClient.HttpClient
 
   // Without their causes: a host's failure and a runtime's can quote anything.
-  const current = yield* (Redacted.isRedacted(token) ? Effect.succeed(token) : token).pipe(
+  const current = yield* (Effect.isEffect(token) ? token : Effect.succeed(token)).pipe(
     Effect.mapError(step("token"))
   )
-  const key = yield* accessKey(current).pipe(Effect.mapError(step("token")))
+  const { machineId, secret } = Redacted.isRedacted(current)
+    ? { machineId: undefined, secret: current }
+    : current
+  const key = yield* accessKey(secret).pipe(Effect.mapError(step("token")))
   const authority = authorityOf(url)
   const clientNonce = yield* makeNonce
 
-  const challenge = yield* http.get(challengeUrl(service, url, clientNonce)).pipe(
+  const challenge = yield* http.get(challengeUrl(service, url, clientNonce, machineId)).pipe(
     Effect.mapError(() => new AccessUnproven({ step: "challenge", unreachable: true })),
     Effect.flatMap(HttpClientResponse.filterStatusOk),
     Effect.flatMap(readChallenge),

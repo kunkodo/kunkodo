@@ -53,10 +53,12 @@ export const Enrollment = Schema.Struct({
 })
 export type Enrollment = typeof Enrollment.Type
 
+/** What enrolment answers, and what the machine's credential file holds. */
 export const MachineCredential = Schema.Struct({
   machineId: MachineId,
   secret: AccessNonce
 })
+export type MachineCredential = typeof MachineCredential.Type
 
 export class TeamAccessDenied extends Schema.TaggedError<
   TeamAccessDenied,
