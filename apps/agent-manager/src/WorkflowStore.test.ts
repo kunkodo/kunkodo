@@ -69,6 +69,34 @@ it.effect("bounds feed storage and asks a reader behind retention to reload snap
   }).pipe(Effect.provide(TestLive))
 )
 
+it.effect("says a reader has caught up with the feed as it was, while changes keep coming", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    const store = yield* WorkflowStore
+    const add = (count: number) => sql`
+      WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n < ${count})
+      INSERT INTO workflow_run_updates (change) SELECT '{"type":"future"}' FROM rows
+    `
+    yield* add(150)
+    // A whole page is written while the reader is on the one before.
+    const seen = yield* store.updates(0).pipe(
+      Stream.tap(({ cursor, change }) =>
+        change.type === "unknown" && cursor % 100 === 0 ? Effect.asVoid(add(100)) : Effect.void
+      ),
+      Stream.take(601),
+      Stream.runCollect
+    )
+    // Past the head it began at, 150, and once: what follows is live.
+    assert.deepStrictEqual(
+      seen.flatMap(({ cursor, change }, at) =>
+        change.type === "unknown" ? [] : [[at, cursor, change.type]]
+      ),
+      [[200, 200, "caught_up"]]
+    )
+    assert.strictEqual(seen.at(-1)?.cursor, 600)
+  }).pipe(Effect.provide(TestLive))
+)
+
 const id = (n: number) => WorkflowRunId.make(`manual:${n}`)
 const step = (runId: WorkflowRunId, iteration: number) => ({
   runId,

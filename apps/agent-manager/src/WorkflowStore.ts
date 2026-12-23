@@ -428,6 +428,11 @@ const make = Effect.gen(function* () {
           Effect.tap(Latch.make(), (news) => Effect.sync(() => subscribers.add(news))),
           (news) => Effect.sync(() => subscribers.delete(news))
         )
+        // Catching up is reading as far as the feed is now, not as far as it has
+        // got to meanwhile: with runs that go on, that could take for ever.
+        const head = yield* headCursor.pipe(
+          Effect.catchTags(storeFailures("WorkflowStore.updates"))
+        )
         let caughtUp = false
         return Stream.paginate(
           // No cursor of this store's is ahead of its feed.
@@ -438,7 +443,7 @@ const make = Effect.gen(function* () {
                 yield* latch.close
                 const rows: Array<WorkflowRunUpdate> = [...(yield* nextPage(cursor))]
                 const last = rows.at(-1)?.cursor ?? cursor
-                if (!caughtUp && rows.length < pageRows) {
+                if (!caughtUp && last >= head) {
                   caughtUp = true
                   rows.push({ cursor: last, change: { type: "caught_up" } })
                 }
