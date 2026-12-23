@@ -25,14 +25,16 @@ links:
   version. The engineer chooses versions independently of what is enabled, and
   the chosen workflow and version stay selected as new library records arrive.
   If that workflow disappears, the page says so and restores it when it returns
-  unless the engineer has chosen another. Enable asks for a workstream and a
-  registered project on this Agent Manager. An enabled row names both and its
-  pinned version. A newer offer opens its definition, trigger and outside writes
-  in that row, with Accept and Decline below them. The review closes when a
-  newer offer replaces the offered version. A version whose definition the app
-  cannot show cannot be enabled or accepted. A version written in a turn with an
-  unvouched event says so. A refused subscription gives its reason and leaves
-  Disable available while the workflow is stopped.
+  unless the engineer has chosen another. The page keeps the version under
+  review of each workflow, so one that returns shows the version it showed, not
+  its latest. Enable asks for a workstream and a registered project on this
+  Agent Manager. An enabled row names both and its pinned version. A newer offer
+  opens its definition, trigger and outside writes in that row, with Accept and
+  Decline below them. The review closes when a newer offer replaces the offered
+  version. A version whose definition the app cannot show cannot be enabled or
+  accepted. A version written in a turn with an unvouched event says so. A
+  refused subscription gives its reason and leaves Disable available while the
+  workflow is stopped.
 - Action feedback stays beside the enablement or run it concerns. An enable
   without a confirmed row names the workstream and project it was sent for. A
   start that is confirmed offers a link to the run, with the manual trigger's
@@ -45,9 +47,10 @@ links:
   The workstream lists the runs on this Agent Manager, newest first, and a
   workflow session links from its recorded origin.
 - Under Settings, workflow write tokens have their own section alongside the
-  Coordinator's integrations. Both use the same token form conventions. Their
-  hosts, status, and drafts are independent, and the form clears the password
-  field as soon as the token is sent.
+  Coordinator's integrations. Both use the same token form conventions, but a
+  write token's form asks for no cloudId, which only the Jira site itself can
+  give (0016). Their hosts, status, and drafts are independent, and the form
+  clears the password field as soon as the token is sent.
 
 ## Options rejected
 

@@ -316,6 +316,8 @@ function EnabledWorkflow({
 
 function WorkflowDetails({
   versions,
+  choice,
+  onChoose,
   rows,
   actions,
   runs,
@@ -326,6 +328,9 @@ function WorkflowDetails({
   runProblem
 }: {
   readonly versions: readonly WorkflowVersionRow[]
+  /** The version under review, which the page keeps. */
+  readonly choice: number
+  readonly onChoose: (version: number) => void
   readonly rows: readonly EnablementRow[]
   readonly actions: readonly WorkflowActionState[]
   readonly runs: readonly WorkflowRunRow[]
@@ -335,7 +340,6 @@ function WorkflowDetails({
   readonly blocked: string | undefined
   readonly runProblem: string | undefined
 }) {
-  const [choice, setChoice] = useState(versions[0]!.version)
   const version = versions.find((row) => row.version === choice) ?? versions[0]!
   const id = useId()
   const enablementsSection = useRef<HTMLElement>(null)
@@ -411,7 +415,7 @@ function WorkflowDetails({
           <select
             className={selectClass}
             value={version.version}
-            onChange={(event) => setChoice(Number(event.target.value))}
+            onChange={(event) => onChoose(Number(event.target.value))}
           >
             {versions.map(({ version: number }) => (
               <option key={number} value={number}>
@@ -475,6 +479,14 @@ export function WorkflowsPage() {
   // Preserve the engineer's choice through library changes, including a reset
   // that temporarily omits the selected workflow.
   if (choice === "" && workflowId !== undefined) setChoice(workflowId)
+  // The version under review of each workflow, the latest when it was first
+  // shown: kept here, since the details go while their workflow is away.
+  const [reviewing, setReviewing] = useState<ReadonlyMap<string, number>>(new Map())
+  const review = (id: string, version: number) =>
+    setReviewing((before) => new Map(before).set(id, version))
+  const latest = selected?.versions[0]?.version
+  if (workflowId !== undefined && latest !== undefined && !reviewing.has(workflowId))
+    review(workflowId, latest)
   const enablementProblem =
     unavailable ??
     (status === "live"
@@ -535,6 +547,8 @@ export function WorkflowsPage() {
         <WorkflowDetails
           key={workflowId}
           versions={selected.versions}
+          choice={reviewing.get(workflowId) ?? selected.versions[0]!.version}
+          onChoose={(version) => review(workflowId, version)}
           rows={rows.filter((row) => row.workflowId === workflowId)}
           actions={actions.filter(({ input }) =>
             "workflowId" in input

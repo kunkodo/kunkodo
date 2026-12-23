@@ -1084,6 +1084,36 @@ export const SelectedWorkflowMissing = meta.story({
 })
 
 Enable.test(
+  "Keeps the version under review when its workflow leaves the library and returns",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const { coordinator, client } = loadedApp(loaded)
+    coordinator.append({ type: "workflow_version", ...updated[1]! })
+    coordinator.append({ type: "workflow_version", ...withAudit[0]! })
+    await canvas.findByRole("option", { name: "Version 2" })
+    const workflow = canvas.getByLabelText("Workflow", { exact: true })
+    const version = () => canvas.getByLabelText("Version", { exact: true })
+    await expect(version()).toHaveValue("1")
+    const collection = client.coordinator.workflowVersions
+    const transaction = createTransaction({ autoCommit: false, mutationFn: async () => {} })
+    transaction.mutate(() => collection.delete([`${workflowId}:1`, `${workflowId}:2`]))
+    try {
+      await canvas.findByText(/selected workflow is no longer in the library/)
+    } finally {
+      transaction.rollback()
+    }
+    await canvas.findByRole("option", { name: "Version 2" })
+    await expect(version()).toHaveValue("1")
+    // Another workflow has a choice of its own.
+    await userEvent.selectOptions(workflow, auditId)
+    await userEvent.selectOptions(workflow, workflowId)
+    await expect(version()).toHaveValue("1")
+    await userEvent.selectOptions(version(), "2")
+    await expect(version()).toHaveValue("2")
+  }
+)
+
+Enable.test(
   "Restores a missing workflow unless the engineer chooses another",
   noSnapshot,
   async ({ canvas, loaded, userEvent }) => {
