@@ -1216,7 +1216,7 @@ describe.concurrent("workflows written by chat, with the installed agents", () =
         yield* client.PromptSession({
           sessionId,
           prompt: text(
-            `Save a new workflow named "${name}" in Kunkodo's library. It starts when the checks of a linked item change. It has four steps, with these ids and in this order. "fix": ${agent} takes a turn in a new session, in the mode ${modes[agent]}, with exactly this prompt: "Reply with just ok." "stop": if "fix" was cancelled, the run ends. "again": if "fix" failed, the run goes back to it, at most 3 times. "report": comments the last message of "fix" on the item that started the run. Set nothing that I did not ask for. Use only the kunkodo MCP server's tools. Once it is saved, reply with just ok.`
+            `Save a new workflow named "${name}" in Kunkodo's library. It starts when the checks of a linked item change. It has four steps, with these ids and in this order. "fix": ${agent} takes a turn in a new session, in the mode ${modes[agent]}, with exactly this prompt: "Reply with just ok." "stop": if "fix" was cancelled, the run ends. "again": if "fix" failed, the run goes back to it, at most 3 times. "report": comments the last message of "fix" on the item that started the run. Set nothing that I did not ask for. Use only the kunkodo MCP server's tools, and record no decision, note or report for this: the saved workflow is the record. Once it is saved, reply with just ok.`
           )
         })
         const save = (afterCursor: number, version: Parameters<typeof isExpectedWorkflow>[1]) =>
@@ -1244,7 +1244,7 @@ describe.concurrent("workflows written by chat, with the installed agents", () =
         yield* client.PromptSession({
           sessionId,
           prompt: text(
-            `Now change that workflow, so that "again" goes back at most 5 times. Read it with get_workflow first. Change nothing else. Use only the kunkodo MCP server's tools. Once it is saved, reply with just ok.`
+            `Now change that workflow, so that "again" goes back at most 5 times. Read it with get_workflow first. Change nothing else. Use only the kunkodo MCP server's tools, and record no decision, note or report for this. Once it is saved, reply with just ok.`
           )
         })
         const second = yield* save(saved?.cursor ?? first.cursor, {

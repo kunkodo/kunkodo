@@ -158,7 +158,11 @@ fake GitHub for the writes:
 - **A run cancelled during its agent's turn:** passed with Claude and with
   Codex.
 - **A workflow written and then changed by chat:** passed with Claude. Failed
-  with Codex, and failed again on the one rerun (see the backlog).
+  twice with Codex: on the turn that saves, Codex first asked to record a
+  decision (`write_decision`), as Kunkodo's recording policy tells agents to,
+  and the test, which allows only the calls it names, refused it. The test's
+  prompt now asks for no decision, note or report on these turns; it then passed
+  with Codex and with Claude.
 
 ## Backlog
 
@@ -193,14 +197,6 @@ fake GitHub for the writes:
 - **An event for an agent's supersede** (0009): only a person's supersede
   records one today, for sessions and workflows alike.
 - **Removing or archiving a workflow** from the library (0008).
-- **The Codex live test of authoring by chat fails** (0014; Codex 0.178.0,
-  Linux). In step 8 it failed in both of its runs. The first failure said only
-  that a request was not the expected one. The second was about the turn that
-  saves the first version: Codex asked to use another tool than
-  `write_workflow`, though told to use only Kunkodo's, and the test refused it.
-  Which tool is not known: the failure now names it when it is a shell or one of
-  Kunkodo's. Find out, and then settle whether the tools' descriptions or the
-  test's words lead Codex there.
 - **A pull request linked both as itself and as an issue** (`/pull/8` and
   `/issues/8`) is two items to a workflow, so each of its comments is two events
   (0009).
