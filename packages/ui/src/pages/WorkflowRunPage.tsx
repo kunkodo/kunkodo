@@ -72,6 +72,7 @@ function RunDetail({
           <Button
             size="sm"
             variant="outline"
+            focusableWhenDisabled
             disabled={problem !== undefined || (action !== undefined && awaitingAction(action))}
             onClick={() => send(() => workflows.cancelRun(run.runId))}
           >

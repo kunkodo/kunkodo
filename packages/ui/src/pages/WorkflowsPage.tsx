@@ -50,13 +50,22 @@ function VersionDefinition({ version }: { readonly version: WorkflowVersionRow }
   )
 }
 
+function hasWriteSteps(version: WorkflowVersionRow) {
+  return (
+    version.body.type === "data" &&
+    version.body.definition.steps.some((step) => step.type === "write")
+  )
+}
+
 function EnableForm({
   version,
+  workflowName,
   rows,
   actions,
   blocked
 }: {
   readonly version: WorkflowVersionRow
+  readonly workflowName: string
   readonly rows: readonly EnablementRow[]
   readonly actions: readonly WorkflowActionState[]
   readonly blocked: string | undefined
@@ -74,6 +83,9 @@ function EnableForm({
   const stream = streams.find(({ id }) => id === streamChoice)
   const project = activeProjects.find(({ id }) => id === projectChoice)
   const available = version.body.type === "data" && canEnable(version.body.definition)
+  const savedName =
+    version.body.type === "data" ? version.body.definition.name : version.workflow.name
+  const versionLabel = `${workflowName} version ${version.version}${savedName === workflowName ? "" : ` (saved as “${savedName}”)`}`
   const pending = actions.some(
     (action) =>
       action.type === "enable" && action.input.workstreamId === stream?.id && awaitingAction(action)
@@ -103,10 +115,12 @@ function EnableForm({
 
   return (
     <form onSubmit={submit} className="flex flex-col items-start gap-2 wrap-anywhere">
-      <p className="text-sm">
-        Enabling {version.workflow.name} version {version.version} lets it act as you with this
-        Agent Manager’s write token and make the outside writes listed above.
-      </p>
+      {hasWriteSteps(version) && (
+        <p className="text-sm">
+          Enabling {versionLabel} lets it act as you with the write token for each host on this
+          Agent Manager and make the outside writes listed above.
+        </p>
+      )}
       <div className="grid w-full gap-2 sm:grid-cols-2">
         <label className="flex flex-col gap-1 text-sm">
           Workstream
@@ -145,7 +159,7 @@ function EnableForm({
         className="h-auto min-h-8 max-w-full py-1 text-left whitespace-normal"
         disabled={blocked !== undefined || reason !== undefined || !stream || !project || pending}
       >
-        Enable {version.workflow.name} version {version.version}
+        Enable {versionLabel}
       </Button>
       {reason && <p className="text-sm text-muted-foreground">{reason}</p>}
       {problem && <p role="alert">{problem}</p>}
@@ -188,7 +202,7 @@ function EnabledWorkflow({
   const available =
     offer !== undefined && offer.body.type === "data" && canEnable(offer.body.definition)
   return (
-    <li className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
+    <li data-row className="flex flex-col gap-2 rounded-md border p-3 text-sm wrap-anywhere">
       <p className="font-medium">
         {workstream?.title ?? `Workstream ${shortId(row.workstreamId)}`} ·{" "}
         {project?.name ?? `Project ${shortId(row.projectId)}`}
@@ -209,6 +223,7 @@ function EnabledWorkflow({
           {manual && (
             <Button
               size="xs"
+              focusableWhenDisabled
               disabled={
                 busy ||
                 starting ||
@@ -225,6 +240,7 @@ function EnabledWorkflow({
           <Button
             size="xs"
             variant="outline"
+            focusableWhenDisabled
             disabled={busy || starting || blocked !== undefined}
             onClick={() => send(() => workflows.disable(row.id))}
           >
@@ -237,10 +253,13 @@ function EnabledWorkflow({
           <summary className="cursor-pointer font-medium">Review version {offer.version}</summary>
           <div className="flex flex-col gap-2 pt-2">
             <VersionDefinition version={offer} />
-            <p>
-              Accepting {offer.workflow.name} version {offer.version} lets it act as you with this
-              Agent Manager’s write token and make the outside writes listed above.
-            </p>
+            {hasWriteSteps(offer) && (
+              <p>
+                Accepting {offer.workflow.name} version {offer.version} lets it act as you with the
+                write token for each host on this Agent Manager and make the outside writes listed
+                above.
+              </p>
+            )}
             {!available && <p>Update Kunkodo to accept this version.</p>}
             <div className="flex flex-wrap gap-2">
               {[true, false].map((accept) => (
@@ -352,7 +371,7 @@ function WorkflowDetails({
           </p>
         )}
         {visibleRows.length > 0 && (
-          <ul className="flex flex-col gap-2">
+          <ul data-rows="enablements" className="flex flex-col gap-2">
             {visibleRows.map((row) => (
               <EnabledWorkflow
                 key={row.id}
@@ -373,13 +392,15 @@ function WorkflowDetails({
             ))}
           </ul>
         )}
-        {actions
-          .filter((action) => action.type === "enable")
-          .map((action) => (
-            <div key={action.key} className="rounded-md border p-2">
-              <EnableFeedback action={action} unavailable={blocked ?? libraryProblem} />
-            </div>
-          ))}
+        <div data-rows="enable-requests" className="contents">
+          {actions
+            .filter((action) => action.type === "enable")
+            .map((action) => (
+              <div data-row key={action.key} className="rounded-md border p-2">
+                <EnableFeedback action={action} unavailable={blocked ?? libraryProblem} />
+              </div>
+            ))}
+        </div>
       </section>
       <section aria-labelledby={`${id}-version`} className="flex flex-col gap-3">
         <h2 id={`${id}-version`} className="text-sm font-semibold">
@@ -402,6 +423,7 @@ function WorkflowDetails({
         <VersionDefinition version={version} />
         <EnableForm
           version={version}
+          workflowName={versions[0]!.workflow.name}
           rows={rows}
           actions={actions}
           blocked={blocked ?? libraryProblem}
@@ -447,10 +469,12 @@ export function WorkflowsPage() {
   const actions = useStore(workflows.actions)
   const list: readonly LibraryWorkflow[] = workflowLibrary(library.rows)
   const [choice, setChoice] = useState("")
-  const selected = list.find(({ workflow }) => workflow.id === choice) ?? list[0]
+  const selected = choice === "" ? list[0] : list.find(({ workflow }) => workflow.id === choice)
   const workflowId = selected?.workflow.id
-  // Keep the workflow under review when the library adds or renames another.
-  if (workflowId !== undefined && workflowId !== choice) setChoice(workflowId)
+  const selectionMissing = choice !== "" && workflowId === undefined
+  // Preserve the engineer's choice through library changes, including a reset
+  // that temporarily omits the selected workflow.
+  if (choice === "" && workflowId !== undefined) setChoice(workflowId)
   const enablementProblem =
     unavailable ??
     (status === "live"
@@ -470,9 +494,35 @@ export function WorkflowsPage() {
           {list.length > 0 ? " Showing the library as last read." : ""}
         </p>
       )}
+      {selectionMissing && (
+        <p role="status" className="text-sm text-muted-foreground">
+          The selected workflow is no longer in the library.
+        </p>
+      )}
+      {list.length > 0 && (
+        <label className="flex flex-col gap-1 text-sm">
+          Workflow
+          <select
+            className={selectClass}
+            value={workflowId ?? ""}
+            onChange={(event) => setChoice(event.target.value)}
+          >
+            {selectionMissing && (
+              <option value="" disabled>
+                Choose a workflow
+              </option>
+            )}
+            {list.map(({ workflow }) => (
+              <option key={workflow.id} value={workflow.id}>
+                {workflow.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {selected === undefined || workflowId === undefined ? (
         <>
-          {library.problem === undefined && (
+          {!selectionMissing && library.problem === undefined && (
             <p className="text-sm text-muted-foreground">
               No workflows have been saved. Ask an agent to save a workflow in a session.
             </p>
@@ -482,39 +532,23 @@ export function WorkflowsPage() {
           )}
         </>
       ) : (
-        <>
-          <label className="flex flex-col gap-1 text-sm">
-            Workflow
-            <select
-              className={selectClass}
-              value={workflowId}
-              onChange={(event) => setChoice(event.target.value)}
-            >
-              {list.map(({ workflow }) => (
-                <option key={workflow.id} value={workflow.id}>
-                  {workflow.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <WorkflowDetails
-            key={workflowId}
-            versions={selected.versions}
-            rows={rows.filter((row) => row.workflowId === workflowId)}
-            actions={actions.filter(({ input }) =>
-              "workflowId" in input
-                ? input.workflowId === workflowId
-                : "enablementId" in input &&
-                  rows.some((row) => row.id === input.enablementId && row.workflowId === workflowId)
-            )}
-            runs={workflowRuns(workflowId, runs.rows)}
-            libraryStatus={library.status}
-            enablementStatus={status}
-            blocked={enablementProblem}
-            libraryProblem={library.problem}
-            runProblem={runs.problem}
-          />
-        </>
+        <WorkflowDetails
+          key={workflowId}
+          versions={selected.versions}
+          rows={rows.filter((row) => row.workflowId === workflowId)}
+          actions={actions.filter(({ input }) =>
+            "workflowId" in input
+              ? input.workflowId === workflowId
+              : "enablementId" in input &&
+                rows.some((row) => row.id === input.enablementId && row.workflowId === workflowId)
+          )}
+          runs={workflowRuns(workflowId, runs.rows)}
+          libraryStatus={library.status}
+          enablementStatus={status}
+          blocked={enablementProblem}
+          libraryProblem={library.problem}
+          runProblem={runs.problem}
+        />
       )}
     </Page>
   )

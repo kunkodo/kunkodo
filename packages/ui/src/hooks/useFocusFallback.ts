@@ -28,11 +28,14 @@ export const useFocusFallback = (
     // The row now in its place, then those after it, then those before.
     const from = Math.min(place?.index ?? 0, rows.length)
     const order = [...rows.slice(from), ...rows.slice(0, from).toReversed()]
-    // A row's action is its last button: not a link to what it names.
-    const action = order
-      .map((row) => [...row.querySelectorAll<HTMLElement>("button")].at(-1))
-      .find((button) => button !== undefined)
-    const target = action ?? home?.() ?? element
+    // Prefer the last action in each row. An action can be disabled or inside
+    // a closed review, so try the other buttons before falling back to the group.
+    const buttons = order.flatMap((row) => [...row.querySelectorAll("button")].toReversed())
+    for (const button of buttons) {
+      button.focus()
+      if (document.activeElement === button) return
+    }
+    const target = home?.() ?? element
     target.focus()
   })
   return {

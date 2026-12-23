@@ -1,6 +1,6 @@
 import type { WorkflowRunRow } from "@kunkodo/client"
 import { WorkflowRequestError, type WorkflowPointerBody } from "@kunkodo/protocol"
-import { expect, fn } from "storybook/test"
+import { expect, fn, mocked } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { App } from "../App.tsx"
 import { appStory, loadedApp } from "../test/appStory.tsx"
@@ -88,7 +88,10 @@ export const RunOffline = meta.story({
   },
   play: async ({ canvas }) => {
     await canvas.findByText(/Showing the run as last read/)
-    await expect(canvas.getByRole("button", { name: "Cancel run" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Cancel run" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
@@ -728,3 +731,26 @@ export const WorkflowWritesInLog = meta.story({
       ?.scrollIntoView({ block: "start" })
   }
 })
+
+RunRunning.test(
+  "Cancel keeps keyboard focus while sending",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const app = loadedApp(loaded)
+    mocked(app.client.workflows.cancelRun).mockImplementation(async () => {
+      const action = {
+        type: "cancel",
+        input: { runId },
+        key: "keyboard-cancel",
+        status: "sending"
+      } as const
+      app.setWorkflowActions([action])
+      return action
+    })
+    const button = canvas.getByRole("button", { name: "Cancel run" })
+    button.focus()
+    await userEvent.keyboard("{Enter}")
+    await canvas.findByText(/Waiting for confirmation/)
+    await expect(button).toHaveFocus()
+  }
+)

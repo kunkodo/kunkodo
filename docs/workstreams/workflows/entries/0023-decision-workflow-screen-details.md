@@ -24,14 +24,15 @@ links:
 - The Workflows page opens the first workflow by name and its latest saved
   version. The engineer chooses versions independently of what is enabled, and
   the chosen workflow and version stay selected as new library records arrive.
-  Enable asks for a workstream and a registered project on this Agent Manager.
-  An enabled row names both and its pinned version. A newer offer opens its
-  definition, trigger and outside writes in that row, with Accept and Decline
-  below them. The review closes when a newer offer replaces the offered version.
-  A version whose definition the app cannot show cannot be enabled or accepted.
-  A version written in a turn with an unvouched event says so. A refused
-  subscription gives its reason and leaves Disable available while the workflow
-  is stopped.
+  If that workflow disappears, the page says so and restores it when it returns
+  unless the engineer has chosen another. Enable asks for a workstream and a
+  registered project on this Agent Manager. An enabled row names both and its
+  pinned version. A newer offer opens its definition, trigger and outside writes
+  in that row, with Accept and Decline below them. The review closes when a
+  newer offer replaces the offered version. A version whose definition the app
+  cannot show cannot be enabled or accepted. A version written in a turn with an
+  unvouched event says so. A refused subscription gives its reason and leaves
+  Disable available while the workflow is stopped.
 - Action feedback stays beside the enablement or run it concerns. An enable
   without a confirmed row names the workstream and project it was sent for. A
   start that is confirmed offers a link to the run, with the manual trigger's

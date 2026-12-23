@@ -1,9 +1,16 @@
-import type { ChooseWorkflowVersion, EnableWorkflow, WorkflowActionState } from "@kunkodo/client"
-import { WorkflowId, WorkflowRequestError } from "@kunkodo/protocol"
-import { expect, fn } from "storybook/test"
+import type {
+  ChooseWorkflowVersion,
+  EnableWorkflow,
+  WorkflowAction,
+  WorkflowActionState
+} from "@kunkodo/client"
+import { EnablementId, WorkflowId, WorkflowRequestError } from "@kunkodo/protocol"
+import { createTransaction } from "@tanstack/react-db"
+import { expect, fn, mocked, waitFor } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { App } from "../App.tsx"
 import { appStory, loadedApp } from "../test/appStory.tsx"
+import { workstream } from "../test/fakeCoordinator.ts"
 import type { FakeClientOptions } from "../test/fakeClient.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import {
@@ -231,8 +238,8 @@ export const Enabled = meta.story({
     }
   },
   play: async ({ canvas }) => {
-    await canvas.findByRole("button", { name: "Start run" })
-    await expect(canvas.getByText(/Confirmed\./)).toBeVisible()
+    await canvas.findAllByRole("button", { name: "Start run" })
+    await expect((await canvas.findAllByText(/Confirmed\./))[0]!).toBeVisible()
   }
 })
 
@@ -334,7 +341,10 @@ export const Disabling = meta.story({
   },
   play: async ({ canvas }) => {
     await canvas.findByText("Version 1 · Disabled")
-    await expect(canvas.getByRole("button", { name: "Start run" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Start run" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
@@ -359,7 +369,10 @@ export const DisableUnconfirmed = meta.story({
   },
   play: async ({ canvas }) => {
     await canvas.findByText("Version 1 · Enabled")
-    await expect(canvas.getByRole("button", { name: "Disable" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Disable" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
@@ -451,7 +464,10 @@ export const Starting = meta.story({
   },
   play: async ({ canvas }) => {
     await canvas.findByText(/Waiting for confirmation/)
-    await expect(canvas.getByRole("button", { name: "Start run" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Start run" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
   }
 })
 
@@ -589,10 +605,16 @@ SubscriptionRefused.test(
   "Explains the refusal and leaves only Disable available",
   noSnapshot,
   async ({ canvas }) => {
-    await expect(canvas.getByRole("button", { name: "Start run" })).toBeDisabled()
+    await expect(canvas.getByRole("button", { name: "Start run" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
     await expect(canvas.getByRole("button", { name: /^Accept/ })).toBeDisabled()
     await expect(canvas.getByRole("button", { name: /^Decline/ })).toBeDisabled()
-    await expect(canvas.getByRole("button", { name: "Disable" })).toBeEnabled()
+    await expect(canvas.getByRole("button", { name: "Disable" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
     await expect(canvas.getByText(/could not find the workstream/)).toHaveTextContent(
       /isn’t running/
     )
@@ -645,9 +667,7 @@ VersionOffer.test(
       version: { ...latest.version, version: 3 }
     })
     await canvas.findByText("Review version 3")
-    await expect(
-      canvas.getByRole("region", { name: "Enabled on this Agent Manager" })
-    ).toHaveFocus()
+    await expect(canvas.getByRole("button", { name: "Disable" })).toHaveFocus()
   }
 )
 
@@ -660,13 +680,47 @@ VersionDetails.test(
 )
 
 VersionOffer.test(
-  "Names the workflow and whose token the offered writes use",
+  "Omits the write consent for an offer without writes",
   noSnapshot,
   async ({ canvas }) => {
     await expect(
       canvas.getByRole("button", { name: "Accept Check release version 2" })
     ).toBeVisible()
-    await expect(canvas.getByText(/Accepting Check release.*act as you.*write token/)).toBeVisible()
+    await expect(canvas.queryByText(/Accepting Check release.*write token/)).not.toBeInTheDocument()
+  }
+)
+
+VersionOffer.test(
+  "Explains the host-specific write tokens before accepting",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () =>
+          clientOptions({ enablements: [enablement()] }, [
+            original,
+            ...workflowVersions([
+              {
+                name: "Check release",
+                trigger: { type: "manual" },
+                steps: [
+                  { ...agentStep, prompt: "Check release notes and migration instructions." },
+                  writeStep
+                ]
+              }
+            ]).map((row) => ({
+              workflow: { ...row.workflow, latestVersion: 2 },
+              version: { ...row.version, version: 2 }
+            }))
+          ])
+      }
+    }
+  },
+  async ({ canvas }) => {
+    await expect(
+      canvas.getByText(/Accepting Check release.*the write token for each host/)
+    ).toBeVisible()
   }
 )
 
@@ -962,5 +1016,212 @@ VersionDetails.test(
   noSnapshot,
   async ({ canvas }) => {
     await expect(canvas.getByText(/The branch can be taken up to 2 times/)).toBeVisible()
+  }
+)
+
+export const UnavailableWorkflowForms = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () =>
+        clientOptions(
+          {},
+          workflowVersions([
+            {
+              name: "Check release",
+              trigger: { type: "unknown", raw: { type: "scheduled" } },
+              steps: [
+                agentStep,
+                {
+                  id: "write",
+                  type: "write",
+                  action: { type: "unknown", raw: { type: "merge" } },
+                  target: { type: "unknown", raw: { type: "search" } }
+                },
+                {
+                  id: "branch",
+                  type: "branch",
+                  when: { step: "check", field: "ended", equals: "failed" },
+                  goto: { type: "unknown", raw: { type: "pause" } }
+                }
+              ]
+            }
+          ])
+        )
+    }
+  },
+  play: async ({ canvas }) => {
+    await canvas.findByText(/Trigger unavailable \(scheduled\)/)
+    await expect(
+      canvas.getAllByText(/Write action unavailable \(merge\) · an unavailable target \(search\)/)
+    ).toHaveLength(2)
+    await expect(canvas.getByText(/go to an unavailable target \(pause\)/)).toBeVisible()
+  }
+})
+
+const auditId = WorkflowId.make("01a28007-0000-7000-8000-000000000002")
+const withAudit = [
+  {
+    workflow: { ...original.workflow, id: auditId, name: "Audit release" },
+    version: { ...original.version, workflowId: auditId }
+  },
+  ...library
+]
+
+export const SelectedWorkflowMissing = meta.story({
+  ...appStory,
+  parameters: { app: { path, client: () => clientOptions({}, withAudit) } },
+  play: async ({ canvas, loaded, userEvent }) => {
+    const select = await canvas.findByLabelText("Workflow", { exact: true })
+    await userEvent.selectOptions(select, workflowId)
+    await expect(select).toHaveValue(workflowId)
+    const collection = loadedApp(loaded).client.coordinator.workflowVersions
+    const transaction = createTransaction({ autoCommit: false, mutationFn: async () => {} })
+    transaction.mutate(() => collection.delete(`${workflowId}:1`))
+    await canvas.findByText(/selected workflow is no longer in the library/)
+  }
+})
+
+Enable.test(
+  "Restores a missing workflow unless the engineer chooses another",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const { coordinator, client } = loadedApp(loaded)
+    coordinator.append({ ...withAudit[0]!, type: "workflow_version" })
+    await canvas.findByRole("option", { name: "Audit release" })
+    const collection = client.coordinator.workflowVersions
+    const remove = () => {
+      const transaction = createTransaction({ autoCommit: false, mutationFn: async () => {} })
+      transaction.mutate(() => collection.delete(`${workflowId}:1`))
+      return transaction
+    }
+    const first = remove()
+    try {
+      await canvas.findByText(/selected workflow is no longer in the library/)
+    } finally {
+      first.rollback()
+    }
+    await canvas.findByRole("option", { name: "Check release" })
+    const select = canvas.getByLabelText("Workflow", { exact: true })
+    await expect(select).toHaveValue(workflowId)
+    const second = remove()
+    try {
+      await canvas.findByText(/selected workflow is no longer in the library/)
+      await userEvent.selectOptions(select, auditId)
+    } finally {
+      second.rollback()
+    }
+    await canvas.findByRole("option", { name: "Check release" })
+    await expect(select).toHaveValue(auditId)
+  }
+)
+
+Enable.test(
+  "Names the current workflow and the version’s saved name after a rename",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const latest = updated[1]!
+    loadedApp(loaded).coordinator.append({
+      type: "workflow_version",
+      workflow: { ...latest.workflow, name: "Release audit" },
+      version: latest.version
+    })
+    await canvas.findByRole("option", { name: "Release audit" })
+    await expect(canvas.getByLabelText("Version", { exact: true })).toHaveValue("1")
+    await expect(
+      canvas.getByRole("button", {
+        name: "Enable Release audit version 1 (saved as “Check release”)"
+      })
+    ).toBeVisible()
+  }
+)
+
+Enable.test(
+  "Omits write consent for a version without write steps",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.queryByText(/make the outside writes listed above/)).not.toBeInTheDocument()
+  }
+)
+
+TriggerItemWrite.test(
+  "Explains the host-specific write tokens before enabling",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(
+      canvas.getByText(/Enabling Check release.*the write token for each host/)
+    ).toBeVisible()
+  }
+)
+
+const billing = workstream(8, { title: "Billing" })
+const billingEnablement = EnablementId.make("01a28008-0000-7000-8000-000000000002")
+
+Enabled.test(
+  "Returns focus to the lower enablement after dismissing its feedback",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => ({
+          ...clientOptions({
+            enablements: [
+              enablement(),
+              enablement({ id: billingEnablement, workstreamId: billing.id, cursor: 2 })
+            ],
+            actions: [
+              { ...startAction, status: "confirmed" },
+              {
+                ...startAction,
+                key: "billing-start",
+                input: { enablementId: billingEnablement },
+                status: "confirmed"
+              }
+            ]
+          }),
+          coordinator: { workstreams: [workflowWorkstream, billing], workflowVersions: library }
+        })
+      }
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    canvas.getAllByRole("button", { name: "Dismiss" })[1]!.focus()
+    await userEvent.keyboard("{Enter}")
+    await expect(canvas.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1)
+    await expect(canvas.getAllByRole("button", { name: "Disable" })[1]!).toHaveFocus()
+  }
+)
+
+Enabled.test(
+  "Start and Disable keep keyboard focus while sending",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const app = loadedApp(loaded)
+    const sending = (action: WorkflowAction) => async () => {
+      const state = { ...action, key: "keyboard-request", status: "sending" } as const
+      app.setWorkflowActions([state])
+      return state
+    }
+    mocked(app.client.workflows.startRun).mockImplementation(
+      sending({ type: "start", input: { enablementId } })
+    )
+    mocked(app.client.workflows.disable).mockImplementation(
+      sending({ type: "disable", input: { enablementId } })
+    )
+    const focused = new Map<string, boolean>()
+    for (const name of ["Start run", "Disable"]) {
+      const button = canvas.getByRole("button", { name })
+      button.focus()
+      await userEvent.keyboard("{Enter}")
+      await canvas.findByText(/Waiting for confirmation/)
+      focused.set(name, button === document.activeElement)
+      app.setWorkflowActions([])
+      await waitFor(() =>
+        expect(canvas.queryByText(/Waiting for confirmation/)).not.toBeInTheDocument()
+      )
+    }
+    await expect(Object.fromEntries(focused)).toEqual({ "Start run": true, Disable: true })
   }
 )
