@@ -13,7 +13,9 @@ backoff), so the package runs in browsers, Electron and Node alike.
   host gives each client its token, as a value or as an effect. Give an effect
   where the token can change. It runs again for every connection, so the client
   reconnects after a service restarts with a new token. Keep each token
-  `Redacted`, and out of errors and logs.
+  `Redacted`, and out of errors and logs. For a machine enrolled with a team's
+  Coordinator the host gives `{ machineId, secret }` instead (`MachineAccess`),
+  and the challenge names the machine.
 - **The token never travels** (`src/AccessProof.ts`, and `ClientAccess.ts` in
   `@kunkodo/protocol`). Before every connection the client asks what listens for
   a challenge, with `fetch`, and goes on only when the answer proves that it has
@@ -95,7 +97,9 @@ backoff), so the package runs in browsers, Electron and Node alike.
   against their committed rows and cursors. Check payloads with the Coordinator
   RPC schemas before dispatch. Retry a lost reply only with the same input and
   idempotency key. A live attachment feed without a row can leave the start
-  unconfirmed while permitting an explicit attachment.
+  unconfirmed while permitting an explicit attachment. A projection resumes only
+  on the change log it was read from, by its identity and by the changes at both
+  ends (team-coordinator 0020).
 - **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
   keyed to the action, including the submitted `tellAgent` choice. Read delivery
   from events with the matching source entry id. Read a checker's stale

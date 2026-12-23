@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
+  ChangeLogId,
   type Attachment,
   type Entry,
   EventId,
@@ -65,6 +66,19 @@ const decision: Entry = {
     links: []
   }
 }
+
+const identity = (n: number) => ChangeLogId.make(`01960000-1111-7111-8111-22222222220${n}`)
+const workstreamChange = (cursor: number, changed: typeof workstream) => ({
+  cursor,
+  timestamp: cursor,
+  change: { type: "workstream", workstream: changed } as const
+})
+/** A log whose first and last changes are the same whatever the title. */
+const historyWith = (title: string) => [
+  workstreamChange(1, workstream),
+  workstreamChange(2, { ...another, title }),
+  workstreamChange(3, { ...workstream, stage: "done", updatedAt: 3 })
+]
 
 const person = { type: "person", name: "Engineer" } as const
 const item = forgeItemRefOf("https://github.com/example/repo/pull/1")!
@@ -640,6 +654,37 @@ describe("workstream client", () => {
       yield* until(() => client.workstreamState.getSnapshot().status === "live")
       assert.deepEqual(log.afters, [0, 2, 0])
       assert.strictEqual(client.workstreams.get(another.id)?.title, "Renamed")
+    })
+  )
+
+  it.effect("rebuilds from a log of another identity, though both ends are the same", () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog(identity(1))
+      log.replace(historyWith("The first log's"))
+      const client = yield* fakeCoordinator(log, {}, (options) => options)
+      const titleOnceLive = Effect.gen(function* () {
+        yield* until(() => client.workstreamState.getSnapshot().status === "live")
+        return client.workstreams.get(another.id)?.title
+      })
+      yield* Effect.tryPromise(() => client.workstreams.preload())
+      assert.strictEqual(yield* titleOnceLive, "The first log's")
+      // From what was cached, as after the app started again.
+      log.replace(historyWith("The second's"), identity(2))
+      yield* Effect.tryPromise(() => client.workstreams.reload())
+      assert.strictEqual(yield* titleOnceLive, "The second's")
+      // And from what is held, on a connection made again.
+      yield* log.disconnect()
+      yield* until(() => client.workstreamState.getSnapshot().status === "retrying")
+      log.replace(historyWith("The third's"), identity(3))
+      yield* TestClock.adjust(250)
+      assert.strictEqual(yield* titleOnceLive, "The third's")
+      assert.deepEqual(log.afters, [0, 0, 0])
+      // The same one goes on from where it was.
+      yield* log.disconnect()
+      yield* until(() => client.workstreamState.getSnapshot().status === "retrying")
+      yield* TestClock.adjust(250)
+      yield* titleOnceLive
+      assert.deepEqual(log.afters, [0, 0, 0, 3])
     })
   )
 

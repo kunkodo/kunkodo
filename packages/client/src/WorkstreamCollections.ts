@@ -2,6 +2,7 @@ import {
   type Attachment,
   type Change,
   ChangeEnvelope,
+  ChangeLogId,
   type CheckBody,
   type DecisionEvent,
   type DecisionStale,
@@ -162,7 +163,15 @@ export interface AttachmentRow {
   readonly attachment: Attachment | null
 }
 
-const Checkpoint = Schema.Struct({ first: ChangeEnvelope, last: ChangeEnvelope })
+/**
+ * Where a projection is in a change log: whose, its first change, and the last
+ * one applied. A log from before 0.9.0 has no identity.
+ */
+const Checkpoint = Schema.Struct({
+  log: Schema.optionalKey(ChangeLogId),
+  first: ChangeEnvelope,
+  last: ChangeEnvelope
+})
 type Checkpoint = typeof Checkpoint.Type
 // Null is an applied empty snapshot. Undefined lets the first run try its cache.
 type Position = Checkpoint | null | undefined
@@ -178,14 +187,19 @@ function source<Row extends object>(
     Stream.unwrap(
       Effect.gen(function* () {
         const {
+          changeLogId,
           changes: [first],
           headCursor
         } = yield* rpc.ReadChanges({ limit: 1 })
         const previous = after === undefined ? (isCheckpoint(seed) ? seed : undefined) : after
         let resume = false
+        // Another log, by its identity, is read from the start. The changes at
+        // both ends are compared all the same: one restored from a backup
+        // keeps its identity, and can have others by now.
         if (
           previous &&
           first &&
+          previous.log === changeLogId &&
           sameChange(previous.first, first) &&
           previous.last.cursor <= headCursor
         ) {
@@ -225,7 +239,11 @@ function source<Row extends object>(
                 return Effect.fail(new CursorGap())
               cursor = envelope.cursor
               const root = initial ?? envelope
-              const position = { first: root, last: envelope }
+              const position = {
+                ...(changeLogId === undefined ? {} : { log: changeLogId }),
+                first: root,
+                last: envelope
+              }
               const row = project(envelope.change, cursor)
               const ready = cursor >= headCursor
               if (snapshot) {

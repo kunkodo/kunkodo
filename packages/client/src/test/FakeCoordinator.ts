@@ -1,6 +1,7 @@
 import {
   type Change,
   type ChangeEnvelope,
+  type ChangeLogId,
   ClientCoordinatorRpcs,
   StoreError
 } from "@kunkodo/protocol"
@@ -16,7 +17,9 @@ type Handlers = {
 }
 const unused = () => Effect.die("Unexpected Coordinator RPC")
 
-export const coordinatorLog = () => {
+/** The Coordinator's change log: one from before logs had an identity, unless it is given one. */
+export const coordinatorLog = (identity?: ChangeLogId) => {
+  let id = identity
   let log: ChangeEnvelope[] = []
   const afters: number[] = []
   const listeners = new Set<Queue.Enqueue<ChangeEnvelope, StoreError>>()
@@ -31,6 +34,7 @@ export const coordinatorLog = () => {
     },
     read: ({ afterCursor = 0, limit }: { afterCursor?: number; limit: number }) =>
       Effect.sync(() => ({
+        ...(id === undefined ? {} : { changeLogId: id }),
         headCursor: log.length,
         changes: log.slice(afterCursor, afterCursor + limit)
       })),
@@ -52,7 +56,8 @@ export const coordinatorLog = () => {
       for (const listener of listeners)
         yield* Queue.fail(listener, new StoreError({ message: "offline" }))
     }),
-    replace(changes: ChangeEnvelope[]) {
+    replace(changes: ChangeEnvelope[], other = id) {
+      id = other
       log = [...changes]
     }
   }
