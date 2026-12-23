@@ -12,8 +12,9 @@ import { makeRepository, temporaryFolder, until } from "./support/BuiltServer.ts
 import { installFakeCodex } from "./support/FakeCodexHome.ts"
 import { endingSession } from "./support/LiveCleanUp.ts"
 import { isCodeQuestion, newSessionId } from "./support/LiveAgent.ts"
+import { claudeRecords } from "./support/LiveClaude.ts"
 import { codexRecords, isShellCall, ownThreads } from "./support/LiveCodex.ts"
-import { isExpectedNote, isExpectedWorkflow } from "./support/LiveMcp.ts"
+import { isExpectedNote, isExpectedWorkflow, workflowDifferences } from "./support/LiveMcp.ts"
 import { processesIn } from "./support/Processes.ts"
 
 /** Sets variables of this process for as long as the scope is open. */
@@ -146,6 +147,32 @@ it.live("the clean-up deletes the test's threads, and no other that Codex lists"
   })
 )
 
+it.live("removes Claude Code's records of folders inside the test's own, and no others", () =>
+  Effect.gen(function* () {
+    const home = yield* temporaryFolder(tmpdir())
+    yield* withEnvironment({ CLAUDE_CONFIG_DIR: home })
+    const projects = join(home, "projects")
+    const add = (name: string) => mkdirSync(join(projects, name), { recursive: true })
+    const others = ["-var-tmp-kunkodo-e2e-Abc", "-var-tmp-kunkodo-e2e-Abcd-project", "-var-tmp"]
+    for (const name of others) add(name)
+    yield* Effect.gen(function* () {
+      const { coverIn } = yield* claudeRecords
+      coverIn("/var/tmp/kunkodo-e2e-Abc")
+      add("-var-tmp-kunkodo-e2e-Abc-data-agent-manager-worktrees-1")
+      add("-var-tmp-kunkodo-e2e-Abc-data-agent-manager-worktrees-2")
+    }).pipe(Effect.scoped)
+    assert.deepStrictEqual(readdirSync(projects).toSorted(), others.toSorted())
+
+    // Some are there before the test: they are not its own, and stay.
+    const refused = yield* Effect.gen(function* () {
+      const { coverIn } = yield* claudeRecords
+      return yield* Effect.exit(Effect.sync(() => coverIn("/var/tmp/kunkodo-e2e-Abcd")))
+    }).pipe(Effect.scoped)
+    assert.strictEqual(refused._tag, "Failure")
+    assert.deepStrictEqual(readdirSync(projects).toSorted(), others.toSorted())
+  })
+)
+
 it("only the expected question can receive the live test code", () => {
   const q = {
     question: "Which test code?",
@@ -237,6 +264,33 @@ it("only the very note asked for may be written in a live test", () => {
   assert.isFalse(
     isExpectedNote({ subject: { type: "plan", plan: "" } } as never, workstream, "code")
   )
+})
+
+const differences = (rawInput: unknown, name = "mcp__kunkodo__write_workflow") =>
+  workflowDifferences(
+    {
+      subject: { type: "tool_call", toolCall: { name, rawInput } }
+    } as never,
+    { name: "Live", definition: { steps: [{ id: "a" }, { id: "b" }] } }
+  )
+
+it("a refused workflow's failure names only the format's own fields", () => {
+  assert.deepStrictEqual(
+    differences({
+      name: "Live",
+      definition: { steps: [{ id: "a" }, { id: "secret", model: "secret" }], secret: 1 }
+    }),
+    [
+      "call.definition.steps.1.id",
+      "call.definition.steps.1.model",
+      "call.definition.(another field)"
+    ]
+  )
+  assert.deepStrictEqual(differences("secret"), ["call"])
+  assert.deepStrictEqual(differences({}, "mcp__kunkodo__write_note"), [
+    "the tool, mcp__kunkodo__write_note"
+  ])
+  assert.deepStrictEqual(differences({}, "mcp__secret__tool"), ["the tool, one with another name"])
 })
 
 it("only the very workflow asked for may be saved in a live test", () => {

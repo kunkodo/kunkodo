@@ -103,3 +103,41 @@ export const isExpectedWorkflow = (
     { ...expected, definition: { ...expected.definition, name: expected.name } }
   ].some((accepted) => isDeepStrictEqual(rawInput, accepted))
 }
+
+/** The names of a workflow's fields: all that a failure may repeat of a call. */
+const workflowFields = new Set(
+  "name definition basedOn workflowId version retry trigger type kinds steps id agent mode model prompt session when step field equals goto cap target url action text fromStep add remove state status".split(
+    " "
+  )
+)
+
+/** The tools a failure may name: both agents' shells and Kunkodo's own. */
+const namedTool = /^(?:Bash|shell|mcp__kunkodo__[a-z_]{1,40})$/
+
+/**
+ * Where a request to save a workflow differs from the one a live test asked
+ * for, by the names of the format's own fields and of known tools, and never by
+ * what is in them.
+ */
+export const workflowDifferences = (
+  { subject }: Pick<PermissionRequest, "subject">,
+  expected: object
+): ReadonlyArray<string> => {
+  if (subject.type !== "tool_call") return ["another kind of request"]
+  const { name } = subject.toolCall
+  if (name !== "mcp__kunkodo__write_workflow")
+    return [`the tool, ${name != null && namedTool.test(name) ? name : "one with another name"}`]
+  const compare = (found: unknown, wanted: unknown, path: string): ReadonlyArray<string> => {
+    if (isDeepStrictEqual(found, wanted)) return []
+    if (typeof found !== "object" || typeof wanted !== "object" || !found || !wanted) return [path]
+    const [is, was] = [found as Record<string, unknown>, wanted as Record<string, unknown>]
+    return [...new Set([...Object.keys(is), ...Object.keys(was)])].flatMap((key) =>
+      compare(
+        is[key],
+        was[key],
+        `${path}.${workflowFields.has(key) || /^\d{1,2}$/.test(key) ? key : "(another field)"}`
+      )
+    )
+  }
+  return compare(subject.toolCall.rawInput, expected, "call")
+}
