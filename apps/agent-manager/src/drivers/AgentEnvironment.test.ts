@@ -19,6 +19,7 @@ describe("agentEnvironment", () => {
       KUNKODO_CODEX_PATH: "/bin/codex",
       KUNKODO_COORDINATOR_PORT: "7430",
       KUNKODO_COORDINATOR_ALLOWED_ORIGINS: "http://localhost:5173",
+      KUNKODO_COORDINATOR_DATABASE_URL: "postgres://kunkodo:s3cret@db.example/kunkodo",
       KUNKODO_ENGINEER_NAME: "Ada",
       KUNKODO_FORGE_POLL_INTERVAL: "10 seconds",
       KUNKODO_FORGE_LOOPBACK_ORIGINS: '{"github.com":"http://127.0.0.1:8888"}'

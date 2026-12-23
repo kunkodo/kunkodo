@@ -165,6 +165,9 @@ export function makeServers(
           cwd: folder,
           env: {
             ...environment,
+            // The live tests pass on the engineer's: a Coordinator of a test
+            // keeps its record in the test's folder.
+            KUNKODO_COORDINATOR_DATABASE_URL: undefined,
             KUNKODO_DATA_DIR: dataRoot,
             [program.portSetting]: String(port)
           },

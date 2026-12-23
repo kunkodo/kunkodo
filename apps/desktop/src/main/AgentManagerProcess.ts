@@ -43,6 +43,7 @@ export type Spawn = (
  */
 const coordinatorSettings = new Set([
   "KUNKODO_COORDINATOR_ALLOWED_ORIGINS",
+  "KUNKODO_COORDINATOR_DATABASE_URL",
   "KUNKODO_ENGINEER_NAME",
   "KUNKODO_FORGE_POLL_INTERVAL"
 ])
