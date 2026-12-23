@@ -1,6 +1,6 @@
 import { Effect, Schema, SchemaIssue } from "effect"
 import { type AgentEventKind, agentEventKinds } from "./AgentEvent.ts"
-import { openEnum, unknownType } from "./Extensible.ts"
+import { openEnum, unknownTypeOrField } from "./Extensible.ts"
 import { ForgeStatusName } from "./Forge.ts"
 import {
   type JiraSites,
@@ -84,12 +84,6 @@ const ReadAction = Schema.Union([
   tagged("jira_transition", { status: Schema.String })
 ])
 
-const openTag = <
-  Members extends ReadonlyArray<Schema.Top & { fields: { type: { literal: string } } }>
->(
-  members: Members
-) => unknownType(members.map((member) => member.fields.type.literal))
-
 const ReadStep = Schema.Union([
   tagged("agent", {
     id: Schema.String,
@@ -101,8 +95,8 @@ const ReadStep = Schema.Union([
   }),
   tagged("write", {
     id: Schema.String,
-    target: Schema.Union([ReadTarget, openTag(ReadTarget.members)]),
-    action: Schema.Union([ReadAction, openTag(ReadAction.members)])
+    target: Schema.Union([unknownTypeOrField(ReadTarget.members), ReadTarget]),
+    action: Schema.Union([unknownTypeOrField(ReadAction.members), ReadAction])
   }),
   tagged("branch", {
     id: Schema.String,
@@ -111,20 +105,22 @@ const ReadStep = Schema.Union([
       field: Schema.String,
       equals: Schema.Json
     }),
-    goto: Schema.Union([Schema.String, EndBranchTarget, unknownType(["end"])]),
+    goto: Schema.Union([Schema.String, unknownTypeOrField([EndBranchTarget]), EndBranchTarget]),
     cap: Schema.optionalKey(Schema.Int)
   })
 ])
 
 /**
  * A workflow's definition as it is read (workflows 0002). Open: a trigger, a
- * step, a target or an action a later version adds decodes to `unknown`. A
- * reader that would run one refuses a definition with any.
+ * step, a target or an action a later version adds decodes to `unknown`, and
+ * so does one with a field that a later version adds, since what it says may
+ * narrow what the rest does. A reader that would run one refuses a definition
+ * with any.
  */
 export const WorkflowDefinition = Schema.Struct({
   name: Schema.String,
-  trigger: Schema.Union([ReadTrigger, openTag(ReadTrigger.members)]),
-  steps: Schema.Array(Schema.Union([ReadStep, openTag(ReadStep.members)]))
+  trigger: Schema.Union([unknownTypeOrField(ReadTrigger.members), ReadTrigger]),
+  steps: Schema.Array(Schema.Union([unknownTypeOrField(ReadStep.members), ReadStep]))
 })
 export type WorkflowDefinition = typeof WorkflowDefinition.Type
 

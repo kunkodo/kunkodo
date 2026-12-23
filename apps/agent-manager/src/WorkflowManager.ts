@@ -7,6 +7,7 @@ import {
   type IdempotencyKey,
   type WorkflowDeliveryOutcome,
   type WorkflowFeedPosition,
+  type WorkflowDefinitionInput,
   WorkflowRunContext,
   type WorkflowTriggerInput,
   WorkflowRequestError,
@@ -18,6 +19,7 @@ import {
 import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Layer, Option, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
+import { laterDefinition } from "./PinnedDefinition.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
 import { hasOwnWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
@@ -42,6 +44,12 @@ const make = Effect.gen(function* () {
     const row = yield* store.byId(id)
     if (row.submitted || row.cancelling || row.value.endedAt !== null) return row.value
     const run = workflowRunContextFields(row.value)
+    if ("later" in row.definition) {
+      yield* store.projection
+        .endRun(run, laterDefinition)
+        .pipe(Effect.mapError(({ reason }) => new StoreError({ message: reason })))
+      return (yield* store.byId(id)).value
+    }
     yield* DataWorkflow.execute(
       { run, definition: row.definition },
       { discard: true, detached: true }
@@ -55,7 +63,12 @@ const make = Effect.gen(function* () {
     return (yield* store.byId(id)).value
   })
 
-  const reserve = (row: EnablementRow, runId: WorkflowRunId, trigger: WorkflowTriggerInput) => {
+  const reserve = (
+    row: EnablementRow,
+    definition: WorkflowDefinitionInput,
+    runId: WorkflowRunId,
+    trigger: WorkflowTriggerInput
+  ) => {
     const {
       workflowId,
       workstreamId,
@@ -75,7 +88,7 @@ const make = Effect.gen(function* () {
         enablementId,
         trigger
       },
-      row.definition
+      definition
     )
   }
 
@@ -88,15 +101,18 @@ const make = Effect.gen(function* () {
     const row = yield* enablements.get(id)
     const prior = yield* store.readRun(runId)
     if (Option.isNone(prior)) {
+      const { definition } = row
+      if ("later" in definition)
+        return yield* new WorkflowRequestError({ message: laterDefinition })
       if (
         !row.value.enabled ||
         row.value.syncError !== undefined ||
-        row.definition.trigger.type !== "manual"
+        definition.trigger.type !== "manual"
       )
         return yield* new WorkflowRequestError({
           message: "This workflow is not enabled for manual starts."
         })
-      yield* reserve(row, runId, { type: "manual", key })
+      yield* reserve(row, definition, runId, { type: "manual", key })
     }
     return yield* submit(runId)
   }, enablements.withLock)
@@ -112,7 +128,8 @@ const make = Effect.gen(function* () {
         yield* agents.cancel(row.value.currentStep)
         const executionId = yield* DataWorkflow.executionId({
           run: workflowRunContextFields(row.value),
-          definition: row.definition
+          // Its id is the run's alone, whatever the run does.
+          definition: row.definition as WorkflowDefinitionInput
         })
         yield* DataWorkflow.interrupt(executionId).pipe(
           Effect.provideService(WorkflowEngine.Engine, engine),
@@ -130,7 +147,10 @@ const make = Effect.gen(function* () {
 
   const outcomeOf = Effect.fn("WorkflowManager.outcomeOf")(function* ({
     record
-  }: EventEnvelope): Effect.fn.Return<WorkflowDeliveryOutcome, WorkflowRequestError | StoreError> {
+  }: EventEnvelope): Effect.fn.Return<
+    WorkflowDeliveryOutcome | undefined,
+    WorkflowRequestError | StoreError
+  > {
     const { subscriber, event, id } = record
     if (subscriber.type !== "workflow") return { type: "undelivered", reason: "workflow_disabled" }
     const runId = WorkflowRunId.make(`event:${subscriber.enablementId}:${id}`)
@@ -147,6 +167,8 @@ const make = Effect.gen(function* () {
       return yield* new WorkflowRequestError({
         message: "The workflow's subscription is changing."
       })
+    // Left pending, as a session's event of an unknown kind is.
+    if ("later" in definition) return undefined
     if (
       event.type === "unknown" ||
       value.syncError !== undefined ||
@@ -164,7 +186,7 @@ const make = Effect.gen(function* () {
     if (yield* origins.ownWrite(record, value.workflowId))
       return { type: "undelivered", reason: "own_write" }
 
-    yield* reserve(found.value, runId, { type: "event", event })
+    yield* reserve(found.value, definition, runId, { type: "event", event })
     yield* submit(runId)
     return { type: "delivered" }
   })
@@ -179,6 +201,12 @@ const make = Effect.gen(function* () {
     // Whatever becomes of the event, it says how the item is now.
     yield* origins.observe(envelope.record)
     const outcome = yield* enablements.withLock(outcomeOf(envelope))
+    if (outcome === undefined) {
+      yield* Effect.logWarning(
+        `Workflow event ${id} remains pending: its workflow's version is from a later Kunkodo.`
+      )
+      return yield* enablements.advance(from, envelope.cursor)
+    }
     yield* coordinator
       .manager((client) =>
         client.ReportWorkflowEventDelivery({

@@ -9,7 +9,7 @@ import {
   WorkflowRunStatusWrite,
   WorkflowStepRunWrite,
   WorkflowStepOrigin,
-  WorkflowDefinitionInput,
+  type WorkflowDefinitionInput,
   WorkflowRunContext,
   WorkflowRunId,
   SessionId,
@@ -20,11 +20,11 @@ import {
 import { AgentStepToken, RunProjection, WorkflowStepError } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Latch, Layer, Option, Schema, Stream } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { PinnedDefinition } from "./PinnedDefinition.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 const RunJson = Schema.fromJsonString(WorkflowRunWrite)
 const StepJson = Schema.fromJsonString(WorkflowStepRunWrite)
-const DefinitionJson = Schema.fromJsonString(WorkflowDefinitionInput)
 const ChangeJson = Schema.fromJsonString(WorkflowRunChange)
 const ChangeWriteJson = Schema.fromJsonString(
   Schema.Union([
@@ -37,7 +37,7 @@ const ChangeWriteJson = Schema.fromJsonString(
 const RunRow = Schema.Struct({
   id: WorkflowRunId,
   value: RunJson,
-  definition: DefinitionJson,
+  definition: PinnedDefinition,
   submitted: Schema.Literals([0, 1]),
   cancelling: Schema.Literals([0, 1])
 })
@@ -205,7 +205,7 @@ const make = Effect.gen(function* () {
         reason: null
       }
       const value = yield* Schema.encodeEffect(RunJson)(run)
-      const pinned = yield* Schema.encodeEffect(DefinitionJson)(definition)
+      const pinned = yield* Schema.encodeEffect(PinnedDefinition)(definition)
       yield* sql`INSERT INTO workflow_runs (id, value, definition) VALUES (${run.runId}, ${value}, ${pinned})`
       yield* publish({ type: "run", run: shownRun(run) })
       return {

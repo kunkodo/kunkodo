@@ -6,7 +6,7 @@ import {
   IdempotencyKey,
   ManagerId,
   readWorkflowDefinition,
-  WorkflowDefinitionInput,
+  WorkflowDefinition,
   WorkflowEnablement,
   WorkflowId,
   WorkflowRequestError,
@@ -16,16 +16,16 @@ import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { CoordinatorConnection, CoordinatorConnectionError } from "./CoordinatorConnection.ts"
 import { IdGenerator } from "./IdGenerator.ts"
+import { followsEvents, laterDefinition, PinnedDefinition } from "./PinnedDefinition.ts"
 import { ProjectStore } from "./ProjectStore.ts"
 import { SessionStore } from "./SessionStore.ts"
 import { storeFailures } from "./StoreFailure.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 
 const EnablementJson = Schema.fromJsonString(WorkflowEnablement)
-const DefinitionJson = Schema.fromJsonString(WorkflowDefinitionInput)
 const Row = Schema.Struct({
   value: EnablementJson,
-  definition: DefinitionJson,
+  definition: PinnedDefinition,
   revision: Schema.Natural,
   operation: Schema.Natural,
   followed: Schema.Literals([0, 1]),
@@ -119,20 +119,24 @@ const make = Effect.gen(function* () {
         client.GetWorkflow({ workflowId, version })
       )
       const { body } = result.version
-      if (body.type !== "data")
-        return yield* problem("This Agent Manager cannot run that kind of workflow.")
+      if (body.type !== "data") return yield* problem(laterDefinition)
       const { hosts } = yield* coordinator.manager((client) => client.ListJiraSites())
+      // As the Coordinator sent it: what this build does not know is refused by
+      // name, never left out of what the engineer enables (0008).
+      const sent = yield* Schema.encodeEffect(WorkflowDefinition)(body.definition)
       return {
-        definition: yield* readWorkflowDefinition(body.definition, new Set(hosts)),
+        definition: yield* readWorkflowDefinition(sent, new Set(hosts)),
         version: result.version
       }
     },
     Effect.mapError((error) =>
-      problem(
-        error._tag === "InvalidWorkflowDefinition"
-          ? error.problems.join(" ")
-          : "That workflow version could not be read from the Coordinator."
-      )
+      error._tag === "WorkflowRequestError"
+        ? error
+        : problem(
+            error._tag === "InvalidWorkflowDefinition"
+              ? error.problems.join(" ")
+              : "That workflow version could not be read from the Coordinator."
+          )
     )
   )
 
@@ -251,21 +255,25 @@ const make = Effect.gen(function* () {
         return yield* problem(
           "Wait for the Coordinator to confirm the previous subscription change."
         )
-      const { definition } = yield* versionOf(value.workflowId, input.version)
+      // One that cannot run here can still be declined.
+      const definition = input.accept
+        ? (yield* versionOf(value.workflowId, input.version)).definition
+        : undefined
       const { syncError: _, ...rest } = value
-      const updated = input.accept
-        ? {
-            ...rest,
-            version: input.version,
-            workflowName: definition.name,
-            declinedVersion: null,
-            syncing: row.followed === 1 || definition.trigger.type === "event"
-          }
-        : { ...value, declinedVersion: Math.max(value.declinedVersion ?? 0, input.version) }
+      const updated =
+        definition !== undefined
+          ? {
+              ...rest,
+              version: input.version,
+              workflowName: definition.name,
+              declinedVersion: null,
+              syncing: row.followed === 1 || definition.trigger.type === "event"
+            }
+          : { ...value, declinedVersion: Math.max(value.declinedVersion ?? 0, input.version) }
       yield* save({
         ...row,
         value: updated,
-        definition: input.accept ? definition : row.definition,
+        definition: definition ?? row.definition,
         operation: row.operation + 1
       })
       return updated
@@ -286,7 +294,7 @@ const make = Effect.gen(function* () {
         idempotencyKey: `subscription:${operation}:${revision}`
       }
       const wasEnabled = value.enabled || row.retiring === 1
-      const following = wasEnabled && definition.trigger.type === "event"
+      const following = wasEnabled && followsEvents(definition)
       const apply = (confirmedRevision: number, followed: 0 | 1) =>
         save({
           ...row,

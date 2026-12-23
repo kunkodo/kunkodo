@@ -20,12 +20,13 @@ import {
   SessionId,
   StoreError,
   SubscriptionId,
+  WorkflowDefinition,
   WorkflowId,
   WorkstreamId,
   type WorkflowDefinitionInput,
   WorkflowRunId
 } from "@kunkodo/protocol"
-import { Clock, Deferred, Effect, Layer, Option, Queue, Redacted, Stream } from "effect"
+import { Clock, Deferred, Effect, Layer, Option, Queue, Redacted, Schema, Stream } from "effect"
 import { eventTrustRule } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { KunkodoTools, KunkodoToolsLive, McpCaller } from "./KunkodoTools.ts"
@@ -560,6 +561,117 @@ it.live(
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
+)
+
+it.live("runs no version that says more than this Agent Manager knows", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const definition = {
+      name: "Example",
+      trigger: { type: "manual" },
+      steps: [write]
+    } as const satisfies WorkflowDefinitionInput
+    // As this build reads what a later version of Kunkodo saved.
+    const later = yield* Schema.decodeUnknownEffect(WorkflowDefinition)({
+      ...definition,
+      trigger: { type: "event", kinds: ["forge_comment_added"], onlyVouched: true }
+    })
+    const versions = [definition, later, definition] as ReadonlyArray<WorkflowDefinition>
+    const coordinator = fakeCoordinator(undefined, {
+      GetWorkflow: ({ version = 1 }) =>
+        Effect.succeed({
+          workflow: {
+            id: workflowId,
+            name: "Example",
+            latestVersion: 3,
+            createdAt: 1,
+            updatedAt: 1
+          },
+          version: {
+            workflowId,
+            version,
+            body: { type: "data", definition: versions[version - 1]! },
+            createdAt: 1,
+            author: { type: "agent", name: "Claude" },
+            session: { id: authorId, turn: 1 }
+          }
+        }),
+      GetWorkstream: () =>
+        Effect.succeed({
+          workstream: {
+            id: workstreamId,
+            title: "Example",
+            brief: "",
+            stage: "active",
+            links: [],
+            createdAt: 1,
+            updatedAt: 1
+          },
+          sessions: []
+        })
+    })
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const sql = yield* SqlClient.SqlClient
+      const { id: projectId } = yield* seedProject()
+      const fields = { projectId, workstreamId, workflowId }
+      const unknownField = "trigger.onlyVouched is not a field Kunkodo knows here"
+      const refused = yield* Effect.flip(
+        workflows.enable({ ...fields, version: 2, idempotencyKey: "later" })
+      )
+      assert.include(refused.message, unknownField)
+      const { id } = yield* workflows.enable({ ...fields, version: 1, idempotencyKey: "enable" })
+      const choice = { enablementId: id, version: 2, expectedVersion: 1 }
+      const unread = yield* Effect.flip(workflows.chooseVersion({ ...choice, accept: true }))
+      assert.include(unread.message, unknownField)
+      assert.strictEqual(
+        (yield* workflows.chooseVersion({ ...choice, accept: false })).declinedVersion,
+        2
+      )
+
+      // Pinned by a later Agent Manager on the same data.
+      const reserved = yield* workflows.manualStart(id, "before")
+      yield* sql`UPDATE workflow_enablements SET definition = json_set(definition, '$.trigger.by', 'Ada')`
+      assert.include(
+        (yield* Effect.flip(workflows.manualStart(id, "after"))).message,
+        "Update Kunkodo"
+      )
+      assert.strictEqual((yield* workflows.manualStart(id, "before")).runId, reserved.runId)
+      assert.lengthOf((yield* workflows.list()).runs, 1)
+    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.live("ends a run that was reserved with more than this Agent Manager knows", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const coordinator = library({
+      name: "Example",
+      trigger: { type: "decisions_written" },
+      steps: [agent("claude")]
+    })
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const manager = yield* SessionManager
+      const checker = yield* CheckerStore
+      const sql = yield* SqlClient.SqlClient
+      const { id: projectId } = yield* seedProject()
+      const fields = { projectId, workstreamId, workflowId, version: 1 }
+      yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
+      yield* sql`UPDATE workflow_enablements SET definition = json_set(definition, '$.trigger.atLeast', 5)`
+      const { id: sessionId } = yield* manager.create({ projectId, agent: "claude" })
+      const driver = yield* startTurn(sessionId)
+      yield* checker.recordWorkflowDecision({ sessionId, workstreamId, turn: 1 }, decisionId)
+      driver.emit(ended)
+      yield* logged(sessionId, "idle: end_turn")
+      const [reserved] = (yield* workflows.list()).runs
+      yield* waitForRun(workflows, reserved!.run.runId)
+      const { run, steps } = yield* workflows.read(reserved!.run.runId)
+      assert.strictEqual(run.state, "failed")
+      assert.include(run.reason, "Update Kunkodo")
+      assert.deepStrictEqual(steps, [])
+    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
 )
 
 it.live(

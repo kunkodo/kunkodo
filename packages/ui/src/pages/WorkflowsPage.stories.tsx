@@ -4,8 +4,9 @@ import type {
   WorkflowAction,
   WorkflowActionState
 } from "@kunkodo/client"
-import { EnablementId, WorkflowId, WorkflowRequestError } from "@kunkodo/protocol"
+import { EnablementId, WorkflowBody, WorkflowId, WorkflowRequestError } from "@kunkodo/protocol"
 import { createTransaction } from "@tanstack/react-db"
+import { Schema } from "effect"
 import { expect, fn, mocked, waitFor } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { App } from "../App.tsx"
@@ -1059,6 +1060,40 @@ export const UnavailableWorkflowForms = meta.story({
     await expect(canvas.getByText(/go to an unavailable target \(pause\)/)).toBeVisible()
   }
 })
+
+// As the app reads what a later version of Kunkodo saved.
+const laterVersion = () => ({
+  ...original.version,
+  body: Schema.decodeUnknownSync(WorkflowBody)({
+    type: "data",
+    definition: {
+      name: "Check release",
+      trigger: { type: "event", kinds: ["forge_comment_added"], onlyVouched: true },
+      steps: [agentStep, { ...agentStep, id: "pause", type: "wait" }]
+    }
+  })
+})
+
+StepUnavailable.test(
+  "Shows a known kind with an unknown setting as unavailable, and cannot enable it",
+  {
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        client: () => clientOptions({}, [{ ...original, version: laterVersion() }])
+      }
+    }
+  },
+  async ({ canvas }) => {
+    await expect(canvas.getByText(/Trigger unavailable \(event\)/)).toBeVisible()
+    await expect(
+      canvas.getByText(/This version uses features Kunkodo can’t show. Update Kunkodo/)
+    ).toBeVisible()
+    await expect(
+      canvas.getByRole("button", { name: "Enable Check release version 1" })
+    ).toBeDisabled()
+  }
+)
 
 const auditId = WorkflowId.make("01a28007-0000-7000-8000-000000000002")
 const withAudit = [

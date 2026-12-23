@@ -32,7 +32,13 @@ leave it open:
   target and action named by its `type`. It is written closed: a field Kunkodo
   does not know is refused, not dropped. It is read open and without the bounds,
   so a later version's step or a longer text never breaks an older client; a
-  reader that would run one refuses a definition with an unknown part.
+  reader that would run one refuses a definition with an unknown part. A known
+  trigger, step, target, action or definition with a field that the reader does
+  not know is an unknown part too, kept whole: the app shows it as unavailable,
+  an agent reads it as it was saved, and the closed reader refuses it by the
+  field's name when a version is enabled or accepted. The Agent Manager reads
+  what it pinned just as closed when a run starts. One that a later Agent
+  Manager pinned there runs nothing, in words that say to update Kunkodo.
 - **What a branch tests** is a field of an earlier agent or write step's result,
   compared with a text exactly: an agent step's `ended` or `lastMessage`, a
   write's `outcome`. A step's `decisions` and a write's `reason` cannot be
@@ -97,6 +103,10 @@ leave it open:
 - **A cap only where a branch goes back,** refusing it elsewhere. A forward
   branch inside a loop is taken many times too, and an agent that always gives a
   cap would be refused for nothing.
+- **A later version's field dropped when a definition is read,** as elsewhere in
+  the protocol. The field may narrow what the rest does: an event trigger with
+  `onlyVouched` lost it, and an older Agent Manager accepted the wider trigger
+  (the whole branch's review).
 - **`max` and similar fields dropped** as elsewhere in the protocol. A mistyped
   `cap` or `model` would be ignored without a word.
 

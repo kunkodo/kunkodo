@@ -265,7 +265,10 @@ const make = Effect.gen(function* () {
     const { idempotencyKey, entry } = sent.pointer
     const { value, definition } = yield* runs.byId(runId)
     const item = yield* journal.getTarget(key)
-    const step = definition.steps.find((candidate) => candidate.id === origin.stepId)
+    const step =
+      "later" in definition
+        ? undefined
+        : definition.steps.find((candidate) => candidate.id === origin.stepId)
     // Keep the unconfirmed row pending so a restart before saving
     // cancellation can still retry the read-back.
     const address = item?.url ?? entry.link.target

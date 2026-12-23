@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { unknownType } from "./Extensible.ts"
+import { unknownTypeOrField } from "./Extensible.ts"
 import { WorkflowId } from "./Ids.ts"
 import { DisplayName, Timestamp } from "./Session.ts"
 import { WorkflowDefinition } from "./WorkflowDefinition.ts"
@@ -34,9 +34,10 @@ const DataWorkflowBody = Schema.Struct({
 
 /**
  * What a version is: data. Open, so that a workflow written as code can stand
- * beside it (0002): a client that does not know it reads `unknown`.
+ * beside it (0002): a client that does not know it reads `unknown`, as it does
+ * a definition with a field of its own that a later version adds.
  */
-export const WorkflowBody = Schema.Union([DataWorkflowBody, unknownType(["data"])])
+export const WorkflowBody = Schema.Union([unknownTypeOrField([DataWorkflowBody]), DataWorkflowBody])
 export type WorkflowBody = typeof WorkflowBody.Type
 
 /**

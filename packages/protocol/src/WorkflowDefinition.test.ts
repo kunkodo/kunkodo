@@ -9,6 +9,7 @@ import {
   readWorkflowDefinition,
   WorkflowDefinition
 } from "./WorkflowDefinition.ts"
+import { WorkflowBody } from "./Workflow.ts"
 
 const pull = "https://github.com/kunkodo/kunkodo/pull/8"
 const issue = "https://acme.atlassian.net/browse/OPS-4"
@@ -463,6 +464,49 @@ describe("A workflow's definition", () => {
   )
 
   // A newer Coordinator never breaks an older client (agent-manager-core 0011).
+  it.effect("reads what has a field of a later version as unknown, and keeps the field", () =>
+    Effect.gen(function* () {
+      const comments = { type: "event", kinds: ["forge_comment_added"] }
+      const step = write("a", { type: "state", state: "closed" })
+      const back = branch("b", "a", "a", { cap: 2, ...when("a", "outcome", "failed") })
+      const flow = { name: "Close it", trigger: comments, steps: [step, back] }
+      const cases = [
+        [{ ...flow, trigger: { ...comments, onlyVouched: true } }, "trigger.onlyVouched"],
+        [{ ...flow, steps: [{ ...step, dryRun: true }, back] }, "steps[0].dryRun"],
+        [
+          { ...flow, steps: [{ ...step, action: { ...step.action, reason: "stale" } }, back] },
+          "steps[0].action.reason"
+        ],
+        [
+          { ...flow, steps: [{ ...step, target: { ...step.target, optional: true } }, back] },
+          "steps[0].target.optional"
+        ],
+        [
+          { ...flow, steps: [step, { ...back, when: { ...back.when, not: true } }] },
+          "steps[1].when.not"
+        ],
+        [
+          { ...flow, steps: [step, { ...back, goto: { type: "end", quietly: true }, cap: 1 }] },
+          "steps[1].goto"
+        ],
+        [{ ...flow, concurrency: 1 }, "concurrency"]
+      ] as const
+      const body = Schema.fromJsonString(Schema.toCodecJson(WorkflowBody))
+      for (const [definition, field] of cases) {
+        const sent = JSON.stringify({ type: "data", definition })
+        const read = yield* Schema.decodeEffect(body)(sent)
+        // Somewhere in it, a part that no reader takes for one it knows.
+        assert.include(JSON.stringify(read), '"type":"unknown"', field)
+        // And all of it is there still, for a reader to pass on or to refuse.
+        assert.deepStrictEqual(JSON.parse(yield* Schema.encodeEffect(body)(read)), JSON.parse(sent))
+        assert.isTrue((yield* problemsOf(definition)).some((problem) => problem.startsWith(field)))
+      }
+      const known = { type: "data", definition: flow }
+      const read = yield* Schema.decodeEffect(body)(JSON.stringify(known))
+      assert.deepStrictEqual<unknown>(read, known)
+    })
+  )
+
   it.effect("reads a later version's triggers, steps, targets, actions and values", () =>
     Effect.gen(function* () {
       const read = yield* Schema.decodeUnknownEffect(WorkflowDefinition)({
@@ -470,7 +514,7 @@ describe("A workflow's definition", () => {
         trigger: { type: "webhook", path: "/x" },
         steps: [
           { id: "gate", type: "gate", expires: 5 },
-          { ...agent("a"), agent: "gemini", session: "fork", effort: "high" },
+          { ...agent("a"), agent: "gemini", session: "fork" },
           write("w", { type: "merge" }, { type: "new_issue" }),
           branch("b", "a", "a", { when: { step: "a", field: "score", equals: 3 }, cap: 500 })
         ]

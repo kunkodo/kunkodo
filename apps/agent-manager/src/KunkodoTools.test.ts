@@ -1592,7 +1592,7 @@ describe("Kunkodo's workflow tools", () => {
       versions[0] = { ...version, body: { type: "unknown", raw: { type: "code" } } }
       const refused = yield* mcp.callTool(read)
       assert.isTrue(refused.isError)
-      assert.include(textOf(refused), "of a kind this Agent Manager cannot read")
+      assert.include(textOf(refused), "uses features this Agent Manager does not know")
     })
   )
 

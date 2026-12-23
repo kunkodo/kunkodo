@@ -1044,7 +1044,7 @@ export const KunkodoToolsLive = KunkodoTools.toLayer(
             const { body } = version
             if (body.type !== "data")
               return yield* fail(
-                `Version ${version.version} of ${workflow.name} is of a kind this Agent Manager cannot read.`
+                `Version ${version.version} of ${workflow.name} uses features this Agent Manager does not know, and cannot be read here.`
               )
             // As the Coordinator sent it, with any part this build does not know.
             const { name, ...definition } = yield* Schema.encodeEffect(WorkflowDefinition)(

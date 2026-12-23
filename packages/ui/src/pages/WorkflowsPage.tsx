@@ -44,7 +44,11 @@ function VersionDefinition({ version }: { readonly version: WorkflowVersionRow }
       {version.body.type === "data" ? (
         <WorkflowDefinitionView definition={version.body.definition} />
       ) : (
-        <p className="text-sm">Definition unavailable ({version.body.raw.type}).</p>
+        <p className="text-sm">
+          {version.body.raw.type === "data"
+            ? "Definition unavailable (it has settings this version of Kunkodo doesn’t know)."
+            : `Definition unavailable (${version.body.raw.type}).`}
+        </p>
       )}
     </>
   )
