@@ -182,10 +182,16 @@ const AgentStep = tagged("agent", {
   session: Schema.Literals(["new", "continue"])
 })
 
-const Labels = Schema.NonEmptyArray(line(maxLabelLength)).check(
-  Schema.isMaxLength(maxLabels),
-  distinct
+/** A path segment that a URL drops when it is read, so that no address can name it. */
+export const isDotSegment = (text: string) => text === "." || text === ".."
+
+const LabelName = line(maxLabelLength).check(
+  Schema.makeFilter(
+    (name: string) =>
+      !isDotSegment(name) || 'Expected a label other than "." and "..", which no address can name'
+  )
 )
+const Labels = Schema.NonEmptyArray(LabelName).check(Schema.isMaxLength(maxLabels), distinct)
 
 const Action = Schema.Union([
   /** The literal text, or an earlier agent step's last message. */

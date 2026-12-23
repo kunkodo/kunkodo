@@ -94,25 +94,37 @@ export const jiraWriteApi = (
 
 const jiraWriteScopes = ["read:jira-user", "read:jira-work", "write:jira-work"]
 
+/**
+ * A Jira write token with the account it is for. The gateway takes a token for
+ * whatever site its cloudId names, so the cloudId is the one that the site
+ * itself gives: another tenant's issues have the same keys (workflows 0016).
+ */
 const identifyJira = Effect.fn("ForgeWriteTokens.identifyJira")(function* (
   http: WriteHttp,
   { host, token, email, cloudId }: ForgeTokenInput
 ) {
-  const rejected = (problem: "refused" | "cloud_id_needed", message: string) =>
+  const rejected = (problem: "refused" | "cloud_id_unverified", message: string) =>
     new ForgeTokenRejected({ provider: "jira", host, problem, message })
   if (email === undefined)
     return yield* rejected("refused", "A Jira write token needs its account's email.")
-  const id =
-    cloudId ??
-    (yield* http
-      .connect({ host, provider: "jira" }, { base: http.origin(host), meter: false })
-      .get("/_edge/tenant_info", Schema.Struct({ cloudId: JiraCloudId }))
-      .pipe(
-        Effect.map((info) => info.cloudId),
-        Effect.catchTag("ForgeWriteRefused", () =>
-          Effect.fail(rejected("cloud_id_needed", `Enter the cloud ID for ${host}.`))
+  const { cloudId: id } = yield* http
+    .connect({ host, provider: "jira" }, { base: http.origin(host), meter: false })
+    .get("/_edge/tenant_info", Schema.Struct({ cloudId: JiraCloudId }))
+    .pipe(
+      Effect.catchTag("ForgeWriteRefused", () =>
+        Effect.fail(
+          rejected(
+            "cloud_id_unverified",
+            `${host} did not say which Jira site it is, so Kunkodo cannot tell where this token would write.`
+          )
         )
-      ))
+      )
+    )
+  if (cloudId !== undefined && cloudId.toLowerCase() !== id.toLowerCase())
+    return yield* rejected(
+      "cloud_id_unverified",
+      `The cloudId given is another Jira site's, not that of ${host}.`
+    )
   const credentials = { host, email, token, cloudId: id }
   const { displayName, accountId } = yield* jiraWriteApi(http, credentials, false)
     .get("/rest/api/3/myself", JiraAccount)

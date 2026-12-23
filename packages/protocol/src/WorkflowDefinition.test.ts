@@ -226,6 +226,29 @@ describe("A workflow's definition", () => {
     })
   )
 
+  it.effect("refuses only the labels that no address can name", () =>
+    Effect.gen(function* () {
+      const labels = "https://api.github.com/repos/a/b/issues/3/labels/"
+      // What a request for the label's own address asks for, once it is normalised.
+      const reaches = (name: string) =>
+        new URL(labels + encodeURIComponent(name)).href === labels + encodeURIComponent(name)
+      for (const name of [".", ".."]) {
+        assert.isFalse(reaches(name))
+        for (const change of ["add", "remove"])
+          assert.deepStrictEqual(
+            yield* problemsOf(manual(write("w", { type: "labels", [change]: ["bug", name] }))),
+            [
+              `steps[0].action.${change}[1]: Expected a label other than "." and "..", which no address can name`
+            ]
+          )
+      }
+      for (const name of ["...", "%2e", "%2E%2E", "a/..", ".bug"]) {
+        assert.isTrue(reaches(name))
+        yield* readWorkflowDefinition(manual(write("w", { type: "labels", remove: [name] })))
+      }
+    })
+  )
+
   it.effect("refuses labels and comments that say nothing, or two things", () =>
     Effect.gen(function* () {
       const labels = (over: object) => problemsOf(manual(write("w", { type: "labels", ...over })))

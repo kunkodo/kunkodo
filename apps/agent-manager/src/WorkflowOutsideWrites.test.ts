@@ -223,6 +223,62 @@ it.effect("explains Jira's account check scope when myself refuses a write token
   }).pipe(Effect.provide(at))
 })
 
+it.effect("takes a Jira write token only for the cloudId its own site gives", () => {
+  let tenant: () => Response = () => Response.json({ cloudId: "linked-site" })
+  const { forge, at } = fixture((fetcher) => async (input, init) => {
+    const { pathname } = new URL(String(input))
+    return pathname === "/_edge/tenant_info" ? tenant() : fetcher(input, init)
+  })
+  return Effect.gen(function* () {
+    const tokens = yield* ForgeWriteTokens
+    const set = tokens.set({
+      ...keys.jira,
+      email: jiraEmail,
+      token: Redacted.make(writeSecret),
+      cloudId: "example-cloud"
+    })
+    // The account is good at the gateway, but at another tenant's site.
+    const other = yield* Effect.flip(set)
+    assert(other._tag === "ForgeTokenRejected")
+    assert.strictEqual(other.problem, "cloud_id_unverified")
+    assert.include(other.message, "another Jira site")
+    // A given cloudId does not stand in for a site that does not say its own.
+    tenant = () => new Response(null, { status: 404 })
+    const unread = yield* Effect.flip(set)
+    assert(unread._tag === "ForgeTokenRejected")
+    assert.strictEqual(unread.problem, "cloud_id_unverified")
+    assert.deepStrictEqual(yield* tokens.list, [])
+    assert.deepStrictEqual(forge.asked, [])
+    tenant = () => Response.json({ cloudId: "example-cloud" })
+    assert.deepStrictEqual(yield* set, { ...keys.jira, login: "Jira Writer" })
+  }).pipe(Effect.provide(at))
+})
+
+for (const provider of ["github", "gitea"] as const)
+  it.effect(`sends nothing to ${provider} for a label an address cannot name`, () => {
+    const { forge, at, reserve } = fixture()
+    return Effect.gen(function* () {
+      yield* reserve
+      yield* setToken(provider)
+      forge.asked.length = 0
+      for (const [iteration, name] of [".", ".."].entries()) {
+        forge.labels[provider].set(name, 4 + iteration)
+        assert.deepStrictEqual(
+          yield* writeStep(step(provider, { type: "labels", remove: [name] }), iteration),
+          {
+            outcome: "failed",
+            reason: `Kunkodo cannot change a label named "${name}": an address cannot carry it.`
+          }
+        )
+      }
+      // As the fake got them, normalised: `labels/.` would be `labels/`, the collection.
+      assert.deepStrictEqual(
+        forge.asked.map(({ method, url }) => `${method} ${url.pathname}`),
+        []
+      )
+    }).pipe(Effect.provide(at))
+  })
+
 it.effect("posts ADF on a custom Jira site and reads transitions by destination", () => {
   const { forge, pointers, at, reserve } = fixture()
   return Effect.gen(function* () {

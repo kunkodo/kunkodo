@@ -25,7 +25,8 @@ import { Input } from "../ui/input.tsx"
 /**
  * A token as the section sends it: once, redacted, and never kept; for a Jira
  * site, with its account's email, and the site's cloudId only where the
- * engineer gave one (evidence-pointers-jira 0013).
+ * engineer gave one (evidence-pointers-jira 0013), which the form for write
+ * tokens does not ask for (workflows 0016).
  */
 export interface TokenInput extends IntegrationKey {
   readonly token: Redacted.Redacted<string>
@@ -81,6 +82,8 @@ const problemText = (problem: unknown, key: IntegrationKey, service: string): st
         : `${name} did not accept the token. Check that it is current and has the access below.`
     case "cloud_id_needed":
       return `Kunkodo could not read the cloudId of ${key.host}, so the token was not checked or kept. Give the site's cloudId below, paste the token again, and save.`
+    case "cloud_id_unverified":
+      return `${key.host} did not confirm which Jira site it is, so the token could have written to another site. It was not kept. Check the host, then try again.`
     case "other_provider":
       return `${key.host} already has a token as another kind of host. Remove that token first to use it as ${
         key.provider === "jira" ? "a Jira site" : `a ${providerName(key.provider)}`
@@ -748,35 +751,38 @@ export function IntegrationsSection({
                 </p>
               )}
             </div>
-            <div className="flex flex-col gap-1">
-              <label htmlFor={`${id}-cloud-id`} className="text-xs font-medium">
-                cloudId (optional)
-              </label>
-              <Input
-                id={`${id}-cloud-id`}
-                ref={cloudIdField}
-                value={cloudId}
-                onChange={(event) => {
-                  typing()
-                  const value = event.target.value
-                  setCredentials((before) => ({ ...before, key: draftKey, cloudId: value }))
-                }}
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={cloudIdProblem !== undefined || undefined}
-                aria-describedby={`${id}-cloud-id-help${cloudIdProblem === undefined ? "" : ` ${id}-cloud-id-problem`}`}
-                className="max-w-sm font-mono"
-              />
-              <p id={`${id}-cloud-id-help`} className="text-xs text-muted-foreground">
-                Kunkodo reads it from the site. Give it only if the site does not say it: it is the
-                id in <code>https://{typedHost || "your-site"}/_edge/tenant_info</code>.
-              </p>
-              {cloudIdProblem === undefined ? null : (
-                <p id={`${id}-cloud-id-problem`} className="text-xs text-destructive">
-                  {cloudIdProblem.message}
+            {/* A write token's cloudId is only ever the one the site gives (workflows 0016). */}
+            {writes ? null : (
+              <div className="flex flex-col gap-1">
+                <label htmlFor={`${id}-cloud-id`} className="text-xs font-medium">
+                  cloudId (optional)
+                </label>
+                <Input
+                  id={`${id}-cloud-id`}
+                  ref={cloudIdField}
+                  value={cloudId}
+                  onChange={(event) => {
+                    typing()
+                    const value = event.target.value
+                    setCredentials((before) => ({ ...before, key: draftKey, cloudId: value }))
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={cloudIdProblem !== undefined || undefined}
+                  aria-describedby={`${id}-cloud-id-help${cloudIdProblem === undefined ? "" : ` ${id}-cloud-id-problem`}`}
+                  className="max-w-sm font-mono"
+                />
+                <p id={`${id}-cloud-id-help`} className="text-xs text-muted-foreground">
+                  Kunkodo reads it from the site. Give it only if the site does not say it: it is
+                  the id in <code>https://{typedHost || "your-site"}/_edge/tenant_info</code>.
                 </p>
-              )}
-            </div>
+                {cloudIdProblem === undefined ? null : (
+                  <p id={`${id}-cloud-id-problem`} className="text-xs text-destructive">
+                    {cloudIdProblem.message}
+                  </p>
+                )}
+              </div>
+            )}
           </>
         ) : null}
         <div className="flex flex-col gap-1">

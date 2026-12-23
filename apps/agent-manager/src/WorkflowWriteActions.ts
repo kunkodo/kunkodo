@@ -1,6 +1,7 @@
 import {
   canonicalItemUrl,
   type ForgeItemRef,
+  isDotSegment,
   jiraWorkflowCommentLink,
   jiraWorkflowCommentMarker,
   type KnownWorkflowWrite,
@@ -172,6 +173,13 @@ export const writeForge = Effect.fn("WorkflowWriteActions.writeForge")(function*
       return
     }
     case "labels": {
+      // Before any request: a URL drops such a segment, encoded or not, and
+      // would name all of the item's labels instead.
+      const unnamed = [...(action.add ?? []), ...(action.remove ?? [])].find(isDotSegment)
+      if (unnamed !== undefined)
+        return yield* refused(
+          `Kunkodo cannot change a label named "${unnamed}": an address cannot carry it.`
+        )
       const read = github
         ? readLabels(api, issue, "per_page=100")
         : api.get(`${issue}/labels`, Schema.Array(Label))

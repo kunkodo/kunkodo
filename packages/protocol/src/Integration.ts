@@ -166,8 +166,9 @@ export type ForgeTokenInput = typeof ForgeTokenInput.Type
  * the token was not accepted; `unreachable`, no answer; `unexpected`, an
  * answer Kunkodo does not read; `rate_limited`, asked to wait;
  * `cloud_id_needed`, a Jira site whose cloudId could not be read, which the
- * engineer gives; `other_provider`, the host is another provider's
- * integration already. `message` is Kunkodo's own words, never the
+ * engineer gives; `cloud_id_unverified`, a Jira site that did not confirm the
+ * cloudId as its own, which a write token needs (workflows 0016);
+ * `other_provider`, the host is another provider's integration already. `message` is Kunkodo's own words, never the
  * provider's. Nothing was kept.
  */
 export class ForgeTokenRejected extends Schema.TaggedError<
@@ -182,6 +183,7 @@ export class ForgeTokenRejected extends Schema.TaggedError<
     "unexpected",
     "rate_limited",
     "cloud_id_needed",
+    "cloud_id_unverified",
     "other_provider"
   ]),
   message: Schema.String

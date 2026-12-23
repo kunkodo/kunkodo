@@ -61,7 +61,31 @@ export const JiraWriteToken = meta.story({
     await userEvent.clear(host)
     await userEvent.type(host, "release.atlassian.net")
     await canvas.findByText("read:jira-user", { exact: true })
-    await expect(canvas.getByLabelText(/cloudId/i)).toBeVisible()
+  }
+})
+
+JiraWriteToken.test(
+  "asks for no cloudId, which only the site itself can give",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.queryByLabelText(/cloudId/i)).toBeNull()
+  }
+)
+
+export const JiraSiteUnconfirmed = meta.story({
+  args: {
+    onSetToken: fn(async () => {
+      throw { _tag: "IntegrationActionFailed", outcome: "rejected", problem: "cloud_id_unverified" }
+    })
+  },
+  play: async ({ canvas, userEvent }) => {
+    const host = canvas.getByLabelText("Host", { exact: true })
+    await userEvent.clear(host)
+    await userEvent.type(host, "release.atlassian.net")
+    await userEvent.type(canvas.getByLabelText("Email", { exact: true }), "ada@example.com")
+    await userEvent.type(canvas.getByLabelText("API token", { exact: true }), "test-token")
+    await userEvent.click(canvas.getByRole("button", { name: "Save token" }))
+    await canvas.findByText(/release.atlassian.net did not confirm which Jira site it is/)
   }
 })
 

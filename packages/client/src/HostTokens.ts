@@ -9,6 +9,7 @@ const problems = Schema.Literals([
   "unexpected",
   "rate_limited",
   "cloud_id_needed",
+  "cloud_id_unverified",
   "other_provider"
 ])
 

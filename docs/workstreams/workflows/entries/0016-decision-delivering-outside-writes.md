@@ -31,6 +31,13 @@ links:
   can set, remove and list write tokens. The set call checks the account with
   the scopes in 0017 and answers with the provider, host and login. The list has
   those same fields.
+- **A Jira write token is saved only for the site its host is.** Atlassian's
+  gateway takes a token for whichever site the cloudId names, and `/myself` says
+  only whose token it is. So the cloudId always comes from the site's own
+  `/_edge/tenant_info`, read at the configured host. A cloudId given with the
+  token has to be the same one. When the site does not answer, or answers with
+  another, the token is refused (`cloud_id_unverified`) in words that say so,
+  and nothing is kept. The form for write tokens asks for no cloudId.
 - The Coordinator's manager group lists Jira hosts through `ListJiraSites`. The
   Agent Manager reads the list when it admits an enablement version and when it
   first resolves a write target. `IsWorkflowItemLinked` checks an explicit
@@ -45,9 +52,12 @@ links:
 - Gitea uses the issue route for pull-request state, as the issue handler
   handles both and the pull route needs repository scope. It reads the
   repository's labels before adding them by ID. Each mutation gets a pointer
-  under the run, step and iteration. A batch adding labels is one mutation, and
-  each removal is a mutation of its own. An already satisfied action has no
-  pointer. The run view can use the workstream feed's workflow pointers.
+  under the run, step and iteration. A label named `.` or `..` is refused when a
+  definition is read, and again before any request: a URL drops such a segment,
+  encoded or not, and GitHub's DELETE for one label would address them all. A
+  batch adding labels is one mutation, and each removal is a mutation of its
+  own. An already satisfied action has no pointer. The run view can use the
+  workstream feed's workflow pointers.
 - The Agent Manager records a mutation and any state-change receipt in SQLite
   immediately before sending it. A connection failure before sending or an
   explicit rate refusal clears both. The next send records them again. A rate
@@ -79,6 +89,11 @@ links:
   link fragment preserves the marker with no visible text of its own.
 - Using the token list from the Agent Manager to recognise Jira sites would let
   that machine disagree with the Coordinator about the same address.
+- Taking the engineer's word for a write token's cloudId when the site does not
+  say it, as the Coordinator's read token does. A wrong one reads wrong there;
+  here a comment went to another tenant's `OPS-4` while its pointer named the
+  linked site's (the whole branch's review). A site that cannot be asked for its
+  cloudId has to be asked again later.
 - Repeating a mutation after a single reading that showed its effect absent
   could duplicate a comment if the provider finished the first request after
   answering the read.
