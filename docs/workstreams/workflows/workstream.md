@@ -60,16 +60,17 @@ Recorded as the epic goes, for the operator's review at the end:
   and its bounds, checked over every way a run can go, with problems in words; a
   new version names the one it is based on; names are unique; versions carry the
   session's stamp.
-- **Workflow subscriptions and events** (0009): the kinds read from the version,
-  one subscription per enablement, each change of it expecting a revision, told
-  of a dispute or a supersede whether the agent is or not, and of the items
-  decisions and the workstream itself link and its sessions opened, comments
-  only since the item was linked and the kind followed; events kept from readers
-  from before workflows.
+- **Workflow subscriptions and events** (0009, superseded by team-coordinator
+  0024): the kinds read from the version, one subscription per enablement, each
+  change of it expecting a revision, told of a dispute or a supersede whether
+  the agent is or not, and of the items decisions and the workstream itself link
+  and its sessions opened, comments only since the item was linked and the kind
+  followed; events kept from readers from before workflows.
 - **Run pointers** (0010): a `workflow_pointer` entry, authored by the workflow.
-- **Run delivery and recovery** (0011): pin the definition at reservation,
-  settle an agent step by its prompt's turn, and serialize subscription changes.
-  A comment the engineer writes never starts a workflow run, narrowing 0004.
+- **Run delivery and recovery** (0011, superseded by team-coordinator 0019 and
+  then 0025): pin the definition at reservation, settle an agent step by its
+  prompt's turn, and serialize subscription changes. A comment the engineer
+  writes never starts a workflow run, narrowing 0004.
 - **Authoring by chat** (0014): the whole format in `write_workflow`'s
   description, with no other call for it; the reader's problems as the answer; a
   step's mode checked by the Agent Manager; every answer small enough for Codex

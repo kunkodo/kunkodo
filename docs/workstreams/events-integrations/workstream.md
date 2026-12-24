@@ -53,7 +53,8 @@ Settled at the start, and approved in 0006:
   requests; a read-only token per host, kept by the Coordinator; nothing written
   back: 0004, superseded by 0011.
 - **Trust for outside authors.** `engineer`, `vouched` or `unvouched` on every
-  outside event; an unvouched event flags the decisions of its turn: 0005.
+  outside event; an unvouched event flags the decisions of its turn: 0005,
+  superseded by team-coordinator 0007.
 
 Recorded as the epic goes, for the operator's review at the end:
 
@@ -61,7 +62,7 @@ Recorded as the epic goes, for the operator's review at the end:
   the one change log; delivery pending, delivered, undelivered or dismissed; the
   Agent Manager's stream of pending events from its cursor; a closed session and
   a checker never subscribers; earlier decisions followed on upgrade;
-  `tellAgent` off unless sent: 0007.
+  `tellAgent` off unless sent: 0007, superseded by team-coordinator 0018.
 - **Forge items and their events.** An item named by its address and followed
   from a workstream; its metadata appended only when it changes; the four forge
   kinds, each with its author and trust; each change worked out by the store
@@ -100,7 +101,7 @@ Settled with the operator during the epic:
 
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the
   Gitea token so that Gitea names the token's own account. Supersedes 0004;
-  approved in 0012: 0011.
+  approved in 0012: 0011, superseded by team-coordinator 0007.
 - **Events through the Coordinator, restated.** 0003 as it was, with "Tell the
   agent" telling every session that follows a decision, including one the
   engineer wrote. Supersedes 0003; approved in 0018: 0017.

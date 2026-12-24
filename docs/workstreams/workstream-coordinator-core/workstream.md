@@ -37,7 +37,8 @@ Settled at the start, and approved in 0006:
 - **Agents.** Through the Agent Manager's MCP server, for Claude and Codex; they
   write only to their own session's workstream, and never reviews: 0003.
 - **Access.** The Agent Manager's guard, shared; its own token; proofs that name
-  their service; started by the desktop app: 0004.
+  their service; started by the desktop app: 0004, superseded by
+  team-coordinator 0002.
 - **First prompt.** Required when creating a session, and the title taken from
   it: 0005.
 
@@ -62,11 +63,13 @@ Recorded as the epic goes, for the operator's review at the end:
   final: 0011.
 - **The Coordinator's store.** Millisecond BIGINT timestamps, one gapless change
   log locked on Postgres, entries and changes refused updates by triggers,
-  idempotency keys scoped to the engineer or a session: 0012.
+  idempotency keys scoped to the engineer or a session: 0012, superseded by
+  team-coordinator 0011 and then 0015.
 - **Sessions and the agent's limits.** Only a session's start makes a workstream
   active; an agent writes only to the workstream its session is in now, and
   cannot move a session; references stay within a workstream: 0013.
-- **Who the engineer is.** `KUNKODO_ENGINEER_NAME`, or the OS user name: 0014.
+- **Who the engineer is.** `KUNKODO_ENGINEER_NAME`, or the OS user name: 0014,
+  superseded by team-coordinator 0003.
 - **First prompt on the wire.** The current client always sends it, while the
   Agent Manager still accepts the old request: 0015.
 - **Workstream at session start.** Commit the session and prompt first, then
@@ -86,7 +89,8 @@ Recorded as the epic goes, for the operator's review at the end:
   both services outlive the app, only the manager stops from its menu
   command: 0020.
 - **Coordinator cache projections.** Workstreams, ordered entries, and session
-  attachments each commit their applied cursor with their rows: 0021.
+  attachments each commit their applied cursor with their rows: 0021, superseded
+  by team-coordinator 0020.
 - **Desktop workstream actions.** Keyed pending edits and memberships,
   confirmation by the write's committed row, and workstream choice in the
   session creation input: 0022.
@@ -175,7 +179,8 @@ Recorded as the epic goes, for the operator's review at the end:
   the engineer wants it: the Coordinator needs to hear of the prompt (0013).
 - **A stable change-log identity across restores**, with a projection resume
   protocol for long or divergent histories (0021). The identity is taken by
-  team-coordinator 0004; the resume protocol stays here.
+  team-coordinator 0004, and resuming by it by team-coordinator 0020, which
+  supersedes 0021.
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
   returns them all. ~~Add paging to MCP's `get_workstream` alongside it.~~ Done
   in workflows 0024, over the whole list. The client's cache and the workstream
@@ -229,4 +234,4 @@ Recorded as the epic goes, for the operator's review at the end:
   Coordinator (team-coordinator 0005). `@effect/sql-pg` 4.2.1 no longer uses
   `pg` and reads `int8` as a `bigint`; the Coordinator gives it a registry that
   reads a number (team-coordinator 0002). The change log's lock still serializes
-  every write (team-coordinator 0011, superseding 0012).
+  every write (team-coordinator 0015, superseding 0011, which superseded 0012).

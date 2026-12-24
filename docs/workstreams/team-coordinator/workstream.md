@@ -193,9 +193,9 @@ with a disposable Postgres database.
 
 ## Backlog
 
-- **Claude's team live journey** (0004, 0005): identify why its turn ended
-  before the expected note call, then verify transcript upload and dispute
-  delivery with the installed Claude Code.
+- **Claude's team live journey** (0004, 0005): find out why Claude's turn ended
+  before the expected note call in one of two runs. The other run passed, with
+  the transcript uploaded and the dispute delivered.
 
 - **An orphaned enablement** (0017, 0024): when an Agent Manager's database is
   replaced, its old enablements stay subscribed at the Coordinator until that
