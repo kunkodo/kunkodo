@@ -191,7 +191,12 @@ describe("Coordinator RPC handlers", () => {
 
       // The accounts it reports are its member's.
       const account = { provider: "github", host: "github.com", accountId: "7" } as const
-      yield* laptop(manager.ReportForgeAccounts({ accounts: [{ ...account, login: "ada" }] }))
+      yield* laptop(
+        manager.ReportForgeAccounts({
+          expectedRevision: 0,
+          accounts: [{ ...account, login: "ada" }]
+        })
+      )
       const sql = yield* SqlClient.SqlClient
       assert.deepStrictEqual(yield* sql`SELECT machine_id, member_id FROM forge_accounts`, [
         { machine_id: machineId, member_id: memberId }

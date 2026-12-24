@@ -10,6 +10,7 @@ import {
   type AgentKind,
   ChangeLogId,
   type EnablementId,
+  EnablementMismatch,
   EnablementRevisionConflict,
   type EventEnvelope,
   EntryId,
@@ -133,6 +134,17 @@ const waitForRun = (workflows: WorkflowManager["Service"], runId: WorkflowRunId)
         (change.type === "run" && change.run.runId === runId && change.run.endedAt !== null)
     ),
     Stream.runHead
+  )
+
+/** An enablement as it is once the Coordinator has answered for it. */
+const settledIn = (workflows: WorkflowManager["Service"], id: EnablementId) =>
+  workflows.updates().pipe(
+    Stream.map(({ change }) =>
+      change.type === "enablement" && change.enablement.id === id ? change.enablement : undefined
+    ),
+    Stream.filter((found) => found !== undefined && !found.syncing),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow)
   )
 
 for (const kind of ["claude", "codex"] as const) {
@@ -631,23 +643,18 @@ it.live("says who has a workflow enabled that the Coordinator refuses to enable 
       const { id: projectId } = yield* seedProject()
       const enable = (idempotencyKey: string) =>
         workflows.enable({ projectId, workstreamId, workflowId, version: 1, idempotencyKey })
-      /** The enablement as it is once the Coordinator has answered. */
-      const settled = (id: EnablementId) =>
-        workflows.updates().pipe(
-          Stream.map(({ change }) =>
-            change.type === "enablement" && change.enablement.id === id
-              ? change.enablement
-              : undefined
-          ),
-          Stream.filter((found) => found !== undefined && !found.syncing),
-          Stream.runHead,
-          Effect.map(Option.getOrThrow)
-        )
+      const settled = (id: EnablementId) => settledIn(workflows, id)
       const { id } = yield* enable("first")
       const refused = yield* settled(id)
       assert.isTrue(refused?.enabled)
       assert.match(refused?.syncError ?? "", /^Grace has it enabled .* on Laptop\./)
 
+      // Another version is no way round it.
+      const choice = { enablementId: id, expectedVersion: 1, version: 2, accept: true }
+      assert.include(
+        (yield* Effect.flip(workflows.chooseVersion(choice))).message,
+        "Disable the workflow, and enable it again"
+      )
       // The engineer disables it, and enables it again once Grace no longer has it.
       yield* workflows.disable(id)
       assert.strictEqual(yield* Queue.take(ends), "workflow_disabled")
@@ -828,6 +835,89 @@ const twoWorkstreams = Effect.gen(function* () {
   })
   return { client, handlers, first, second, workflow, dispute }
 })
+
+for (const [what, answer] of [
+  ["whose calls were lost", undefined],
+  ["that is another machine's by now", "other_manager"]
+] as const) {
+  it.live(`keeps a new enablement in the place of a disabled one ${what}`, () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const real = yield* twoWorkstreams
+      const calls = yield* Queue.unbounded<EnablementId>()
+      let cut: EnablementId | undefined
+      let cutting = true
+      /** Nothing of the first enablement's reaches the Coordinator until it is let through. */
+      const passing = <A, E>(id: EnablementId, call: Effect.Effect<A, E>) =>
+        Effect.gen(function* () {
+          cut ??= id
+          yield* Queue.offer(calls, id)
+          if (id !== cut || !cutting) return yield* call
+          return yield* answer === undefined
+            ? new StoreError({ message: "It never arrived." })
+            : new EnablementMismatch({ enablementId: id, problem: answer })
+        })
+      const callOf = (id: EnablementId) =>
+        Stream.fromQueue(calls).pipe(
+          Stream.filter((called) => called === id),
+          Stream.runHead
+        )
+      const { SubscribeWorkflow, EndWorkflowSubscription } = real.client
+      const coordinator = fakeCoordinator(undefined, {
+        ...real.handlers,
+        SubscribeWorkflow: (input) => passing(input.enablementId, SubscribeWorkflow(input)),
+        EndWorkflowSubscription: (input) =>
+          passing(input.enablementId, EndWorkflowSubscription(input))
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        const enable = (idempotencyKey: string) =>
+          workflows.enable({
+            projectId,
+            workstreamId: real.first.id,
+            workflowId: real.workflow.id,
+            version: 1,
+            idempotencyKey
+          })
+        const old = yield* enable("old")
+        yield* callOf(old.id)
+        yield* workflows.disable(old.id)
+        const renewed = yield* enable("renewed")
+        if (answer === undefined) {
+          // Twice: the calls of a whole round, with the new one's among them if any.
+          yield* callOf(old.id)
+          yield* callOf(old.id)
+          cutting = false
+        }
+        assert.isFalse((yield* settledIn(workflows, old.id))?.enabled)
+        assert.isTrue((yield* settledIn(workflows, renewed.id))?.enabled)
+
+        // The Coordinator has the new one, and takes no late call for the old.
+        const managerId = ManagerId.make((yield* workflows.list()).position.storeId)
+        const follow = (enablementId: EnablementId, expectedRevision: number, key: string) =>
+          SubscribeWorkflow({
+            managerId,
+            enablementId,
+            workflowId: real.workflow.id,
+            version: 1,
+            workstreamId: real.first.id,
+            expectedRevision,
+            idempotencyKey: key
+          })
+        const { subscription } = yield* follow(renewed.id, 1, "is it there")
+        if (answer === undefined) {
+          const late = yield* Effect.flip(follow(old.id, 0, "late"))
+          assert.strictEqual(late._tag, "EnablementDisabled")
+          assert.deepStrictEqual(
+            (yield* follow(renewed.id, 1, "is it there still")).subscription,
+            subscription
+          )
+        }
+      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+}
 
 /** Whether a run is started in the workstream before long. */
 const startedIn = (workflows: WorkflowManager["Service"], in_: WorkstreamId) =>

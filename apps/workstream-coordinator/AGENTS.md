@@ -29,11 +29,12 @@ stop with `Shutdown`.
 - **A member's forge accounts** (team-coordinator 0007, 0023; `forge_accounts`,
   `src/TeamRows.ts`). `ReportForgeAccounts` on the manager group replaces what
   the connection's machine reported before: the accounts its write tokens are
-  for, by their ids. `refreshForgeItem` finds the member by an author's account
-  id in the reading's transaction, gives them `engineer` trust and names them in
-  the event. A poller hands over `accountId` with each author it reads, and its
-  own `engineer` is only the account of the token it reads with. Match ids,
-  never logins.
+  for, by their ids. It counts them (`forge_account_reports`) and refuses one
+  that does not follow the last. `refreshForgeItem` finds the member by an
+  author's account id in the reading's transaction, gives them `engineer` trust
+  and names them in the event. A poller hands over `accountId` with each author
+  it reads, and its own `engineer` is only the account of the token it reads
+  with. Match ids, never logins.
 - **Whose a session is** (team-coordinator 0004, 0017; `src/SessionMachines.ts`,
   `src/Keyed.ts`). Each session and each enablement belongs for good to the
   machine of the connection that first wrote for it: an enrolled one's id, or

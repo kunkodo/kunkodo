@@ -262,9 +262,8 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
         Effect.flatMap(connection, (who) =>
           transcripts.upload(machineOf(who), Effect.asVoid(memberOf(team, who)), input)
         ),
-      ReportForgeAccounts: ({ accounts }) =>
-        Effect.flatMap(connection, (who) => team.reportForgeAccounts(who, accounts)).pipe(
-          Effect.as({}),
+      ReportForgeAccounts: (report) =>
+        Effect.flatMap(connection, (who) => team.reportForgeAccounts(who, report)).pipe(
           Effect.catchTag("TeamAccessDenied", () => Effect.fail(memberRefused()))
         ),
       IsWorkflowItemLinked: ({ workstreamId, address }) =>

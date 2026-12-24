@@ -5,6 +5,7 @@ import {
   ChangeCursor,
   type Enrollment,
   type ForgeAccount,
+  ForgeAccountsRevisionConflict,
   type IdempotencyKey,
   Invitation,
   type InvitationId,
@@ -414,17 +415,31 @@ const makeTeamStore = Effect.gen(function* () {
       })
     )
 
-  // Whole, so an account whose write token is gone goes with it. Nothing of it
-  // is in the change log: an event names the member it is of.
-  const reportForgeAccounts = (principal: Principal, accounts: ReadonlyArray<ForgeAccount>) =>
+  // Whole, so an account whose write token is gone goes with it. Only from the
+  // revision expected: one that arrives after a later report would bring back
+  // what that one took away. Nothing of it is in the change log: an event names
+  // the member it is of.
+  const reportForgeAccounts = (
+    principal: Principal,
+    {
+      expectedRevision,
+      accounts
+    }: { readonly expectedRevision: number; readonly accounts: ReadonlyArray<ForgeAccount> }
+  ) =>
     unkeyed(
       "reportForgeAccounts",
       Effect.gen(function* () {
         const { id: memberId } = yield* findActor(principal)
         const machine = machineOf(principal)
+        const current = yield* rows.forgeReportRevision(machine)
+        if (current !== expectedRevision)
+          return yield* new ForgeAccountsRevisionConflict({ revision: current })
+        const revision = current + 1
+        yield* rows.keepForgeReport({ machine, revision })
         yield* rows.forgetForgeAccounts(machine)
         for (const account of accounts)
           yield* rows.keepForgeAccount({ ...account, machine, memberId })
+        return { revision }
       })
     ).pipe(Effect.catchTags(teamFailures("reportForgeAccounts")))
 

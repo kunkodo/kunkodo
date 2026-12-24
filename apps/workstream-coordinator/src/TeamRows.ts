@@ -56,6 +56,9 @@ const invitationOf = ({
   ...(used === null ? {} : { used })
 })
 
+/** What a machine's reports are counted by: a key cannot be null. */
+const reporter = (machine: string | null) => machine ?? "local"
+
 export const makeTeamRows = (sql: SqlClient.SqlClient) => {
   const machineColumns = sql.literal(
     'id, member_id AS "memberId", manager_id AS "managerId", label, created, revoked'
@@ -230,6 +233,22 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     `
   })
 
+  const findForgeReport = SqlSchema.findOneOption({
+    Request: OwningMachine,
+    Result: Schema.Struct({ revision: Schema.Natural }),
+    execute: (machine) =>
+      sql`SELECT revision FROM forge_account_reports WHERE machine = ${reporter(machine)}`
+  })
+
+  const keepForgeReport = SqlSchema.void({
+    Request: Schema.Struct({ machine: OwningMachine, revision: Schema.Natural }),
+    execute: ({ machine, revision }) => sql`
+      INSERT INTO forge_account_reports (machine, revision)
+      VALUES (${reporter(machine)}, ${revision})
+      ON CONFLICT (machine) DO UPDATE SET revision = excluded.revision
+    `
+  })
+
   const keepForgeAccount = SqlSchema.void({
     Request: Schema.Struct({
       machine: OwningMachine,
@@ -287,6 +306,17 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
   })
 
   return {
+    /** The revision of the machine's last report, 0 before its first. */
+    forgeReportRevision: (machine: OwningMachine) =>
+      findForgeReport(machine).pipe(
+        Effect.map(
+          Option.match({
+            onNone: () => 0,
+            onSome: ({ revision }: { revision: number }) => revision
+          })
+        )
+      ),
+    keepForgeReport,
     forgetForgeAccounts,
     keepForgeAccount,
     membersOfAccount,

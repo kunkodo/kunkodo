@@ -44,7 +44,7 @@ export const fakeCoordinator = (
             (tag === "EndSessionSubscriptions"
               ? () => Effect.succeed({ subscriptions: [], cursor: null })
               : tag === "ReportForgeAccounts"
-                ? () => Effect.succeed({})
+                ? () => Effect.succeed({ revision: 1 })
                 : tag === "Health"
                   ? () =>
                       Effect.map(Clock.currentTimeMillis, (time) => ({

@@ -407,9 +407,11 @@ its client (client decision 0002). Settings come from `Config`
     pinned, and its subscription at the Coordinator, one change at a time, each
     retried under its own key. The Coordinator can refuse one, as while another
     machine has the workflow enabled for the workstream (team-coordinator 0024):
-    its `syncError` says why, and it starts nothing. `save` puts every change in
-    the clients' feed, in the same transaction. A client works out itself
-    whether a newer version is on offer (workflows 0019).
+    its `syncError` says why, and it starts nothing. A disabled one only ends,
+    and a new one of the same workflow and workstream waits for that: never have
+    a disabled one subscribe. `save` puts every change in the clients' feed, in
+    the same transaction. A client works out itself whether a newer version is
+    on offer (workflows 0019).
   - `WorkflowManager`: starts runs and cancels them. A run is reserved in
     `workflow_runs` first and then handed to the engine under an id made from
     its trigger, so a trigger starts one run. It reads the workflows' events
@@ -442,8 +444,10 @@ its client (client decision 0002). Settings come from `Config`
     They are apart from the Coordinator's, which only read.
     `ForgeAccountReports` tells the Coordinator the accounts they are for, by
     their ids, on each connection and as they change, so that it knows this
-    machine's member by them (team-coordinator 0023). Never log one, answer with
-    one or hand one to an agent.
+    machine's member by them (team-coordinator 0023). Each report names the
+    revision before it, so that a late one is refused. A machine keeps tokens
+    for at most `maxForgeAccounts` hosts. Never log one, answer with one or hand
+    one to an agent.
   - `WorkflowWriteActions` reads the item before every write and leaves alone
     what is already so. A comment begins with the run's marker
     (`WorkflowComment.ts` in `@kunkodo/protocol`) and ends with the footer.

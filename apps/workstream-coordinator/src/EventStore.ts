@@ -480,10 +480,10 @@ export class EventStore extends Context.Service<
        * Makes room for the machine's enablement of the workflow in the
        * workstream: one at a time follows it, so that an event runs the
        * workflow once (team-coordinator 0007, 0024). Another machine's has it,
-       * for as long as that machine is enrolled. Its own machine enables a
-       * workflow for a workstream once, so one of the same machine's is what an
-       * Agent Manager left whose database was made anew, or is disabled already
-       * and not yet said to be.
+       * for as long as that machine is enrolled. One of the same machine's is
+       * what an Agent Manager left whose database was made anew: an Agent
+       * Manager enables a workflow for a workstream once, ends what it disabled
+       * before it enables again, and never follows for one it has disabled.
        */
       const takeWorkflow = Effect.fnUntraced(function* (
         machine: OwningMachine,

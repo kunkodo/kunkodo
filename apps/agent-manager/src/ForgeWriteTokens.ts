@@ -9,6 +9,7 @@ import {
   type IntegrationKey,
   JiraCloudId,
   JiraEmail,
+  maxForgeAccounts,
   providerFitsHost,
   StoreError
 } from "@kunkodo/protocol"
@@ -109,22 +110,25 @@ const jiraWriteScopes = ["read:jira-user", "read:jira-work", "write:jira-work"]
  */
 const identifyJira = Effect.fn("ForgeWriteTokens.identifyJira")(function* (
   http: WriteHttp,
-  { host, token, email, cloudId }: ForgeTokenInput
+  { host, token, email, cloudId }: ForgeTokenInput,
+  meter: boolean
 ) {
   const rejected = (problem: "refused" | "cloud_id_unverified", message: string) =>
     new ForgeTokenRejected({ provider: "jira", host, problem, message })
   if (email === undefined)
     return yield* rejected("refused", "A Jira write token needs its account's email.")
   const { cloudId: id } = yield* http
-    .connect({ host, provider: "jira" }, { base: http.origin(host), meter: false })
+    .connect({ host, provider: "jira" }, { base: http.origin(host), meter })
     .get("/_edge/tenant_info", Schema.Struct({ cloudId: JiraCloudId }))
     .pipe(
-      Effect.catchTag("ForgeWriteRefused", () =>
+      Effect.catchTag("ForgeWriteRefused", (error) =>
         Effect.fail(
-          rejected(
-            "cloud_id_unverified",
-            `${host} did not say which Jira site it is, so Kunkodo cannot tell where this token would write.`
-          )
+          error.limitedUntil === undefined
+            ? rejected(
+                "cloud_id_unverified",
+                `${host} did not say which Jira site it is, so Kunkodo cannot tell where this token would write.`
+              )
+            : (error as ForgeWriteRefused | ForgeTokenRejected)
         )
       )
     )
@@ -134,7 +138,7 @@ const identifyJira = Effect.fn("ForgeWriteTokens.identifyJira")(function* (
       `The cloudId given is another Jira site's, not that of ${host}.`
     )
   const credentials = { host, email, token, cloudId: id }
-  const { displayName, accountId } = yield* jiraWriteApi(http, credentials, false)
+  const { displayName, accountId } = yield* jiraWriteApi(http, credentials, meter)
     .get("/rest/api/3/myself", JiraAccount)
     .pipe(
       Effect.catchTag("ForgeWriteRefused", (error) =>
@@ -207,28 +211,33 @@ const make = Effect.gen(function* () {
   const changeAccounts = (apply: Parameters<typeof change>[0]) =>
     Effect.uninterruptible(Effect.andThen(change(apply), signals.accounts.open))
 
-  const identify = Effect.fn("ForgeWriteTokens.identify")(function* (input: ForgeTokenInput) {
+  // The engineer's own request is made whatever the host's limit, and changes
+  // nothing of it. `meter` has a limit kept and waited out, as a write's is.
+  const identify = Effect.fn("ForgeWriteTokens.identify")(function* (
+    input: ForgeTokenInput,
+    meter = false
+  ) {
     const { provider, host, token } = input
-    if (provider === "jira") return yield* identifyJira(http, input)
+    if (provider === "jira") return yield* identifyJira(http, input, meter)
     const credentials = { provider, host, token }
-    const { login, id } = yield* forgeWriteApi(http, credentials, false).get("/user", Account)
+    const { login, id } = yield* forgeWriteApi(http, credentials, meter).get("/user", Account)
     return { ...credentials, login, accountId: String(id) } satisfies StoredWriteToken
   })
 
   const set = Effect.fn("ForgeWriteTokens.set")(function* (input: ForgeTokenInput) {
     const { provider, host } = input
     const token = yield* identify(input).pipe(
-      Effect.catchTag("ForgeWriteRefused", ({ status, message }) =>
+      Effect.catchTag("ForgeWriteRefused", ({ status, message, limitedUntil }) =>
         Effect.fail(
           new ForgeTokenRejected({
             provider,
             host,
             message,
             problem:
-              status === 401 || status === 403
-                ? "refused"
-                : status === 429
-                  ? "rate_limited"
+              limitedUntil !== undefined
+                ? "rate_limited"
+                : status === 401 || status === 403
+                  ? "refused"
                   : status === undefined
                     ? "unreachable"
                     : "unexpected"
@@ -245,6 +254,14 @@ const make = Effect.gen(function* () {
             host,
             problem: "other_provider",
             message: `Remove the existing write token for ${host} before changing its provider.`
+          })
+        // Each is an account that the Coordinator is told of, in one report.
+        if (prior === undefined && tokens.size >= maxForgeAccounts)
+          return yield* new ForgeTokenRejected({
+            provider,
+            host,
+            problem: "too_many_hosts",
+            message: `This machine keeps write tokens for at most ${maxForgeAccounts} hosts. Remove one that is not used any more, then add ${host}.`
           })
         yield* changeAccounts((staged) => staged.set(host, token))
         return publicAccount(token)
@@ -271,7 +288,7 @@ const make = Effect.gen(function* () {
   const accountOf = Effect.fn("ForgeWriteTokens.accountOf")(function* (stored: StoredWriteToken) {
     const { provider, host, login, accountId } = stored
     if (accountId !== undefined) return { provider, host, login, accountId }
-    const found = yield* identify(stored)
+    const found = yield* identify(stored, true)
     const account = { login: found.login, accountId: found.accountId }
     yield* lock.withPermits(1)(
       Effect.suspend(() =>
@@ -284,27 +301,36 @@ const make = Effect.gen(function* () {
   })
 
   /**
-   * The accounts that the tokens are for. `complete` is false when a provider
-   * could not be asked for one, and is to be again. A token that it refuses is
-   * left out: it writes as no one.
+   * The accounts that the tokens are for. `askAgainAt` is when to ask a
+   * provider for one that it could not give now: when its rate limit ends, or 0
+   * for as soon as is reasonable; none when nothing is missing. A token that it
+   * refuses is left out: it writes as no one.
+   *
+   * A file from before there was a limit can hold more hosts than a report
+   * takes. Those saved first are reported then, and the log says so.
    */
   const accounts = Effect.fn("ForgeWriteTokens.accounts")(function* () {
-    let complete = true
-    const missing = (refused: boolean) =>
+    let askAgainAt: number | undefined
+    const missing = (at: number | undefined) =>
       Effect.sync(() => {
-        if (!refused) complete = false
+        if (at !== undefined) askAgainAt = Math.min(askAgainAt ?? at, at)
         return []
       })
-    const known = yield* Effect.forEach([...tokens.values()], (stored) =>
+    if (tokens.size > maxForgeAccounts)
+      yield* Effect.logWarning(
+        `This machine has write tokens for ${tokens.size} hosts. The Coordinator is told of the first ${maxForgeAccounts} alone, and knows nobody by the others: remove those not used any more.`
+      )
+    const known = yield* Effect.forEach([...tokens.values()].slice(0, maxForgeAccounts), (stored) =>
       accountOf(stored).pipe(
         Effect.map((account): ReadonlyArray<ForgeAccount> => [account]),
         Effect.catchTags({
-          ForgeTokenRejected: ({ problem }) => missing(problem === "refused"),
-          ForgeWriteRefused: ({ status }) => missing(status === 401 || status === 403)
+          ForgeTokenRejected: ({ problem }) => missing(problem === "refused" ? undefined : 0),
+          ForgeWriteRefused: ({ status, limitedUntil }) =>
+            missing(limitedUntil ?? (status === 401 || status === 403 ? undefined : 0))
         })
       )
     )
-    return { accounts: known.flat(), complete }
+    return { accounts: known.flat(), askAgainAt }
   })
 
   return {

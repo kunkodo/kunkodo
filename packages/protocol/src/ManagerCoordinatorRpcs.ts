@@ -11,6 +11,7 @@ import {
   EnablementMismatch,
   EnablementRevisionConflict,
   EventNotFound,
+  ForgeAccountsRevisionConflict,
   IdempotencyKeyReused,
   InvalidDecisionReference,
   InvalidDecisionSourceTrust,
@@ -179,11 +180,18 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // The accounts that the write tokens of the connection's machine are for, in
   // place of all that it reported before (team-coordinator 0007): whoever acts
   // as one at a forge is that machine's member. Sent on each connection and as
-  // the tokens change. It takes no key: a repeat changes nothing.
+  // the tokens change. The Coordinator counts a machine's reports, empty ones
+  // too: each names the last one's `revision` and answers with its own. One
+  // that comes late, after another, is refused with
+  // `ForgeAccountsRevisionConflict`, which says what to send it with. So it
+  // needs no key.
   Rpc.make("ReportForgeAccounts", {
-    payload: { accounts: Schema.Array(ForgeAccount).check(Schema.isMaxLength(maxForgeAccounts)) },
-    success: Schema.Struct({}),
-    error: StoreError
+    payload: {
+      expectedRevision: Schema.Natural,
+      accounts: Schema.Array(ForgeAccount).check(Schema.isMaxLength(maxForgeAccounts))
+    },
+    success: Schema.Struct({ revision: Schema.Natural }),
+    error: Schema.Union([ForgeAccountsRevisionConflict, StoreError])
   }),
   // Only the connection's attached sessions, with their confirmed transcript heads.
   Rpc.make("ListTranscriptSessions", {

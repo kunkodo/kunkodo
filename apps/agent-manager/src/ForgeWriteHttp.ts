@@ -8,7 +8,10 @@ export class ForgeWriteRefused extends Schema.TaggedError<
 >()("ForgeWriteRefused", {
   message: Schema.String,
   status: Schema.optionalKey(Schema.Int),
-  waitUntil: Schema.optionalKey(Schema.Finite)
+  /** A rate limit's end, when a step may wait for it. */
+  waitUntil: Schema.optionalKey(Schema.Finite),
+  /** A rate limit's end, however far, but a day at most: the credentials were not refused. */
+  limitedUntil: Schema.optionalKey(Schema.Finite)
 }) {}
 
 export class ForgeWritePending extends Schema.TaggedError<
@@ -328,6 +331,7 @@ const rateRefusal = (host: string, until: number, now: number, status?: number) 
   new ForgeWriteRefused({
     message: `${host} is limiting requests until ${new Date(Math.min(until, 8.64e15)).toISOString()}.`,
     ...(status === undefined ? {} : { status }),
+    limitedUntil: Math.min(until, now + maxDeadline),
     ...(until - now <= maxWait ? { waitUntil: until } : {})
   })
 

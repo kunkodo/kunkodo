@@ -28,21 +28,24 @@ links:
 ## Choice
 
 This restates 0019, which restated workflows 0011, for a Coordinator that a team
-shares. What is new is whose comments start no run, in "No cascades" (0007), and
-that the Coordinator can refuse an enablement.
+shares. What is new is whose comments start no run, in "No cascades" (0007),
+that the Coordinator can refuse an enablement, and that a disable waits for
+nothing.
 
 - **One enabled version per workflow and workstream on an Agent Manager.** On
   the Coordinator it is one for a version that events start (0024): a refusal is
   kept with the enablement, says who has the workflow enabled, and starts
-  nothing until the engineer disables it and enables anew. The enablement names
-  one project. Disabling retires its identity, and a new enablement gets a new
-  identity. A change to the subscription stays pending until the Coordinator
-  confirms it. While it is pending the engineer sees the desired setting and a
-  sync indication. The Agent Manager serializes changes and reuses the key of a
-  pending operation across retries and restarts. A disable stops local triggers
-  at once and waits for any outstanding operation before ending the remote
-  subscription. Only the engineer's version choice changes the pin. A decline
-  suppresses offers through the declined version.
+  nothing until the engineer disables it and enables anew: choosing another
+  version for it is refused. The enablement names one project. Disabling retires
+  its identity, and a new enablement gets a new identity. A change to the
+  subscription stays pending until the Coordinator confirms it. While it is
+  pending the engineer sees the desired setting and a sync indication. The Agent
+  Manager serializes changes and reuses the key of a pending operation across
+  retries and restarts. A disable stops local triggers at once and takes the
+  place of any outstanding operation, and enabling the workflow again waits at
+  the Coordinator until that is confirmed (0024). Only the engineer's version
+  choice changes the pin. A decline suppresses offers through the declined
+  version.
 - **Read a pending event against the confirmed enablement.** If the same
   workstream still follows the event's kind, the run takes the version enabled
   at the time it is started. Otherwise report the event undelivered. A run

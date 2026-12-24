@@ -3,6 +3,7 @@ import { ConnectionPrincipal, HideDefects } from "@kunkodo/local-server"
 import { ManagerCoordinatorRpcs } from "@kunkodo/protocol"
 import { Effect, Layer } from "effect"
 import { RpcTest } from "effect/rpc"
+import { SqlClient } from "effect/sql"
 import { TeamStore } from "../../../workstream-coordinator/src/TeamStore.ts"
 import {
   ManagerRpcHandlersLive,
@@ -15,7 +16,8 @@ import type { ManagerHandlers } from "./FakeCoordinator.ts"
 /**
  * The Coordinator itself in this process, on a SQLite database of its own in
  * memory: a client of its manager group and the same as handlers, for
- * `fakeCoordinator`, and its store, for what a test does there as the engineer. For what depends on how the two services'
+ * `fakeCoordinator`, its store, for what a test does there as the engineer, and
+ * its database. For what depends on how the two services'
  * records meet. A test replaces a handler to lose its reply.
  */
 export const realCoordinator = Effect.gen(function* () {
@@ -37,5 +39,10 @@ export const realCoordinator = Effect.gen(function* () {
       (payload: unknown) => calls[tag]!(payload)
     ])
   ) as ManagerHandlers
-  return { client, handlers, store: yield* Effect.provideContext(WorkstreamStore, services) }
+  return {
+    client,
+    handlers,
+    store: yield* Effect.provideContext(WorkstreamStore, services),
+    sql: yield* Effect.provideContext(SqlClient.SqlClient, services)
+  }
 })

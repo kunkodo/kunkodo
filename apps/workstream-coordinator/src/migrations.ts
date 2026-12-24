@@ -549,6 +549,14 @@ export const migrationSteps = {
       CREATE INDEX forge_accounts_by_account ON forge_accounts (provider, host, account_id)
     `
     yield* sql`CREATE INDEX forge_accounts_by_machine ON forge_accounts (machine_id)`
+    // How many reports each machine has made, by its id or `local`, so that
+    // one that arrives late replaces nothing.
+    yield* sql`
+      CREATE TABLE forge_account_reports (
+        machine TEXT PRIMARY KEY NOT NULL,
+        revision BIGINT NOT NULL
+      )
+    `
     yield* sql`ALTER TABLE workflow_enablements ADD COLUMN machine_id TEXT REFERENCES machines(id)`
     yield* sql`CREATE INDEX invitations_by_inviter ON invitations (invited_by)`
     yield* sql`CREATE INDEX invitations_by_machine ON invitations (invited_by_machine)`

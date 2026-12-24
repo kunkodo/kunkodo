@@ -37,8 +37,7 @@ const Row = Schema.Struct({
   operation: Schema.Natural,
   followed: Schema.Literals([0, 1]),
   request_key: IdempotencyKey,
-  request_version: WorkflowVersionNumber,
-  retiring: Schema.Literals([0, 1])
+  request_version: WorkflowVersionNumber
 })
 export type EnablementRow = typeof Row.Type
 
@@ -67,7 +66,7 @@ const make = Effect.gen(function* () {
     Result: Row,
     execute: (
       id
-    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version, retiring
+    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version
       FROM workflow_enablements WHERE id = ${id}`
   })
   const findKey = SqlSchema.findOneOption({
@@ -75,7 +74,7 @@ const make = Effect.gen(function* () {
     Result: Row,
     execute: (
       key
-    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version, retiring
+    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version
       FROM workflow_enablements WHERE request_key = ${key}`
   })
   const all = SqlSchema.findAll({
@@ -83,7 +82,7 @@ const make = Effect.gen(function* () {
     Result: Row,
     execute: (
       onlySyncing
-    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version, retiring
+    ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version
       FROM workflow_enablements WHERE
       (${onlySyncing ? 1 : 0} = 0 OR json_extract(value, '$.syncing') = 1) ORDER BY id`
   })
@@ -96,13 +95,12 @@ const make = Effect.gen(function* () {
       operation,
       followed,
       request_key,
-      request_version,
-      retiring
+      request_version
     }) => sql`
-      INSERT INTO workflow_enablements (id, value, definition, revision, operation, followed, request_key, request_version, retiring)
-      VALUES (json_extract(${value}, '$.id'), ${value}, ${definition}, ${revision}, ${operation}, ${followed}, ${request_key}, ${request_version}, ${retiring})
+      INSERT INTO workflow_enablements (id, value, definition, revision, operation, followed, request_key, request_version)
+      VALUES (json_extract(${value}, '$.id'), ${value}, ${definition}, ${revision}, ${operation}, ${followed}, ${request_key}, ${request_version})
       ON CONFLICT (id) DO UPDATE SET value = excluded.value, definition = excluded.definition,
-        revision = excluded.revision, operation = excluded.operation, followed = excluded.followed, retiring = excluded.retiring
+        revision = excluded.revision, operation = excluded.operation, followed = excluded.followed
     `
   })
   // Every change of an enablement is in the clients' feed, with the change.
@@ -197,8 +195,7 @@ const make = Effect.gen(function* () {
         operation: 1,
         followed: 0,
         request_key: input.idempotencyKey,
-        request_version: input.version,
-        retiring: 0
+        request_version: input.version
       })
       return value
     },
@@ -223,14 +220,10 @@ const make = Effect.gen(function* () {
       if (!row.value.enabled) return row.value
       const { syncError: _, ...rest } = row.value
       const value = { ...rest, enabled: false, syncing: true }
-      // Stop accepting triggers immediately. An ambiguous subscription write
-      // keeps its original key and payload until we know its outcome.
-      yield* save({
-        ...row,
-        value,
-        retiring: row.value.syncing ? 1 : 0,
-        operation: row.operation + (row.value.syncing ? 0 : 1)
-      })
+      // Stop accepting triggers immediately. From here on it only ends: a
+      // subscription whose answer was lost is never asked for again. Had it been
+      // made, the end is refused with its revision and sent again from there.
+      yield* save({ ...row, value, operation: row.operation + 1 })
       return value
     },
     lock.withPermits(1),
@@ -243,6 +236,10 @@ const make = Effect.gen(function* () {
       const row = yield* get(input.enablementId)
       const { value } = row
       if (!value.enabled) return yield* problem("That workflow has been disabled.")
+      if (input.accept && value.syncError !== undefined)
+        return yield* problem(
+          "The Coordinator refused this enablement. Disable the workflow, and enable it again."
+        )
       if (input.accept && value.version === input.version) return value
       if (value.version !== input.expectedVersion || input.version <= value.version)
         return yield* problem(
@@ -288,26 +285,22 @@ const make = Effect.gen(function* () {
         enablementId: value.id,
         workflowId: value.workflowId,
         expectedRevision: revision,
-        idempotencyKey: `subscription:${operation}:${revision}`
+        idempotencyKey: `${value.enabled ? "subscription" : "disabled"}:${operation}:${revision}`
       }
-      const wasEnabled = value.enabled || row.retiring === 1
-      const following = wasEnabled && followsEvents(definition)
+      const following = value.enabled && followsEvents(definition)
       const apply = (confirmedRevision: number, followed: 0 | 1) =>
         save({
           ...row,
-          value: { ...value, syncing: row.retiring === 1 },
-          operation: operation + row.retiring,
-          retiring: 0,
+          value: { ...value, syncing: false },
           revision: confirmedRevision,
           followed
         })
       // The Coordinator said no, and nothing changed there: the engineer is
-      // told why, unless they disabled it meanwhile.
+      // told why.
       const refused = (syncError: string) =>
-        (row.retiring
-          ? apply(revision, row.followed)
-          : save({ ...row, value: { ...value, syncing: false, syncError } })
-        ).pipe(Effect.as(Option.none()))
+        save({ ...row, value: { ...value, syncing: false, syncError } }).pipe(
+          Effect.as(Option.none())
+        )
       const change = (client: ManagerClient) =>
         following
           ? client.SubscribeWorkflow({
@@ -317,7 +310,7 @@ const make = Effect.gen(function* () {
             })
           : client.EndWorkflowSubscription({
               ...fields,
-              reason: wasEnabled ? "workflow_moved" : "workflow_disabled"
+              reason: value.enabled ? "workflow_moved" : "workflow_disabled"
             })
       // The answer's cursor is of the log that the same connection names.
       const result = yield* coordinator
@@ -339,17 +332,22 @@ const make = Effect.gen(function* () {
               save({
                 ...row,
                 value: { ...value, syncing: false, enabled: false },
-                followed: 0,
-                retiring: 0
+                followed: 0
               }).pipe(Effect.as(Option.none())),
             WorkstreamNotFound: () => refused("The Coordinator could not find the workstream."),
             WorkflowAlreadyEnabled: (error) => refused(heldBy(error))
           }),
           Effect.catchTag("EnablementRevisionConflict", (conflict) =>
-            (row.retiring
-              ? apply(conflict.revision, row.followed)
-              : save({ ...row, revision: conflict.revision })
-            ).pipe(Effect.as(Option.none()))
+            save({ ...row, revision: conflict.revision }).pipe(Effect.as(Option.none()))
+          ),
+          // One that this machine has no more, as once it was enrolled anew, is
+          // not its to end, now or later.
+          Effect.catchTag("EnablementMismatch", (error) =>
+            Effect.gen(function* () {
+              if (value.enabled) return yield* error
+              yield* apply(revision, 0)
+              return Option.none()
+            })
           )
         )
       if (Option.isNone(result)) return
@@ -369,15 +367,36 @@ const make = Effect.gen(function* () {
     Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
   )
 
+  /**
+   * Whether the workflow was enabled for the workstream before and the
+   * Coordinator has still to say that this ended. The new enablement waits for
+   * that: a late call for the old one could take its place there, where it is
+   * refused once the end is known (team-coordinator 0024).
+   */
+  const ending = Effect.fnUntraced(function* ({ workflowId, workstreamId }: WorkflowEnablement) {
+    return (yield* all(true)).some(
+      ({ value }) =>
+        !value.enabled && value.workflowId === workflowId && value.workstreamId === workstreamId
+    )
+  })
+
   const sync = Effect.fn("WorkflowEnablements.sync")(
     function* () {
       let retry = false
-      for (const row of yield* all(true)) {
+      // What ends goes first, so that what waits for it need not wait longer.
+      const due = (yield* all(true)).toSorted(
+        (a, b) => Number(a.value.enabled) - Number(b.value.enabled)
+      )
+      for (const row of due) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
               const current = yield* get(row.value.id)
               if (current.value.syncing) {
+                if (current.value.enabled && (yield* ending(current.value))) {
+                  retry = true
+                  return
+                }
                 yield* confirm(current)
                 retry ||= (yield* get(row.value.id)).value.syncing
               }

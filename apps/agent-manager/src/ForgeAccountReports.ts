@@ -1,6 +1,5 @@
-import { maxForgeAccounts } from "@kunkodo/protocol"
-import { Effect, Layer } from "effect"
-import { CoordinatorConnection } from "./CoordinatorConnection.ts"
+import { Clock, Effect, Layer } from "effect"
+import { CoordinatorConnection, type ManagerClient } from "./CoordinatorConnection.ts"
 import { retryDelay } from "./FairRetries.ts"
 import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
@@ -10,35 +9,49 @@ import { WorkflowSignals } from "./WorkflowSignals.ts"
  * that it knows its member by them (team-coordinator 0007, 0023): each time it
  * is connected to, and when a token is set or removed. Always all of them, so
  * the last report is the whole truth and one that was lost is made good by the
- * next. One report at a time, so that none overtakes a later one.
+ * next. A report names the revision of the one before it. So one that was sent,
+ * never answered and arrives after a later one is refused.
  */
 export const ForgeAccountReports = Layer.effectDiscard(
   Effect.gen(function* () {
     const coordinator = yield* CoordinatorConnection
     const tokens = yield* ForgeWriteTokens
     const { accounts: changed } = yield* WorkflowSignals
+    // As the Coordinator last said. It says so again when this is wrong, as
+    // after a start, at another Coordinator, or once an answer was lost.
+    let revision = 0
 
-    /** Whether there is more to say later, though nothing changes. */
+    /** When to report again though nothing changes, 0 for soon; or never. */
     const report = Effect.gen(function* () {
-      const { accounts, complete } = yield* tokens.accounts()
+      const { accounts, askAgainAt } = yield* tokens.accounts()
+      const send = (client: ManagerClient) =>
+        client.ReportForgeAccounts({ expectedRevision: revision, accounts })
       return yield* coordinator
         .manager((client) =>
-          client.ReportForgeAccounts({ accounts: accounts.slice(0, maxForgeAccounts) })
+          send(client).pipe(
+            Effect.catchTag("ForgeAccountsRevisionConflict", (conflict) => {
+              revision = conflict.revision
+              return send(client)
+            })
+          )
         )
         .pipe(
-          Effect.as(!complete),
+          Effect.map((kept) => {
+            revision = kept.revision
+            return askAgainAt
+          }),
           // A Coordinator from before 0.9.0 has no such call. It is asked again
           // when it is next connected to, as after it was replaced.
           Effect.catchDefect(() =>
             Effect.logDebug("The Coordinator did not take the write tokens' accounts").pipe(
-              Effect.as(false)
+              Effect.as(undefined)
             )
           )
         )
     }).pipe(
       Effect.catch((error) =>
         Effect.logDebug("The write tokens' accounts are to be reported again", error._tag).pipe(
-          Effect.as(true)
+          Effect.as(0)
         )
       )
     )
@@ -48,11 +61,15 @@ export const ForgeAccountReports = Layer.effectDiscard(
       yield* changed.await
       while (true) {
         yield* changed.close
-        const again = yield* report
-        failures = again ? failures + 1 : 0
-        yield* again
-          ? changed.await.pipe(Effect.timeoutOption(retryDelay(failures)))
-          : changed.await
+        const againAt = yield* report
+        if (againAt === undefined) {
+          failures = 0
+          yield* changed.await
+          continue
+        }
+        failures += 1
+        const wait = Math.max(retryDelay(failures), againAt - (yield* Clock.currentTimeMillis))
+        yield* changed.await.pipe(Effect.timeoutOption(wait))
       }
     }).pipe(Effect.forkScoped)
   })

@@ -5,6 +5,7 @@ import {
   EnablementId,
   type EntryId,
   EventId,
+  type ForgeAccount,
   forgeItemRefOf,
   makeLink,
   type MachineId,
@@ -953,6 +954,20 @@ for (const [name, client] of dialects) {
             target: forge(workstreamId, url),
             createdBy: engineer
           })
+          /** Reports as the machine that made no more reports than these, in order. */
+          const report = Effect.fnUntraced(function* (
+            who: Parameters<typeof team.reportForgeAccounts>[0],
+            accounts: ReadonlyArray<ForgeAccount>
+          ) {
+            const expectedRevision = reports.get(who) ?? 0
+            const { revision } = yield* team.reportForgeAccounts(who, {
+              expectedRevision,
+              accounts
+            })
+            assert.strictEqual(revision, expectedRevision + 1)
+            reports.set(who, revision)
+          })
+          const reports = new Map<object, number>()
           const account = { provider, host, accountId: "77", login: "grace" } as const
           let version = 0
           /** The author of a comment made now, as the session is told of it. */
@@ -981,7 +996,7 @@ for (const [name, client] of dialects) {
           }
 
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
-          yield* team.reportForgeAccounts(grace, [account])
+          yield* report(grace, [account])
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [known])
           // Whatever the change is of, and by the account's id alone.
           assert.deepStrictEqual<unknown>(
@@ -994,29 +1009,34 @@ for (const [name, client] of dialects) {
           assert.deepStrictEqual<unknown>(yield* told(by("engineer", "1")), [
             { ...outside, trust: "engineer" }
           ])
-          yield* team.reportForgeAccounts(local, [{ ...account, accountId: "1" }])
+          yield* report(local, [{ ...account, accountId: "1" }])
           const [ada] = yield* told(by("engineer", "1"))
           assert.deepInclude(ada, { trust: "engineer" })
           assert.strictEqual((ada as typeof known).member.name, "Ada")
           // The same id at another host or provider is another's.
-          yield* team.reportForgeAccounts(grace, [{ ...account, host: "git.other.test" }])
+          yield* report(grace, [{ ...account, host: "git.other.test" }])
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
-          yield* team.reportForgeAccounts(grace, [
-            { ...account, provider: provider === "jira" ? "gitea" : "jira" }
-          ])
+          yield* report(grace, [{ ...account, provider: provider === "jira" ? "gitea" : "jira" }])
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
 
           // Each report is the whole of its machine's, and one of a revoked
           // machine counts no more.
-          yield* team.reportForgeAccounts(grace, [account, { ...account, host: "git.other.test" }])
+          yield* report(grace, [account, { ...account, host: "git.other.test" }])
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [known])
-          yield* team.reportForgeAccounts(grace, [])
+          yield* report(grace, [])
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
-          yield* team.reportForgeAccounts(grace, [account])
+          // One that was sent before those, and arrives only now, changes nothing.
+          const late = yield* Effect.flip(
+            team.reportForgeAccounts(grace, { expectedRevision: 0, accounts: [account] })
+          )
+          assert(late._tag === "ForgeAccountsRevisionConflict")
+          assert.strictEqual(late.revision, reports.get(grace))
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
+          yield* report(grace, [account])
           yield* team.revokeMachine(local, key(), grace.machineId)
           assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
           assert.strictEqual(
-            (yield* Effect.flip(team.reportForgeAccounts(grace, [account])))._tag,
+            (yield* Effect.flip(report(grace, [account])))._tag,
             "TeamAccessDenied"
           )
         })
@@ -1039,8 +1059,8 @@ for (const [name, client] of dialects) {
           accountId: "77",
           login: "team-bot"
         } as const
-        yield* team.reportForgeAccounts(grace, [shared])
-        yield* team.reportForgeAccounts(local, [shared])
+        yield* team.reportForgeAccounts(grace, { expectedRevision: 0, accounts: [shared] })
+        yield* team.reportForgeAccounts(local, { expectedRevision: 0, accounts: [shared] })
         const comments = onEvents("forge_comment_added")
         const hers = yield* enableFrom(
           grace.machineId,

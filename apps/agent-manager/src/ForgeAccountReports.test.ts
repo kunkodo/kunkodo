@@ -1,7 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import { writePrivateFile } from "@kunkodo/data-directory"
-import { type ForgeAccount, StoreError } from "@kunkodo/protocol"
+import { type ForgeAccount, maxForgeAccounts, StoreError } from "@kunkodo/protocol"
 import { Effect, FileSystem, Layer, Queue, Redacted, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { join } from "node:path"
@@ -15,6 +15,7 @@ import {
   jiraEmail,
   writeSecret
 } from "./test/FakeForgeWriteProvider.ts"
+import { realCoordinator } from "./test/RealCoordinator.ts"
 import { managerAt, quiet } from "./test/TestManager.ts"
 import { storesAt, tempDataDir } from "./test/TestStores.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
@@ -35,13 +36,17 @@ const jira = {
 const token = Redacted.make(writeSecret)
 
 /** The reports a Coordinator got, each answered as `answer` says. */
-const reported = (answer: Effect.Effect<object, StoreError> = Effect.succeed({})) =>
+const reported = (answer: Effect.Effect<void, StoreError> = Effect.void) =>
   Effect.map(Queue.unbounded<ReadonlyArray<ForgeAccount>>(), (reports) => ({
     next: Queue.take(reports),
     count: Queue.size(reports),
     coordinator: fakeCoordinator(undefined, {
       Events: () => Stream.never,
-      ReportForgeAccounts: ({ accounts }) => Effect.andThen(Queue.offer(reports, accounts), answer)
+      ReportForgeAccounts: ({ expectedRevision, accounts }) =>
+        Queue.offer(reports, accounts).pipe(
+          Effect.andThen(answer),
+          Effect.as({ revision: expectedRevision + 1 })
+        )
     })
   }))
 
@@ -90,7 +95,7 @@ it.effect("reports again after a failure, and waits for a new Coordinator after 
         calls += 1
         if (calls === 1) return Effect.fail(new StoreError({ message: "Full." }))
         // As a Coordinator that has no such call answers.
-        return calls === 2 ? Effect.die("Unknown request") : Effect.succeed({})
+        return calls === 2 ? Effect.die("Unknown request") : Effect.void
       })
     )
     yield* Effect.gen(function* () {
@@ -174,5 +179,151 @@ it.effect("asks for the account of a token saved without its id, until it is kno
       { login, token: "revoked" },
       { login: jira.login, accountId: jira.accountId, ...secret }
     ])
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("keeps a removed account removed when a report that was lost arrives after all", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const { client, handlers, sql } = yield* realCoordinator
+    type Report = Parameters<typeof client.ReportForgeAccounts>[0]
+    const sent = yield* Queue.unbounded<Report>()
+    let cut = true
+    const coordinator = fakeCoordinator(undefined, {
+      ...handlers,
+      ReportForgeAccounts: (report) =>
+        cut
+          ? Effect.andThen(Queue.offer(sent, report), new StoreError({ message: "No answer." }))
+          : Effect.ensuring(client.ReportForgeAccounts(report), Queue.offer(sent, report))
+    })
+    const running = writes(fakeForgeWriteProvider().fetcher).pipe(
+      Layer.provideMerge(storesAt(dir)),
+      Layer.provide(coordinator)
+    )
+    const kept = sql`SELECT account_id AS id FROM forge_accounts`
+    const late = yield* Effect.gen(function* () {
+      const tokens = yield* ForgeWriteTokens
+      yield* tokens.set({ provider: "github", host: "github.com", token })
+      const lost = yield* Queue.take(sent)
+      assert.deepStrictEqual(lost.accounts, [github])
+      cut = false
+      yield* tokens.remove({ provider: "github", host: "github.com" })
+      assert.deepStrictEqual((yield* Queue.take(sent)).accounts, [])
+      return lost
+    }).pipe(Effect.provide(running), Effect.scoped)
+    const arrived = yield* Effect.exit(client.ReportForgeAccounts(late))
+    assert.deepStrictEqual(yield* kept, [])
+    assert.strictEqual(arrived._tag, "Failure")
+
+    // Started again it knows no revision, and is told it.
+    yield* Effect.gen(function* () {
+      const tokens = yield* ForgeWriteTokens
+      yield* tokens.set({ provider: "github", host: "github.com", token })
+      yield* Queue.take(sent)
+      yield* Queue.take(sent)
+      assert.deepStrictEqual(yield* kept, [{ id: github.accountId }])
+    }).pipe(Effect.provide(running), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+for (const [limit, wait, headers] of [
+  ["secondary", "60 seconds", { "retry-after": "60" }],
+  ["primary", "2 hours", { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "7200" }]
+] as const) {
+  it.effect(`asks GitHub again for an account once its ${limit} limit ends, not before`, () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const saved = [github, gitea].map(({ provider, host, login }) => ({
+        provider,
+        host,
+        login,
+        token: writeSecret
+      }))
+      yield* writePrivateFile(
+        dir,
+        forgeWriteTokensFile,
+        JSON.stringify({ version: 1, tokens: saved })
+      )
+      const provided = fakeForgeWriteProvider()
+      let asked = 0
+      const { next, count, coordinator } = yield* reported()
+      yield* Effect.gen(function* () {
+        const { accounts: connected } = yield* WorkflowSignals
+        yield* connected.open
+        // The limit is that host's alone.
+        assert.deepStrictEqual(yield* next, [gitea])
+        yield* quiet
+        // Connected to again meanwhile, it still leaves GitHub alone.
+        yield* TestClock.adjust("30 seconds")
+        yield* connected.open
+        assert.deepStrictEqual(yield* next, [gitea])
+        yield* quiet
+        assert.strictEqual(asked, 1)
+        yield* TestClock.adjust(wait)
+        assert.deepStrictEqual(yield* next, [github, gitea])
+        assert.strictEqual(asked, 2)
+        yield* TestClock.adjust("1 day")
+        yield* quiet
+        assert.strictEqual(yield* count, 0)
+      }).pipe(
+        Effect.provide(
+          writes(async (input, init) => {
+            if (new URL(new Request(input).url).hostname !== "api.github.com")
+              return provided.fetcher(input, init)
+            asked += 1
+            return asked === 1
+              ? Response.json({ message: "Slow down" }, { status: 403, headers })
+              : provided.fetcher(input, init)
+          }).pipe(Layer.provideMerge(storesAt(dir)), Layer.provide(coordinator))
+        ),
+        Effect.scoped
+      )
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+}
+
+it.effect("keeps no token for a host past what one report takes, and reports the first", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    // As a file from before there was a limit can be.
+    const hosts = [gitea.host, ...Array.from({ length: maxForgeAccounts }, (_, n) => `h${n}.test`)]
+    const saved = hosts.map((host) => ({ ...gitea, host, token: writeSecret }))
+    yield* writePrivateFile(
+      dir,
+      forgeWriteTokensFile,
+      JSON.stringify({ version: 1, tokens: saved })
+    )
+    const { next, coordinator } = yield* reported()
+    const reportedHosts = Effect.map(next, (accounts) => accounts.map(({ host }) => host))
+    yield* Effect.gen(function* () {
+      const tokens = yield* ForgeWriteTokens
+      const { accounts: connected } = yield* WorkflowSignals
+      yield* connected.open
+      assert.deepStrictEqual(yield* reportedHosts, hosts.slice(0, -1))
+      const add = tokens.set({ provider: "github", host: "github.com", token })
+      assert.include(yield* Effect.flip(add), { problem: "too_many_hosts" })
+      // One for a host that has one is no more hosts.
+      yield* tokens.set({ provider: "gitea", host: gitea.host, token })
+      assert.deepStrictEqual(yield* reportedHosts, hosts.slice(0, -1))
+      yield* tokens.remove({ provider: "gitea", host: "h0.test" })
+      const left = hosts.filter((host) => host !== "h0.test")
+      assert.deepStrictEqual(yield* reportedHosts, left)
+      assert.include(yield* Effect.flip(add), { problem: "too_many_hosts" })
+      yield* tokens.remove({ provider: "gitea", host: "h1.test" })
+      yield* reportedHosts
+      yield* add
+      assert.deepStrictEqual(yield* reportedHosts, [
+        ...left.filter((host) => host !== "h1.test"),
+        "github.com"
+      ])
+    }).pipe(
+      Effect.provide(
+        writes(fakeForgeWriteProvider().fetcher).pipe(
+          Layer.provideMerge(storesAt(dir)),
+          Layer.provide(coordinator)
+        )
+      ),
+      Effect.scoped
+    )
   }).pipe(Effect.provide(NodeServices.layer))
 )

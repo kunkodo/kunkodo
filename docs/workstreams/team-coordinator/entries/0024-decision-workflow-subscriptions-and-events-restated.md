@@ -54,13 +54,20 @@ a workflow, an orphan gives way, and a teammate's comment starts a run.
 - **An enablement nobody can run gives way.** A new one of the same machine
   takes the place of the one that machine had. An Agent Manager enables a
   workflow once for a workstream, so the older one was left by an Agent Manager
-  whose database was made anew, or is disabled there and the Coordinator is
-  still to be told. So does one of a machine that was revoked, or whose member
-  was, to any machine. The older one is disabled for good in the same
-  transaction, its subscription ended as `workflow_disabled`. A machine that is
-  only off, or whose Agent Manager lost its database and has not enabled the
-  workflow again, still holds it. Its member enables and disables it there, or
-  an admin revokes the machine.
+  whose database was made anew. So does one of a machine that was revoked, or
+  whose member was, to any machine. The older one is disabled for good in the
+  same transaction, its subscription ended as `workflow_disabled`. A machine
+  that is only off, or whose Agent Manager lost its database and has not enabled
+  the workflow again, still holds it. Its member enables and disables it there,
+  or an admin revokes the machine.
+- **What was disabled never takes a place.** Once the engineer disables a
+  workflow, its enablement only ends. A subscription whose answer was lost is
+  not asked for again: had it been made, the end is refused with its revision
+  and sent again from there. And a new enablement of the same workflow and
+  workstream is told to the Coordinator only after the end of the old one is
+  confirmed. From then on a late call for the old one is refused with
+  `EnablementDisabled`. An end refused because the enablement is another
+  machine's by now is over too: there is nothing of it here to end.
 - **The subscriber** is
   `{ type: "workflow", managerId, enablementId, workflowId, version }`. The
   Agent Manager mints the enablement's id and names itself by an id of its own
@@ -178,6 +185,12 @@ a workflow, an orphan gives way, and a teammate's comment starts a run.
 - **The same machine's older enablement refused too.** After an Agent Manager
   lost its database, the engineer could not enable the workflow again, and
   nothing in the app would show what stands in the way.
+- **Finding out about a lost subscription before ending it,** as the Agent
+  Manager did. It asked for the subscription again, for an enablement that the
+  engineer had disabled, and that took the place of the new one.
+- **The Coordinator choosing by which enablement is newer.** Ids begin with the
+  machine's time. After its clock was set back, a new enablement would lose to
+  an orphan.
 - **Telling an orphan by the Agent Manager's name.** It is claimed (0017), and
   an Agent Manager that lost its database is not told from a second one by it.
 - **An enablement of the member's other machine giving way.** That machine can

@@ -252,6 +252,16 @@ export class WorkflowAlreadyEnabled extends Schema.TaggedError<
 }) {}
 
 /**
+ * Another report of the machine's forge accounts was kept meanwhile, or this one
+ * came late: `revision` is that of the report kept, 0 before the first. Nothing
+ * was written.
+ */
+export class ForgeAccountsRevisionConflict extends Schema.TaggedError<
+  ForgeAccountsRevisionConflict,
+  { readonly brand: unique symbol }
+>()("ForgeAccountsRevisionConflict", { revision: Schema.Natural }) {}
+
+/**
  * The enablement moved meanwhile, or the call came late: `revision` is where
  * it is now, 0 when the Coordinator has not seen it. Nothing was written.
  */
