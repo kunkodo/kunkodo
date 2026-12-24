@@ -288,8 +288,9 @@ stop with `Shutdown`.
   every dependency in it, and the image installs none: a dependency that cannot
   be bundled needs a change there. `e2e/Deployment.test.ts` follows the
   Dockerfile's instructions without Docker (`e2e/support/Image.ts`, which has to
-  know each kind that it uses) from pnpm's store, and runs the README's
-  statement for a restored database.
+  know each kind that it uses) from pnpm's store, and runs the README's commands
+  for a restore. `.dockerignore`, at the root, names what the build is given:
+  add a file there when the build needs it, never a whole folder.
 - **Two dialects:** its store is SQLite, or Postgres for teams (decision 0020),
   so migrations (`src/migrations.ts`) and queries must stay dialect-portable:
   TEXT ids and JSON, BIGINT millisecond timestamps, cursors and other counters

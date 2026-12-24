@@ -30,6 +30,9 @@ What 0002 leaves open about the Docker image, the Compose example and backups.
 - **The image** is the built bundle on Node's slim image, pinned by digest, with
   no packages: the bundle has every dependency in it. It runs as the image's
   `node` user, and `/data` is a volume that only that user can read.
+- **Its build is given the sources it names** and nothing else of the checkout,
+  where a backup, a `.env` or a Coordinator's own files may lie. A build keeps
+  what it is given in its cache.
 - **Health** is the placeholder page, asked for at the container's own loopback
   address. A Coordinator that waits for the database's lock listens on nothing
   (0012), so it shows as unhealthy. Whatever deploys one has to stop the old
@@ -41,8 +44,12 @@ What 0002 leaves open about the Docker image, the Compose example and backups.
 - **What is one's own is in `.env`.** The database's URL is written there whole,
   beside the password, and Compose refuses to start without it, since an empty
   one means SQLite.
-- **A backup is `pg_dump`.** The data volume needs none: the forges' tokens can
-  be set again, and the rest is made anew.
+- **A backup is `pg_dump`,** kept outside the checkout. The data volume needs
+  none: the forges' tokens can be set again, and the rest is made anew.
+- **A backup is restored whole beside the database in use,** and only then takes
+  its place. The commands stop at the first that fails. They end by starting the
+  whole project, since a new one has no Tailscale running, and that machine
+  enrols in the tailnet anew.
 - **A restored database is another change log.** Whoever restores it writes a
   new UUIDv7 to `change_log` before the Coordinator starts, with a statement
   that the README gives. This is the one time that the identity of 0011 changes.
@@ -58,6 +65,11 @@ What 0002 leaves open about the Docker image, the Compose example and backups.
 - **Building the database's URL from the password in the Compose file.** Compose
   cannot percent-encode, so a password with an `@` or a `/` would give a URL
   that the Coordinator refuses (0013).
+- **Dropping the database in use once `pg_restore --list` has read the dump.**
+  It reads the list at the dump's beginning, so a dump cut short passes, and by
+  the time the restore fails the database is gone.
+- **Leaving out of the build what is known to be secret.** A list of those lets
+  in the next one, as it did a dump and `.env.local`.
 - **A new identity at every start, or when the log looks shorter.** The first
   makes every client read everything again after each restart. The second needs
   something kept outside the database to compare with, and the data volume can

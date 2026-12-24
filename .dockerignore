@@ -1,7 +1,16 @@
-# What no image is built from: what is built or installed here, and secrets.
-.git
-.reference
-**/node_modules
-**/dist
-**/.env
-**/*.sqlite*
+# What the Coordinator's image is built from, and nothing else: a checkout can
+# hold a backup, a `.env` or a Coordinator's own files, and a build keeps what it
+# is given in its cache. Name a new file here when the build needs it.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages/*/package.json
+!packages/*/tsconfig.json
+!packages/*/src/**/*.ts
+!apps/workstream-coordinator/package.json
+!apps/workstream-coordinator/tsconfig.json
+!apps/workstream-coordinator/vite.config.ts
+!apps/workstream-coordinator/LICENSE
+!apps/workstream-coordinator/src/**/*.ts

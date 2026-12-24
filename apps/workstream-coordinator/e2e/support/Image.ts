@@ -1,7 +1,7 @@
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { execFile } from "node:child_process"
-import { cp, mkdir, readFile } from "node:fs/promises"
-import { basename, join, matchesGlob, posix, relative } from "node:path"
+import { cp, mkdir, readdir, readFile, stat } from "node:fs/promises"
+import { basename, join, posix, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
@@ -30,34 +30,76 @@ const stagesOf = (dockerfile: string): ReadonlyArray<ReadonlyArray<Instruction>>
         })
     )
 
+/**
+ * A pattern of `.dockerignore` as Docker reads it. Node's own globs leave out
+ * the files whose names begin with a dot, which Docker's `*` takes.
+ */
+const matcher = (pattern: string) =>
+  new RegExp(
+    `^${pattern
+      .replaceAll(/[.+?()[\]{}|^$\\]/g, "\\$&")
+      .replaceAll(/\*\*\/|\*/g, (glob) => (glob === "*" ? "[^/]*" : "(?:.*/)?"))}$`
+  )
+
+/**
+ * Whether `.dockerignore` lets a file of the repository into the build, by its
+ * path from the root. As Docker has it, the last pattern that matches the file
+ * or a folder it is in decides.
+ */
+export const readContext = Effect.tryPromise(async () => {
+  const patterns = (await readFile(join(repository, ".dockerignore"), "utf8"))
+    .split("\n")
+    .filter((line) => line !== "" && !line.startsWith("#"))
+    .map((line) => ({
+      admits: line.startsWith("!"),
+      pattern: matcher(line.replace(/^!/, ""))
+    }))
+  return (path: string) => {
+    const parts = path.split("/")
+    const paths = parts.map((_, index) => parts.slice(0, index + 1).join("/"))
+    const last = patterns.findLast(({ pattern }) =>
+      paths.some((candidate) => pattern.test(candidate))
+    )
+    return last?.admits ?? true
+  }
+})
+
+/** The files that a `COPY` names, or that are in a folder it names. */
+const filesAt = async (path: string) => {
+  if ((await stat(path)).isFile()) return [path]
+  const found = await readdir(path, { recursive: true, withFileTypes: true })
+  return found.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name))
+}
+
+const decodeCommand = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.NonEmptyArray(Schema.String))
+)
+
 /** What of a command only a container has: the image's own user, group and tools. */
 const needsContainer = /^(corepack enable$|install --directory )/
 
 /**
  * What the app's Dockerfile makes, built in `directory` without Docker: each
  * stage's files in a folder of its own, copied and built as its instructions
- * say, and then what the last stage says of how to run it. It installs from
- * pnpm's store, which `pnpm install` filled, and asks no registry. An
+ * say, and then what the last stage says of how to run it. It installs from the
+ * store that `pnpm install` filled for this checkout, and asks no registry. An
  * instruction that it does not know fails the build.
  *
  * Not here: the base image, the user, the volume and Docker's own reading of
  * the file. CI builds the image itself.
  */
 export const buildImage = Effect.fn("buildImage")(function* (directory: string) {
-  return yield* Effect.tryPromise(async (signal) => {
-    const ignored = (await readFile(join(repository, ".dockerignore"), "utf8"))
-      .split("\n")
-      .filter((line) => line !== "" && !line.startsWith("#"))
-    const inContext = (path: string) =>
-      !ignored.some((pattern) => matchesGlob(relative(repository, path), pattern))
-
+  const inContext = yield* readContext
+  const built = yield* Effect.tryPromise(async (signal) => {
+    // Elsewhere, on another disk, pnpm would choose another.
+    const { stdout: store } = await run("pnpm", ["store", "path"], { cwd: repository, signal })
     const roots = new Map<string, string>()
     const image = {
       root: "",
       workdir: "/",
       environment: {} as Record<string, string>,
-      command: [] as ReadonlyArray<string>,
-      healthcheck: [] as ReadonlyArray<string>
+      command: "",
+      healthcheck: ""
     }
     const stages = stagesOf(await readFile(join(app, "Dockerfile"), "utf8"))
     for (const [index, stage] of stages.entries()) {
@@ -80,11 +122,12 @@ export const buildImage = Effect.fn("buildImage")(function* (directory: string) 
             const sources = rest.replace(/^--from=\S+ /, "").split(" ")
             const target = sources.pop() ?? ""
             for (const source of sources) {
-              await cp(
-                join(context, source),
-                join(workdir, target, target.endsWith("/") ? basename(source) : ""),
-                { recursive: true, ...(from === undefined ? { filter: inContext } : {}) }
-              )
+              const origin = join(context, source)
+              const copy = join(workdir, target, target.endsWith("/") ? basename(source) : "")
+              for (const file of await filesAt(origin)) {
+                if (from === undefined && !inContext(relative(repository, file))) continue
+                await cp(file, join(copy, relative(origin, file)))
+              }
             }
             break
           }
@@ -94,7 +137,11 @@ export const buildImage = Effect.fn("buildImage")(function* (directory: string) 
             await run("sh", ["-c", command], {
               cwd: workdir,
               signal,
-              env: { ...process.env, pnpm_config_offline: "true" }
+              env: {
+                ...process.env,
+                pnpm_config_offline: "true",
+                pnpm_config_store_dir: store.trim()
+              }
             })
             break
           }
@@ -105,12 +152,10 @@ export const buildImage = Effect.fn("buildImage")(function* (directory: string) 
             }
             break
           case "CMD":
-            image.command = JSON.parse(rest) as ReadonlyArray<string>
+            image.command = rest
             break
           case "HEALTHCHECK":
-            image.healthcheck = JSON.parse(
-              rest.slice(rest.indexOf("CMD ") + 4)
-            ) as ReadonlyArray<string>
+            image.healthcheck = rest.slice(rest.indexOf("CMD ") + 4)
             break
           case "USER":
           case "VOLUME":
@@ -123,6 +168,11 @@ export const buildImage = Effect.fn("buildImage")(function* (directory: string) 
     }
     return image
   })
+  return {
+    ...built,
+    command: yield* decodeCommand(built.command),
+    healthcheck: yield* decodeCommand(built.healthcheck)
+  }
 })
 
 /** Runs a command of the image's, as `docker exec` does, and fails when it does. */

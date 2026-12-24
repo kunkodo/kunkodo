@@ -114,13 +114,13 @@ must not share a data volume: its files belong to one database.
 
 ## Upgrading
 
-Make a backup first. A new version changes the database when it starts, and the
-way back to the old version is that backup.
+[Make a backup](#backups) first. A new version changes the database when it
+starts, and the way back to the old version is that backup.
 
 ```sh
-git pull
-docker compose build --pull
-docker compose up --detach
+git pull &&
+  docker compose build --pull &&
+  docker compose up --detach
 ```
 
 Only one Coordinator runs on a database. A new container waits for the old one
@@ -136,30 +136,56 @@ restore, as below. Tailscale's version is in the Compose file.
 
 ## Backups
 
-The record is in Postgres: workstreams, transcripts, members and machines.
+The record is in Postgres: workstreams, transcripts, members and machines. Keep
+its backups out of this checkout: they hold every machine's secret.
 
 ```sh
-umask 077
-docker compose exec -T postgres \
-  pg_dump --username=kunkodo --format=custom kunkodo > kunkodo.dump
+(
+  set -eu
+  umask 077
+  mkdir -p ~/kunkodo-backups
+  dump=~/kunkodo-backups/$(date +%Y-%m-%d-%H%M%S).dump
+  docker compose exec -T postgres \
+    pg_dump --username=kunkodo --format=custom kunkodo > "$dump.part"
+  mv "$dump.part" "$dump"
+  echo "$dump"
+)
 ```
 
-The data volume needs no backup. It holds the tokens that the Coordinator reads
-forges with, which you can set again in the app, and files that it makes anew.
+A file that ends in `.part` is of a backup that failed. The data volume needs
+none. It holds the tokens that the Coordinator reads forges with, which you can
+set again in the app, and files that it makes anew.
 
-**To restore one,** into this Compose project or a new one:
+**To restore one,** put its name in the `dump=` line:
 
 ```sh
-docker compose stop coordinator
-docker compose up --detach --wait postgres
-docker compose exec -T postgres dropdb --username=kunkodo kunkodo
-docker compose exec -T postgres createdb --username=kunkodo kunkodo
-docker compose exec -T postgres \
-  pg_restore --username=kunkodo --dbname=kunkodo --exit-on-error < kunkodo.dump
-docker compose exec -T postgres psql --username=kunkodo --dbname=kunkodo \
-  --command="UPDATE change_log SET id = uuidv7()"
-docker compose up --detach coordinator
+(
+  set -eu
+  dump=~/kunkodo-backups/2026-12-24-093000.dump
+  test -r "$dump"
+  docker compose up --detach --wait postgres
+  docker compose exec -T postgres \
+    dropdb --username=kunkodo --if-exists kunkodo_restored
+  docker compose exec -T postgres createdb --username=kunkodo kunkodo_restored
+  docker compose exec -T postgres pg_restore --username=kunkodo \
+    --dbname=kunkodo_restored --exit-on-error < "$dump"
+  docker compose exec -T postgres psql --username=kunkodo \
+    --dbname=kunkodo_restored --set=ON_ERROR_STOP=1 \
+    --command="UPDATE change_log SET id = uuidv7()"
+  docker compose stop coordinator
+  docker compose exec -T postgres dropdb --username=kunkodo kunkodo
+  docker compose exec -T postgres psql --username=kunkodo \
+    --dbname=postgres --set=ON_ERROR_STOP=1 \
+    --command="ALTER DATABASE kunkodo_restored RENAME TO kunkodo"
+  docker compose up --detach
+)
 ```
+
+It restores the backup whole, beside the database in use, and only then puts it
+in that one's place. What was written since the backup is then gone. If a step
+fails, it goes no further and the Coordinator is not started. As long as
+`dropdb` has not taken the database in use, `docker compose up --detach` goes on
+with it as it was. After that, the last two commands finish the restore.
 
 - **Don't leave out the `UPDATE`.** It gives the change log a new identity.
   Without it, an app that was connected after the backup goes on from where it
@@ -167,6 +193,11 @@ docker compose up --detach coordinator
 - **Revoke again** whoever was revoked after the backup. In the restored
   database they are members, and their machines' secrets work. An invitation
   used after the backup works again too, until it expires.
+- **On another machine, or with new volumes,** first make a `.env` as for a
+  [first start](#first-start), with a new `TS_AUTHKEY`, since Tailscale has to
+  enrol that machine too. Remove the old one from the tailnet before, so that
+  the new one gets its name: the team's apps dial that name. Set the forges'
+  tokens again in the app. No admin code is made, as the members are restored.
 
 ## What to keep to yourself
 
