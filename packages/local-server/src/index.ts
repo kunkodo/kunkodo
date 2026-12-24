@@ -5,6 +5,7 @@ export {
   ChallengeRoute,
   connectionGuard,
   MachineChallengeRoute,
+  machineUnavailable,
   SensitiveHeaders
 } from "./ConnectionGuard.ts"
 export { DataDirectoryInUse, exclusiveSqlite } from "./ExclusiveSqlite.ts"

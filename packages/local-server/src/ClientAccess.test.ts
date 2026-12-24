@@ -224,15 +224,21 @@ describe("ClientAccess", () => {
   )
 })
 
-it.effect("authenticates the machine named on a live challenge and refuses a revoked one", () =>
+it.effect("authenticates the machine named on a live challenge, and no revoked or unread one", () =>
   Effect.gen(function* () {
     const machineId = MachineId.make("01a27717-87aa-78f6-b04f-0728457e899e")
     const memberId = MemberId.make("01a27717-87aa-78f6-b04f-0728457e899f")
     const secret = Redacted.make("a".repeat(43))
-    let active = true
+    let state: "active" | "revoked" | "unread" = "active"
     const access = ClientAccess.layerWith("workstream-coordinator", token, {
       machineCredential: (id) =>
-        Effect.sync(() => (active && id === machineId ? { memberId, secret } : undefined))
+        Effect.sync(() =>
+          state === "unread"
+            ? "unavailable"
+            : state === "active" && id === machineId
+              ? { memberId, secret }
+              : undefined
+        )
     })
     yield* Effect.gen(function* () {
       const server = yield* ClientAccess
@@ -240,7 +246,8 @@ it.effect("authenticates the machine named on a live challenge and refuses a rev
       const clientNonce = yield* makeNonce
       const proof = Effect.gen(function* () {
         const challenge = yield* server.machineChallenge(authority, clientNonce, machineId)
-        if (challenge === undefined) return yield* Effect.die("The machine is enrolled")
+        if (challenge === undefined || challenge === "unavailable")
+          return yield* Effect.die("The machine is enrolled")
         const exchange = { authority, clientNonce, serverNonce: challenge.nonce }
         assert.isTrue(yield* verifyServer("workstream-coordinator", key, exchange, challenge.proof))
         return {
@@ -253,8 +260,17 @@ it.effect("authenticates the machine named on a live challenge and refuses a rev
         machineId,
         memberId
       })
+      // Its enrolment could not be read: neither let in nor called unknown.
+      const unread = yield* proof
+      state = "unread"
+      assert.strictEqual(yield* server.admits(authority, unread), "unavailable")
+      assert.strictEqual(
+        yield* server.machineChallenge(authority, clientNonce, machineId),
+        "unavailable"
+      )
+      state = "active"
       const waiting = yield* proof
-      active = false
+      state = "revoked"
       assert.strictEqual(yield* server.admits(authority, waiting), "unknown")
       assert.isUndefined(yield* server.machineChallenge(authority, clientNonce, machineId))
     }).pipe(Effect.provide(access))

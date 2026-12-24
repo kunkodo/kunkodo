@@ -60,10 +60,12 @@ supply a code. An admin can withdraw that invitation and make another.
 
 The client stops retrying when the selected team Coordinator identifies its
 machine challenge as refused. An unknown enrolment gets the same refusal as a
-revoked one because neither credential can connect. Other HTTP errors stay
-connection problems. The desktop reports join, leave and transfer outcomes as
-plain data across preload. Definite refusals carry a reason and, for a library
-conflict, the affected workflow name.
+revoked one because neither credential can connect. A Coordinator that cannot
+read its store does not know, so it answers 503 without that mark, and the
+client takes it as a Coordinator that does not answer and keeps trying. Other
+HTTP errors stay connection problems. The desktop reports join, leave and
+transfer outcomes as plain data across preload. Definite refusals carry a reason
+and, for a library conflict, the affected workflow name.
 
 ## Options rejected
 

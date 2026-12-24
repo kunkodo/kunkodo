@@ -1,7 +1,12 @@
 import { NodeHttpServerRequest } from "@effect/platform-node"
 import { writePrivateFile } from "@kunkodo/data-directory"
-import { ClientAccess, connectionGuard, listenAddress } from "@kunkodo/local-server"
-import { Enrollment, enrollmentPath } from "@kunkodo/protocol"
+import {
+  ClientAccess,
+  connectionGuard,
+  listenAddress,
+  machineUnavailable
+} from "@kunkodo/local-server"
+import { Enrollment, enrollmentPath, type MachineId } from "@kunkodo/protocol"
 import { ByteSize, Effect, Layer } from "effect"
 import {
   HttpIncomingMessage,
@@ -13,6 +18,17 @@ import {
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { MachineConnections } from "./MachineConnections.ts"
 import { TeamStore } from "./TeamStore.ts"
+
+/**
+ * A machine's credential as `ClientAccess` asks for it. The store logs why a
+ * read failed. Such a read grants no access, and does not say that the machine
+ * was revoked either: its desktop would stop for good, and its engineer leave
+ * the team.
+ */
+const credentialOf = (team: typeof TeamStore.Service, id: MachineId) =>
+  team
+    .credential(id)
+    .pipe(Effect.catchTag("StoreError", () => Effect.succeed("unavailable" as const)))
 
 export const Access = Layer.unwrap(
   Effect.gen(function* () {
@@ -27,15 +43,7 @@ export const Access = Layer.unwrap(
         : undefined
     )
     return ClientAccess.layer("workstream-coordinator", Effect.succeed(dataDir), {
-      machineCredential: (id) =>
-        team.credential(id).pipe(
-          Effect.catchTag(
-            "StoreError",
-            () =>
-              // The store logged the cause class. A failed read cannot grant access.
-              Effect.undefined
-          )
-        )
+      machineCredential: (id) => credentialOf(team, id)
     })
   })
 )
@@ -62,9 +70,8 @@ export const coordinatorGuard = (serviceName: string) =>
               )
               // Register before the final read. Either this read sees revocation or
               // the transaction's after-commit callback sees and closes the socket.
-              const active = yield* team
-                .credential(principal.machineId)
-                .pipe(Effect.catchTag("StoreError", () => Effect.undefined))
+              const active = yield* credentialOf(team, principal.machineId)
+              if (active === "unavailable") return machineUnavailable
               if (active?.memberId !== principal.memberId)
                 return HttpServerResponse.empty({ status: 401 })
               return yield* app

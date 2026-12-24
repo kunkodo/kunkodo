@@ -254,8 +254,11 @@ stop with `Shutdown`.
   `KUNKODO_COORDINATOR_LISTEN_HOST` defaults to `127.0.0.1`.
   `KUNKODO_COORDINATOR_PUBLIC_ADDRESSES` is a comma-separated list of additional
   accepted Host authorities. The placeholder, challenge and enrolment routes are
-  available before proof. The desktop origin `kunkodo://app` is allowed, along
-  with origins set in `KUNKODO_COORDINATOR_ALLOWED_ORIGINS` (comma-separated).
+  available before proof. A machine that is unknown or revoked is refused with
+  401 and `kunkodo-machine-refused`, on which its desktop stops for good; one
+  that the store could not be asked about gets 503. The desktop origin
+  `kunkodo://app` is allowed, along with origins set in
+  `KUNKODO_COORDINATOR_ALLOWED_ORIGINS` (comma-separated).
 - **Data:** without a database URL, its SQLite file is in the
   `workstream-coordinator` folder of the Kunkodo data root: the OS app-data
   location, or `KUNKODO_DATA_DIR` (decision 0031, `@kunkodo/data-directory`).

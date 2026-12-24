@@ -68,6 +68,12 @@ const refuse = (status: 401 | 403, what: string, problem: string) =>
     Effect.as(HttpServerResponse.text(`This ${what} may not connect.\n`, { status }))
   )
 
+/** The machine may well be enrolled: this says to try again, and nothing of it. */
+export const machineUnavailable = HttpServerResponse.text(
+  "This machine's enrolment cannot be checked now. Try again.\n",
+  { status: 503 }
+)
+
 /** What anyone may ask for: the placeholder page and a challenge. */
 const open = new Set([pagePath, challengePath])
 const pathOf = ({ url }: HttpServerRequest.HttpServerRequest) => url.split("?", 1)[0] ?? ""
@@ -128,6 +134,8 @@ const challengeRoute = (machines: boolean) =>
               "access-control-expose-headers": machineRefusedHeader
             })
           }
+          if (answer === "unavailable")
+            return HttpServerResponse.setHeaders(machineUnavailable, headers)
           return HttpServerResponse.jsonUnsafe(answer, { headers })
         })
       )
@@ -241,6 +249,7 @@ export const connectionGuard = (
               return yield* refuse(401, "proof", "for no challenge that waits for one")
             }
             if (answer === "wrong") return yield* refuse(401, "proof", "wrong")
+            if (answer === "unavailable") return machineUnavailable
             principal = answer === "admitted" ? { type: "local" } : answer
           }
           // The routes, and what they log of a request, go without the proof.

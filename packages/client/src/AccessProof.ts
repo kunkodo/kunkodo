@@ -164,6 +164,10 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
           response.headers[machineRefusedHeader] === "1"
         )
           return yield* new AccessUnproven({ step: "challenge", revoked: true })
+        // The Coordinator cannot check the machine now, or its proxy cannot
+        // reach it: no answer, as from one that is not running.
+        if (machineId !== undefined && response.status === 503)
+          return yield* new AccessUnproven({ step: "challenge", unreachable: true })
         return yield* HttpClientResponse.filterStatusOk(response)
       })
     ),

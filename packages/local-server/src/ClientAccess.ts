@@ -30,12 +30,18 @@ const mostChallenges = 1024
 export interface AccessOptions {
   readonly capacity?: number
   readonly lifetime?: Duration.Input
+  /**
+   * The credential of an enrolled machine, or `undefined` for one that is
+   * unknown or revoked. `unavailable` when that could not be found out, which
+   * lets nobody in and says nothing of the machine.
+   */
   readonly machineCredential?: (id: MachineId) => Effect.Effect<
     | {
         readonly memberId: MemberId
         readonly secret: Redacted.Redacted<string>
         readonly managerId?: ManagerId
       }
+    | "unavailable"
     | undefined
   >
 }
@@ -63,11 +69,12 @@ export class ClientAccess extends Context.Service<
       clientNonce: string,
       legacy?: boolean
     ) => Effect.Effect<AccessChallenge>
+    /** As `challenge`, or what `machineCredential` says of a machine without one. */
     readonly machineChallenge: (
       authority: string,
       clientNonce: string,
       id: MachineId
-    ) => Effect.Effect<AccessChallenge | undefined>
+    ) => Effect.Effect<AccessChallenge | "unavailable" | undefined>
     /**
      * Whether a client proved that it has the token, over a nonce that was
      * made here, not too long ago, and has not been presented before. A nonce
@@ -76,7 +83,7 @@ export class ClientAccess extends Context.Service<
     readonly admits: (
       authority: string,
       presented: { readonly nonce: string; readonly proof: string }
-    ) => Effect.Effect<"admitted" | "unknown" | "wrong" | MachinePrincipal>
+    ) => Effect.Effect<"admitted" | "unknown" | "wrong" | "unavailable" | MachinePrincipal>
   }
 >()("kunkodo/local-server/ClientAccess") {
   /** For a token that is known, as a test's is. Needs a `Mac` and a `SecureRandom`. */
@@ -149,7 +156,7 @@ export class ClientAccess extends Context.Service<
         const machineChallenge = Effect.fn("ClientAccess.machineChallenge")(
           function* (authority: string, clientNonce: string, machineId: MachineId) {
             const credential = yield* options.machineCredential?.(machineId) ?? Effect.undefined
-            if (credential === undefined) return undefined
+            if (credential === undefined || credential === "unavailable") return credential
             const proofKey = yield* accessKey(credential.secret).pipe(Effect.orDie)
             return yield* issue(authority, clientNonce, service, proofKey, {
               type: "machine",
@@ -177,6 +184,7 @@ export class ClientAccess extends Context.Service<
               const credential = yield* (
                 options.machineCredential?.(pending.machine.machineId) ?? Effect.undefined
               )
+              if (credential === "unavailable") return credential
               if (credential?.memberId !== pending.machine.memberId) return "unknown" as const
               proofKey = yield* accessKey(credential.secret).pipe(Effect.orDie)
             }

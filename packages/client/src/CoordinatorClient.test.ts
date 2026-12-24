@@ -5,7 +5,7 @@ import { TestClock } from "effect/testing"
 import { type Connection } from "./AgentManagerClient.ts"
 import { CoordinatorClient, coordinatorRpcUrl } from "./CoordinatorClient.ts"
 import { RetryNow } from "./RetryNow.ts"
-import { fakeListener } from "./test/FakeListener.ts"
+import { type Answer, fakeListener } from "./test/FakeListener.ts"
 import { until } from "./test/FakeManager.ts"
 import { fakeWebSockets } from "./test/FakeWebSockets.ts"
 
@@ -45,14 +45,11 @@ describe("CoordinatorClient", () => {
     })
   )
 
-  it.effect("stops retrying a refused machine challenge", () =>
+  it.effect("retries a machine that could not be checked, and never a refused one", () =>
     Effect.gen(function* () {
-      let revoked = false
+      let refusal: Answer | undefined
       const listener = fakeListener(
-        (honest) =>
-          revoked
-            ? { status: 401, headers: { [machineRefusedHeader]: "1" }, body: "Refused" }
-            : { body: honest },
+        (honest) => refusal ?? { body: honest },
         "workstream-coordinator"
       )
       const sockets = fakeWebSockets()
@@ -72,14 +69,28 @@ describe("CoordinatorClient", () => {
       const socket = yield* sockets.dial(0)
       socket.open()
       yield* until(() => states.at(-1)?.status === "live")
-      revoked = true
+      // The Coordinator's database is away, and comes back.
+      refusal = { status: 503, body: "Try again." }
       socket.refuse()
+      yield* until(() => states.at(-1)?.status === "retrying")
+      retryNow.now()
+      yield* until(() => states.length === 3)
+      assert.deepStrictEqual(states.at(-1), { status: "retrying" })
+      refusal = undefined
+      yield* TestClock.adjust("1 minute")
+      const again = yield* sockets.dial(1)
+      again.open()
+      yield* until(() => states.at(-1)?.status === "live")
+
+      const asked = listener.asked.length
+      refusal = { status: 401, headers: { [machineRefusedHeader]: "1" }, body: "Refused" }
+      again.refuse()
       yield* until(() => states.at(-1)?.status === "retrying")
       retryNow.now()
       yield* until(() => states.at(-1)?.status === "revoked")
       yield* TestClock.adjust("1 minute")
-      assert.lengthOf(listener.asked, 2)
-      assert.lengthOf(sockets.dialled, 1)
+      assert.lengthOf(listener.asked, asked + 1)
+      assert.lengthOf(sockets.dialled, 2)
     })
   )
 
