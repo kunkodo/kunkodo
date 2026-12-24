@@ -65,7 +65,7 @@ Settled at the start, and approved in 0009 and 0010:
   the accounts members' write tokens name; the Coordinator's read tokens the
   team's; a run on a teammate's event belongs to the enabler; one enablement per
   workflow per workstream. Supersedes events-integrations 0005 and 0011,
-  restating them: 0007.
+  restating them: 0007, superseded by 0030.
 - **Screens.** Joining a team, members and machines, import, authors by member,
   teammates' sessions read-only, the inbox of one's own machines: 0008.
 
@@ -123,6 +123,14 @@ Recorded as the epic goes, for the operator's review at the end:
   imports one after another, another machine's session only once this one's
   Agent Manager lacks it, and where it is said that teammates will read a
   transcript.
+
+Settled with the operator during the epic:
+
+- **Forge trust and teammates, restated.** 0007 as it was, with the
+  one-enablement rule for event-started workflows only, an unreported read-token
+  account counted as the enabler's own, and a comment carrying any workflow's
+  marker starting no comment-triggered run. Supersedes 0007; approved in
+  0031: 0030.
 
 ## Steps
 
