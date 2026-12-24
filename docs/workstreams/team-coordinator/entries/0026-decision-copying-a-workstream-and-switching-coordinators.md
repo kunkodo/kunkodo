@@ -44,10 +44,25 @@ begins another. An entry keeps its body, dates and original author names. The
 solo member's stamps map to the importing member, including a recorded-by stamp
 and the library member stamp. An attachment is claimed by the importing machine
 as it is written. Entries' session references also go through that ownership
-check, including those of detached sessions. A competing attachment, entry id or
-different library version aborts the transaction. A library version already
-present under the same name with the same definition is reused. A version saved
-also at its own id and version can be reused by that key.
+check, including those of detached sessions. A session of another machine's, one
+that is in a workstream there, an entry id already there or a different library
+version aborts the transaction. The refusal says which, and names the workstream
+that has the session, so that the engineer can detach it there and import again.
+A library version already present under the same name with the same definition
+is reused. A version saved also at its own id and version can be reused by that
+key.
+
+A session of the importing machine's that is in no workstream there is taken,
+also where it was in one before. Its transcript of then stayed (0022), and both
+copies are of the one update log its Agent Manager keeps. So the import skips
+the updates up to the last one there, keeping the first value at each cursor,
+and adds those after it. Whoever has that transcript open is sent them.
+
+**What a failure says.** Only the final request makes an import, so one that
+broke off before it, on either side, is refused with nothing imported. One that
+broke off after it is unconfirmed. In the same way a join that fails before the
+code is sent, as while the Agent Manager cannot be asked for its name, is
+refused and the code is still good.
 
 **What stays.** The receipt in the desktop lists active follows and the event
 count by session, and excluded enablements by the session that wrote the pinned
@@ -83,6 +98,11 @@ namespace, so it is available if the machine returns to it.
   requests and an atomic result.
 - **Publishing each page as it arrives.** A late conflict or lost connection
   would leave a partial workstream visible to teammates.
+- **Refusing a session whose transcript the team already has.** Nothing removes
+  a transcript, so a session used on the team before its solo workstream was
+  brought over would keep that workstream out for good.
+- **Moving a session that is in a workstream there.** The engineer, or an agent,
+  put it there since, and an import should not undo that unasked.
 - **Guessing which version an enablement pinned from the library's latest
   version.** The engineer may have declined the latest version. A hand-started
   enablement may also have no subscription from which to infer it.

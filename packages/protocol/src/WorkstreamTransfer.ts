@@ -107,10 +107,14 @@ export class WorkstreamTransferRefused extends Schema.TaggedError<
     "workflow_name_taken",
     "workflow_version_conflict",
     "record_conflict",
+    "session_attached",
+    "session_not_on_machine",
     "invalid_page",
     "incomplete_transfer"
   ]),
-  workflowName: Schema.optionalKey(Schema.String)
+  workflowName: Schema.optionalKey(Schema.String),
+  /** With `session_attached`: the title of the workstream that has the session. */
+  attachedTo: Schema.optionalKey(Schema.String)
 }) {
   override get message() {
     switch (this.reason) {
@@ -124,6 +128,10 @@ export class WorkstreamTransferRefused extends Schema.TaggedError<
         return `The library has different content for that version of “${this.workflowName}”.`
       case "record_conflict":
         return "A record in the workstream conflicts with one on this Coordinator."
+      case "session_attached":
+        return `A session of the workstream is in another one on this Coordinator, “${this.attachedTo}”.`
+      case "session_not_on_machine":
+        return "A session of the workstream belongs to another machine on this Coordinator."
       case "invalid_page":
         return "The export contains an invalid page."
       case "incomplete_transfer":

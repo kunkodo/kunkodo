@@ -23,6 +23,9 @@ export type CoordinatorMoveReason =
   | "invalid_address"
   | "invalid_input"
   | "workstream_not_found"
+  /** The Agent Manager could not be asked, before anything was sent. */
+  | "manager_unavailable"
+  /** A Coordinator could not be reached: nothing was read, or nothing imported. */
   | "unavailable"
   | TeamAccessDenied["reason"]
   | WorkstreamTransferRefused["reason"]
@@ -34,6 +37,8 @@ export type CoordinatorMoveOutcome<A> =
       readonly status: "refused"
       readonly reason: CoordinatorMoveReason
       readonly workflowName?: string
+      /** The title of the team's workstream that has a session of this one's. */
+      readonly attachedTo?: string
     }
 
 /** These calls belong to the host holding both sides of the move. */

@@ -188,6 +188,16 @@ const joinEnding = (outcome: CoordinatorMoveOutcome<void>) => ({
 /** The code unknown, used or expired: the Coordinator says only that it refuses it. */
 export const JoinRefused = meta.story(joinEnding({ status: "refused", reason: "refused" }))
 
+/** The Agent Manager did not answer, so the code never went out: it stays in the form. */
+export const JoinNotSent = meta.story(
+  joinEnding({ status: "refused", reason: "manager_unavailable" })
+)
+
+JoinNotSent.test("keeps the code to try again with", noSnapshot, async ({ canvas }) => {
+  await expect(canvas.getByRole("alert")).toHaveTextContent(/^Nothing was sent/)
+  await expect(canvas.getByRole("textbox", { name: "Code" })).toHaveValue(code)
+})
+
 /** No answer to the code: it may have enrolled this machine, so it counts as used. */
 export const JoinUnconfirmed = meta.story(joinEnding({ status: "unconfirmed" }))
 

@@ -17,6 +17,7 @@ import { IdGenerator } from "./IdGenerator.ts"
 import type { OwningMachine } from "./SessionMachines.ts"
 import { storeFailures } from "./StoreFailure.ts"
 import { takeTranscriptExportRevision } from "./TranscriptExportRevision.ts"
+import { TranscriptStore } from "./TranscriptStore.ts"
 import { makeWorkflowExportPins } from "./WorkflowExportPins.ts"
 import { makeWorkstreamExport } from "./WorkstreamExport.ts"
 import { makeImportRecords } from "./WorkstreamImportRecords.ts"
@@ -39,7 +40,7 @@ const make = Effect.gen(function* () {
   const log = yield* ChangeLog
   const ids = yield* IdGenerator
   const feed = yield* ChangeFeed
-  const rows = makeImportRecords(sql, ids)
+  const rows = makeImportRecords(sql, ids, yield* TranscriptStore)
   const read = makeWorkstreamExport(sql, log)
   const transaction = ownTransaction(sql)
 

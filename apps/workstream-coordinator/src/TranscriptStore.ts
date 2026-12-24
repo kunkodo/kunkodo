@@ -49,6 +49,8 @@ export class TranscriptStore extends Context.Service<
       sessionId: SessionId,
       afterCursor?: number
     ): Stream.Stream<TranscriptUpdate, SessionNotFound | StoreError>
+    /** Tells those who follow the session that an import committed more of it. */
+    wake(sessionId: SessionId): Effect.Effect<void>
   }
 >()("kunkodo/workstream-coordinator/TranscriptStore") {
   static readonly layer = Layer.effect(
@@ -209,6 +211,7 @@ export class TranscriptStore extends Context.Service<
         ),
         upload: commit,
         read,
+        wake,
         follow: (sessionId, afterCursor = 0) =>
           Stream.unwrap(
             Effect.gen(function* () {

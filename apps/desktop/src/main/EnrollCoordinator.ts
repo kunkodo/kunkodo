@@ -20,7 +20,9 @@ export class JoinCoordinatorFailed extends Schema.TaggedError<
     "not_joined",
     "selection_changed",
     "own_address",
-    "invalid_address"
+    "invalid_address",
+    "manager_unavailable",
+    "unavailable"
   ])
 }) {
   override get message() {
@@ -35,6 +37,10 @@ export class JoinCoordinatorFailed extends Schema.TaggedError<
         return "That address is this desktop’s local Coordinator. Enter the team Coordinator’s address."
       case "invalid_address":
         return "Enter an HTTPS Coordinator address or an HTTP address at a literal loopback address."
+      case "manager_unavailable":
+        return "The Agent Manager could not be asked, so nothing was sent to the team Coordinator."
+      case "unavailable":
+        return "The local Coordinator or the team Coordinator could not be reached, so nothing was imported."
       case "enrolled_running_service":
         return "The machine enrolled, but a local service could not stop. The code was used. Ask an admin to revoke the machine left by this attempt and get a new code."
       case "refused":

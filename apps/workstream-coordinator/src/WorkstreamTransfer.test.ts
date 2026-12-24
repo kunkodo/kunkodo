@@ -5,10 +5,11 @@ import {
   EntryId,
   ProjectId,
   readWorkflowDefinition,
+  type SessionId,
   ToolCallId,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect } from "effect"
+import { Deferred, Effect, Fiber, Stream } from "effect"
 import { ChangeLog } from "./ChangeLog.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
@@ -17,6 +18,7 @@ import { SqlClient } from "effect/sql"
 import { TeamStore } from "./TeamStore.ts"
 import { dialects } from "./test/Dialects.ts"
 import { managed, newSessionId, storesOn, teammate, workflowDefinition } from "./test/TestStores.ts"
+import { TranscriptStore } from "./TranscriptStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 import { WorkstreamTransfer } from "./WorkstreamTransfer.ts"
 
@@ -37,6 +39,21 @@ const header = {
   pinRevision: 0
 }
 const transferId = "c6aa94ed-8eb3-43c4-9ddf-a2efbc44e5e3"
+/** A transfer of one page, to be given its records. */
+const only = { header, transferId, index: 0, complete: true } as const
+const attachmentOf = (sessionId: SessionId) =>
+  ({
+    type: "attachment",
+    events: 0,
+    attachment: { sessionId, workstreamId: workstream.id, attachedAt: 1 }
+  }) as const
+const notice = (title: string) => ({ sessionUpdate: "notice", severity: "info", title }) as const
+const solo = (sessionId: SessionId, cursor: number) =>
+  ({
+    type: "transcript",
+    sessionId,
+    update: { cursor, timestamp: cursor, update: notice("Imported"), cut: null }
+  }) as const
 const setup = Effect.gen(function* () {
   const team = yield* TeamStore
   const principal = yield* teammate("Importer", "Laptop")
@@ -159,7 +176,7 @@ for (const [dialect, sql] of dialects) {
           const refused = yield* Effect.result(transfer.finish(owner, { transferId, pages: 1 }))
           assert.include(refused, { _tag: "Failure" })
           if (refused._tag === "Failure")
-            assert.include(refused.failure, { reason: "record_conflict" })
+            assert.include(refused.failure, { reason: "session_not_on_machine" })
           assert.strictEqual(yield* log.readHead, head)
           assert.isTrue(yield* machines.has(other.machineId, sessionId))
           yield* transfer.cancel(owner, transferId)
@@ -218,43 +235,109 @@ for (const [dialect, sql] of dialects) {
       })
     )
 
-    it.effect("refuses to move an attachment already present in another workstream", () =>
+    it.effect(
+      "refuses a session that the team has in another workstream, or on another machine",
+      () =>
+        Effect.gen(function* () {
+          const { transfer, owner, log } = yield* setup
+          const other = yield* teammate("Teammate", "Desktop")
+          const store = yield* WorkstreamStore
+          const sessionId = newSessionId()
+          const theirs = newSessionId()
+          const existing = yield* store.createWorkstream(
+            { scope: { client: true }, machine: owner.machine, key: "existing" },
+            { title: "Existing" }
+          )
+          yield* store.attachStartedSession(
+            managed("attach", owner.machine),
+            sessionId,
+            existing.workstream.id
+          )
+          yield* makeSessionMachines(yield* SqlClient.SqlClient).claim(theirs, other.machineId)
+          const head = yield* log.readHead
+          const refusal = (id: SessionId) =>
+            Effect.gen(function* () {
+              yield* transfer.stage(owner, { ...only, records: [attachmentOf(id)] })
+              const refused = yield* transfer
+                .finish(owner, { transferId, pages: 1 })
+                .pipe(Effect.flip)
+              yield* transfer.cancel(owner, transferId)
+              return refused
+            })
+          assert.include(yield* refusal(sessionId), {
+            reason: "session_attached",
+            attachedTo: "Existing"
+          })
+          assert.include(yield* refusal(theirs), { reason: "session_not_on_machine" })
+          assert.strictEqual(yield* log.readHead, head)
+          assert.deepStrictEqual(
+            (yield* store.getWorkstream(existing.workstream.id)).sessions.map(
+              (attachment) => attachment.sessionId
+            ),
+            [sessionId]
+          )
+        })
+    )
+
+    it.effect("takes a session the team had before, and adds only what its transcript lacks", () =>
       Effect.gen(function* () {
-        const { transfer, owner, log } = yield* setup
+        const { transfer, owner } = yield* setup
         const store = yield* WorkstreamStore
-        const sessionId = newSessionId()
-        const existing = yield* store.createWorkstream(
-          { scope: { client: true }, machine: owner.machine, key: "existing" },
-          { title: "Existing" }
+        const transcripts = yield* TranscriptStore
+        const client = { scope: { client: true }, machine: owner.machine } as const
+        const [ahead, behind] = [newSessionId(), newSessionId()]
+        const { workstream: earlier } = yield* store.createWorkstream(
+          { ...client, key: "earlier" },
+          { title: "On the team first" }
         )
-        yield* store.attachStartedSession(
-          managed("attach", owner.machine),
-          sessionId,
-          existing.workstream.id
+        for (const [sessionId, cursors] of [
+          [ahead, [1, 2, 3]],
+          [behind, [1]]
+        ] as const) {
+          yield* store.attachSession({ ...client, key: `on ${sessionId}` }, sessionId, earlier.id)
+          for (const cursor of cursors) {
+            const updateJson = JSON.stringify(notice("The team's"))
+            yield* transcripts.upload(owner.machine, Effect.void, {
+              sessionId,
+              updates: [{ cursor, timestamp: cursor, updateJson, cut: null }]
+            })
+          }
+          yield* store.detachSession({ ...client, key: `off ${sessionId}` }, sessionId)
+        }
+        // A teammate has the transcript open as it stayed.
+        const replayed = yield* Deferred.make<void>()
+        const following = yield* transcripts.follow(behind).pipe(
+          Stream.tap(() => Deferred.succeed(replayed, undefined)),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild
         )
-        const head = yield* log.readHead
+        yield* Deferred.await(replayed)
+
         yield* transfer.stage(owner, {
-          header,
-          transferId,
-          index: 0,
-          complete: true,
+          ...only,
           records: [
-            {
-              type: "attachment",
-              events: 0,
-              attachment: { sessionId, workstreamId: workstream.id, attachedAt: 1 }
-            }
+            attachmentOf(ahead),
+            attachmentOf(behind),
+            ...[1, 2].map((cursor) => solo(ahead, cursor)),
+            ...[1, 2].map((cursor) => solo(behind, cursor))
           ]
         })
-        const refused = yield* transfer.finish(owner, { transferId, pages: 1 }).pipe(Effect.flip)
-        assert.include(refused, { reason: "record_conflict" })
-        assert.strictEqual(yield* log.readHead, head)
+        yield* transfer.finish(owner, { transferId, pages: 1 })
+
         assert.deepStrictEqual(
-          (yield* store.getWorkstream(existing.workstream.id)).sessions.map(
-            (attachment) => attachment.sessionId
-          ),
-          [sessionId]
+          (yield* store.getWorkstream(workstream.id)).sessions.map(({ sessionId }) => sessionId),
+          [ahead, behind]
         )
+        const titles = (sessionId: SessionId) =>
+          Effect.map(transcripts.read({ sessionId, limit: 16 }), ({ updates }) =>
+            updates.map(({ update }) =>
+              update.sessionUpdate === "notice" ? update.title : undefined
+            )
+          )
+        assert.deepStrictEqual(yield* titles(ahead), Array(3).fill("The team's"))
+        assert.deepStrictEqual(yield* titles(behind), ["The team's", "Imported"])
+        assert.lengthOf(yield* Fiber.join(following), 2)
       })
     )
 
@@ -328,7 +411,7 @@ for (const [dialect, sql] of dialects) {
           ]
         })
         const refused = yield* transfer.finish(owner, { transferId, pages: 1 }).pipe(Effect.flip)
-        assert.include(refused, { reason: "record_conflict" })
+        assert.include(refused, { reason: "session_not_on_machine" })
         assert.strictEqual(yield* log.readHead, head)
         assert.deepStrictEqual(yield* library.listWorkflows, [])
         assert.isTrue(yield* machines.has(other.machineId, sessionId))

@@ -1687,14 +1687,23 @@ TeamInApp.test(
     const again = within(await teamRegion(canvas, "Import workstreams"))
     const left = await again.findByRole("list", { name: "What did not move" })
     await expect(left).toHaveTextContent(/Build the store.*2 earlier events stay/)
-    // Without an answer, Retry asks for the very same transfer.
+    // Without an answer, Retry asks for the very same transfer. One that does
+    // not get through leaves the first as unknown as it was.
     mocked(moved.importWorkstream).mockResolvedValueOnce({
       status: "refused",
-      reason: "record_conflict"
+      reason: "manager_unavailable"
     })
     await userEvent.click(await again.findByRole("button", { name: "Retry" }))
-    await again.findByText(/already has one of its sessions or entries/)
-    const [, sent, retried] = mocked(moved.importWorkstream).mock.calls
+    await again.findByText(/Agent Manager did not answer, so it is still not known/)
+    mocked(moved.importWorkstream).mockResolvedValueOnce({
+      status: "refused",
+      reason: "session_attached",
+      attachedTo: "Release train"
+    })
+    await userEvent.click(again.getByRole("button", { name: "Retry" }))
+    await again.findByText(/One of its sessions is in “Release train”/)
+    const [, sent, unsent, retried] = mocked(moved.importWorkstream).mock.calls
+    await expect(unsent).toEqual(sent)
     await expect(retried).toEqual(sent)
   }
 )

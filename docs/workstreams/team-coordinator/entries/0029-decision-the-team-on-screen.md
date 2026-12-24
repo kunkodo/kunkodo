@@ -59,9 +59,10 @@ How the screens of 0008 work, where it leaves that open.
   the local Coordinator. The chosen ones go one after another. One without an
   answer ends the run, because the next would replace the receipt that its Retry
   asks for (0026). No other starts until Retry has the answer or the engineer
-  chooses to go on without it, which gives up knowing what did not move. It
-  stays there with its title when the list is read again without it. What did
-  not move is listed under each workstream by session, with what to do again.
+  chooses to go on without it, which gives up knowing what did not move. A Retry
+  that did not get through leaves the import as unknown as it was. It stays
+  there with its title when the list is read again without it. What did not move
+  is listed under each workstream by session, with what to do again.
 - **A session on another machine** is opened from the Coordinator only after the
   local Agent Manager has said that it has no such session. While the
   Coordinator's record cannot say where a session is, the page says that. In a

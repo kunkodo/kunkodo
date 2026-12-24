@@ -24,20 +24,29 @@ import { makeAppendChange } from "./ChangeLog.ts"
 import { makeEventRows } from "./EventRows.ts"
 import type { IdGenerator } from "./IdGenerator.ts"
 import { makeSessionMachines, type OwningMachine } from "./SessionMachines.ts"
+import type { TranscriptStore } from "./TranscriptStore.ts"
 import { StoredWorkflowVersion } from "./WorkflowRows.ts"
 import { WorkstreamRow } from "./WorkstreamStore.ts"
 
 const conflict = () => new WorkstreamTransferRefused({ reason: "record_conflict" })
 const invalid = () => new WorkstreamTransferRefused({ reason: "invalid_page" })
 
-export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenerator.Service) => {
+export const makeImportRecords = (
+  sql: SqlClient.SqlClient,
+  ids: typeof IdGenerator.Service,
+  transcripts: Pick<typeof TranscriptStore.Service, "wake">
+) => {
   const appendChange = makeAppendChange(sql)
   const events = makeEventRows(sql, appendChange, ids)
   const owners = makeSessionMachines(sql)
   const requireSession = (machine: OwningMachine, sessionId: SessionId) =>
     owners
       .require(machine, sessionId)
-      .pipe(Effect.catchTag("SessionNotOnMachine", () => Effect.fail(conflict())))
+      .pipe(
+        Effect.catchTag("SessionNotOnMachine", () =>
+          Effect.fail(new WorkstreamTransferRefused({ reason: "session_not_on_machine" }))
+        )
+      )
 
   const findWorkstream = SqlSchema.findOneOption({
     Request: WorkstreamId,
@@ -72,9 +81,11 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
   })
   const findAttachment = SqlSchema.findOneOption({
     Request: SessionId,
-    Result: Schema.Struct({ workstreamId: WorkstreamId }),
+    Result: Schema.Struct({ workstreamId: WorkstreamId, title: Schema.String }),
     execute: (id) => sql`
-      SELECT workstream_id AS "workstreamId" FROM session_attachments WHERE session_id = ${id}
+      SELECT w.id AS "workstreamId", w.title
+      FROM session_attachments a JOIN workstreams w ON w.id = a.workstream_id
+      WHERE a.session_id = ${id}
     `
   })
   const transcriptHead = SqlSchema.findOne({
@@ -202,17 +213,20 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
           ...(machine === null ? {} : { machineId: machine })
         }
         if (attachment.workstreamId !== workstreamId) return yield* invalid()
-        if (
-          Option.isSome(yield* findAttachment(sessionId)) ||
-          (yield* head(sessionId)).cursor !== 0
-        )
-          return yield* conflict()
         yield* requireSession(machine, sessionId)
+        const current = yield* findAttachment(sessionId)
+        if (Option.isSome(current))
+          return yield* new WorkstreamTransferRefused({
+            reason: "session_attached",
+            attachedTo: current.value.title
+          })
         const { cursor } = yield* appendChange({ type: "session_attached", attachment }, now)
         yield* sql`
           INSERT INTO session_attachments (session_id, workstream_id, attached_at, cursor)
           VALUES (${sessionId}, ${workstreamId}, ${attachedAt}, ${cursor})
         `
+        // Its transcript, of an earlier workstream here, may be followed.
+        yield* sql.afterCommit(transcripts.wake(sessionId))
         return
       }
 
@@ -225,7 +239,11 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
         if (Option.isNone(attachment) || attachment.value.workstreamId !== workstreamId)
           return yield* invalid()
         const { cursor, timestamp, cut } = update
-        if (cursor !== (yield* head(sessionId)).cursor + 1) return yield* invalid()
+        const { cursor: through } = yield* head(sessionId)
+        // The session was in a workstream here before, and its transcript of
+        // then stayed: the first value at a cursor is kept (0022).
+        if (cursor <= through) return
+        if (cursor !== through + 1) return yield* invalid()
         const json = yield* Schema.encodeEffect(Schema.fromJsonString(SessionUpdate))(update.update)
         if (Buffer.byteLength(json) > maxTranscriptUpdateBytes) return yield* invalid()
         yield* sql`

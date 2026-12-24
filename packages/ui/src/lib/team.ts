@@ -183,6 +183,8 @@ const refusals: Record<CoordinatorMoveReason, string> = {
   invalid_input: "Not sent: check the address, the code and the names.",
   workstream_not_found: "This machine's own Coordinator no longer has the workstream.",
   unavailable: "This machine's own Coordinator could not be read. Try again.",
+  manager_unavailable:
+    "Nothing was sent: the Agent Manager did not answer, and the team's Coordinator needs its name. The code was not used. See what the app says of the Agent Manager, then try again.",
   ...accessDenied,
   source_changed: "The workstream changed while it was being copied. Import it again.",
   workstream_exists:
@@ -192,7 +194,11 @@ const refusals: Record<CoordinatorMoveReason, string> = {
   workflow_version_conflict:
     "The team's library has other content for the version of a workflow it uses.",
   record_conflict:
-    "The team's Coordinator already has one of its sessions or entries in another workstream.",
+    "The team's Coordinator already has one of its entries in another workstream. Nothing was imported.",
+  session_attached:
+    "One of its sessions is in another workstream on the team's Coordinator. Detach it there, then import this again. Nothing was imported.",
+  session_not_on_machine:
+    "One of its sessions belongs to another machine on the team's Coordinator, so this one cannot import it. Nothing was imported.",
   invalid_page: "The team's Coordinator could not take the copy. Nothing was imported.",
   incomplete_transfer: "The copy did not arrive whole, so nothing was imported. Import it again."
 }
@@ -207,6 +213,10 @@ const refusalsOf: Record<CoordinatorMove, Partial<typeof refusals>> = {
   },
   list: { invalid_input: refusals.unavailable },
   import: {
+    manager_unavailable:
+      "Nothing was imported: the Agent Manager did not answer, and it knows which workflows the workstream has enabled. See what the app says of the Agent Manager, then import it again.",
+    unavailable:
+      "Nothing was imported: this machine's own Coordinator or the team's could not be reached, or stopped answering. Try again.",
     settings: "Nothing was imported: this machine's settings could not be read. Try again.",
     invalid_input:
       "Nothing was imported: Kunkodo could not ask for this workstream. Read this machine's workstreams again, then import it."
@@ -233,15 +243,34 @@ export const moveProblem = (
     case "unconfirmed":
       return unconfirmed[move]
     case "refused": {
-      const { reason, workflowName } = outcome
+      const { reason, workflowName, attachedTo } = outcome
       if (workflowName !== undefined && reason === "workflow_name_taken")
         return `The team's library already has another workflow named “${workflowName}”. Nothing was imported.`
       if (workflowName !== undefined && reason === "workflow_version_conflict")
         return `The team's library has other content for that version of “${workflowName}”. Nothing was imported.`
+      if (attachedTo !== undefined && reason === "session_attached")
+        return `One of its sessions is in “${attachedTo}” on the team's Coordinator. Detach it there, then import this again. Nothing was imported.`
       return refusalsOf[move][reason] ?? refusals[reason]
     }
   }
 }
+
+/**
+ * What asking again about an import without an answer says when the question
+ * did not get through, or `undefined` when it did. That this attempt imported
+ * nothing says nothing of the one before.
+ */
+export const importStillUnanswered = (
+  outcome: CoordinatorMoveOutcome<unknown>
+): string | undefined =>
+  outcome.status === "refused" &&
+  (outcome.reason === "manager_unavailable" || outcome.reason === "unavailable")
+    ? `${
+        outcome.reason === "manager_unavailable"
+          ? "The Agent Manager did not answer"
+          : "This machine's own Coordinator or the team's could not be reached, or stopped answering"
+      }, so it is still not known whether it was imported. Retry sends the same import, which is never made twice.`
+    : undefined
 
 /** Whether a join that ended so has used its code up, so that the form drops it. */
 export const usesCode = (outcome: CoordinatorMoveOutcome<unknown>): boolean =>

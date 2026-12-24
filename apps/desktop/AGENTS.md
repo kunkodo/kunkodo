@@ -149,9 +149,11 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   Joining enrolls the machine, writes its credential in the Agent Manager's
   directory and restarts the Agent Manager with the selected URL. The page
   proves the same credential. While joined, the local Coordinator starts only to
-  read candidates or export a selected workstream (team-coordinator 0026). The
-  ports default to 7420 and 7430. Not packaged (development, and the tests), the
-  defaults are `<data root>-development` and ports 7421 and 7431, so a
+  read candidates or export a selected workstream (team-coordinator 0026). What
+  fails before the code or the import's last request is sent is a definite
+  refusal with its reason; `unconfirmed` is only for what may have been done.
+  The ports default to 7420 and 7430. Not packaged (development, and the tests),
+  the defaults are `<data root>-development` and ports 7421 and 7431, so a
   development build never runs its services on the engineer's real data.
 - **Build:** everything but Electron is bundled into `out/`
   (`externalizeDeps: false`); `out/agent-manager/main.js` is the Agent Manager

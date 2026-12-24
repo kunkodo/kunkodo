@@ -5,7 +5,7 @@ import type {
 } from "@kunkodo/client"
 import type { Workstream } from "@kunkodo/protocol"
 import { useDraft } from "../AppMemory.tsx"
-import { moveProblem } from "../lib/team.ts"
+import { importStillUnanswered, moveProblem } from "../lib/team.ts"
 
 /** How one workstream's import stands. */
 export type ImportItem =
@@ -74,13 +74,18 @@ export const useImport = (
     })
     return claimed
   }
-  /** Resolves to whether the next one may go. */
-  const send = async (id: string, transferId: string): Promise<boolean> => {
+  /** Resolves to whether the next one may go. `again` for one without an answer. */
+  const send = async (id: string, transferId: string, again = false): Promise<boolean> => {
     if (host === undefined) return false
     settle(id, { status: "importing" })
     const outcome: CoordinatorMoveOutcome<WorkstreamImportResult> = await host
       .importWorkstream(id, transferId)
       .catch(lost)
+    const still = again ? importStillUnanswered(outcome) : undefined
+    if (still !== undefined) {
+      settle(id, { status: "unconfirmed", problem: still, transferId })
+      return false
+    }
     const problem = moveProblem("import", outcome) ?? ""
     settle(
       id,
@@ -132,7 +137,7 @@ export const useImport = (
       const item = state.items[id]
       if (item?.status !== "unconfirmed") return
       if (claim((now) => now.items[id] === item, { [id]: { status: "importing" } }))
-        void send(id, item.transferId)
+        void send(id, item.transferId, true)
     },
     /** Goes on without the answer: what did not move of it is then not known. */
     abandon(id: string) {

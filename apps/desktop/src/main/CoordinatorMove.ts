@@ -29,6 +29,27 @@ import { type CoordinatorSettings, writeCoordinatorSettings } from "./Coordinato
 import { enrollCoordinator, JoinCoordinatorFailed } from "./EnrollCoordinator.ts"
 import type { CoordinatorSupervisor, Supervisor } from "./Supervisor.ts"
 
+/** What a definite refusal says across IPC, or `undefined` for any other failure. */
+const refusalOf = (
+  error: unknown
+): Extract<CoordinatorMoveOutcome<never>, { status: "refused" }> | undefined => {
+  if (error instanceof JoinCoordinatorFailed)
+    return error.reason === "unconfirmed" ? undefined : { status: "refused", reason: error.reason }
+  if (error instanceof WorkstreamTransferRefused) {
+    const { reason, workflowName, attachedTo } = error
+    return {
+      status: "refused",
+      reason,
+      ...(workflowName === undefined ? {} : { workflowName }),
+      ...(attachedTo === undefined ? {} : { attachedTo })
+    }
+  }
+  if (error instanceof TeamAccessDenied) return { status: "refused", reason: error.reason }
+  if (error instanceof WorkstreamNotFound)
+    return { status: "refused", reason: "workstream_not_found" }
+  return undefined
+}
+
 /** Use plain data across IPC. Electron strips typed fields from rejected promises. */
 export async function coordinatorMoveOutcome<A>(
   operation: Promise<A>,
@@ -37,22 +58,53 @@ export async function coordinatorMoveOutcome<A>(
   try {
     return { status: "done", value: await operation }
   } catch (error) {
-    if (error instanceof JoinCoordinatorFailed)
-      return error.reason === "unconfirmed"
-        ? { status: "unconfirmed" }
-        : { status: "refused", reason: error.reason }
-    if (error instanceof WorkstreamTransferRefused)
-      return {
-        status: "refused",
-        reason: error.reason,
-        ...(error.workflowName === undefined ? {} : { workflowName: error.workflowName })
-      }
-    if (error instanceof TeamAccessDenied) return { status: "refused", reason: error.reason }
-    if (error instanceof WorkstreamNotFound)
-      return { status: "refused", reason: "workstream_not_found" }
+    const refusal = refusalOf(error)
+    if (refusal !== undefined) return refusal
     return reading ? { status: "refused", reason: "unavailable" } : { status: "unconfirmed" }
   }
 }
+
+const failed = (reason: "manager_unavailable" | "unavailable") =>
+  new JoinCoordinatorFailed({ reason })
+
+/**
+ * For what the Agent Manager is asked before anything is sent to the team's
+ * Coordinator. A call that dies there dies here too.
+ */
+const managerUnavailable = <A, E, R>(ask: Effect.Effect<A, E, R>) =>
+  ask.pipe(
+    Effect.mapError(() => failed("manager_unavailable")),
+    Effect.catchDefect(() => Effect.fail(failed("manager_unavailable")))
+  )
+
+type ImportDestination = Parameters<typeof transferWorkstream>[1]
+
+/**
+ * Runs an import. Only `FinishWorkstreamImport` makes it on the team's
+ * Coordinator, so what fails before that is asked, on any side, imported
+ * nothing for certain. What fails after may have.
+ */
+export const untilFinished = <A, E, R>(
+  run: (watched: (destination: ImportDestination) => ImportDestination) => Effect.Effect<A, E, R>
+) =>
+  Effect.suspend(() => {
+    let asked = false
+    return run((destination) => ({
+      ImportWorkstreamPage: destination.ImportWorkstreamPage,
+      CancelWorkstreamImport: destination.CancelWorkstreamImport,
+      FinishWorkstreamImport: (input, options) => {
+        asked = true
+        return destination.FinishWorkstreamImport(input, options)
+      }
+    })).pipe(
+      Effect.mapError((error) =>
+        asked || refusalOf(error) !== undefined ? error : failed("unavailable")
+      ),
+      Effect.catchDefect((defect) =>
+        asked ? Effect.die(defect) : Effect.fail(failed("unavailable"))
+      )
+    )
+  })
 
 const ownAddress = (address: string, port: number) => {
   const url = URL.parse(address)
@@ -97,7 +149,7 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     use: (client: typeof AgentManagerClient.Service) => Effect.Effect<A, E>
   ) =>
     Effect.gen(function* () {
-      const token = yield* manager.token
+      const token = yield* managerUnavailable(manager.token)
       const context = yield* Layer.build(
         AgentManagerClient.layer({ url: rpcUrl(config.url), token })
       )
@@ -108,7 +160,7 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     Effect.flatMap(client.ListWorkflowEnablements({}), ({ position }) =>
       Schema.decodeEffect(ManagerId)(position.storeId)
     )
-  ).pipe(Effect.timeout("35 seconds"))
+  ).pipe(Effect.timeout("35 seconds"), managerUnavailable)
 
   const reconcileSoloPins = (
     source: typeof CoordinatorClient.Service,
@@ -118,10 +170,12 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
       Effect.gen(function* () {
         let after: number | undefined
         do {
-          const page = yield* client.ListSoloWorkflowExportPins({
-            workstreamId,
-            ...(after === undefined ? {} : { after })
-          })
+          const page = yield* client
+            .ListSoloWorkflowExportPins({
+              workstreamId,
+              ...(after === undefined ? {} : { after })
+            })
+            .pipe(managerUnavailable)
           if (page.pins.length !== 0)
             yield* source.RecordSoloWorkflowExportPins({ pins: page.pins })
           after = page.next
@@ -219,23 +273,27 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     Effect.timeout("45 seconds"),
     lock.withPermit
   )
-  const importFromLocal = Effect.fn("CoordinatorMove.import")(
-    function* (workstreamId: WorkstreamId, transferId: string) {
-      const target = settings()
-      if (target.type !== "team") return yield* new JoinCoordinatorFailed({ reason: "not_joined" })
-      const credential = yield* teamCredential(target.machineId)
-      return yield* withSource((source) =>
-        Effect.andThen(
-          reconcileSoloPins(source, workstreamId),
-          withCoordinator(target.url, credential, (destination) =>
-            transferWorkstream(source, destination, workstreamId, transferId)
+  const importFromLocal = Effect.fn("CoordinatorMove.import")(function* (
+    workstreamId: WorkstreamId,
+    transferId: string
+  ) {
+    return yield* untilFinished((watched) =>
+      Effect.gen(function* () {
+        const target = settings()
+        if (target.type !== "team")
+          return yield* new JoinCoordinatorFailed({ reason: "not_joined" })
+        const credential = yield* teamCredential(target.machineId)
+        return yield* withSource((source) =>
+          Effect.andThen(
+            reconcileSoloPins(source, workstreamId),
+            withCoordinator(target.url, credential, (destination) =>
+              transferWorkstream(source, watched(destination), workstreamId, transferId)
+            )
           )
         )
-      )
-    },
-    Effect.timeout("5 minutes"),
-    lock.withPermit
-  )
+      }).pipe(Effect.timeout("5 minutes"))
+    )
+  }, lock.withPermit)
 
   const token = Effect.fn("CoordinatorMove.token")(function* (url: string | undefined) {
     const target = settings()

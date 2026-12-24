@@ -6,6 +6,7 @@ import { now } from "../test/fixtures.ts"
 import {
   byteCount,
   coordinatorsMachine,
+  importStillUnanswered,
   isOpen,
   moveProblem,
   ownedSession,
@@ -125,6 +126,23 @@ describe("moving to another Coordinator", () => {
       expect(moveProblem(move, refused("invalid_input"))).not.toMatch(/code|names|address/)
   })
 
+  it("says what did not go out, and never that it is not known", () => {
+    expect(moveProblem("join", refused("manager_unavailable"))).toMatch(/^Nothing was sent/)
+    for (const reason of ["manager_unavailable", "unavailable"] as const) {
+      expect(moveProblem("import", refused(reason))).toMatch(/^Nothing was imported/)
+      // Asked again of one without an answer, that says nothing of the first.
+      expect(importStillUnanswered(refused(reason))).toMatch(/still not known/)
+    }
+    expect(importStillUnanswered(refused("session_attached"))).toBeUndefined()
+  })
+
+  it("says which session stands in an import's way, and where", () => {
+    expect(
+      moveProblem("import", { ...refused("session_attached"), attachedTo: "Release train" })
+    ).toMatch(/in “Release train” on the team's Coordinator. Detach it there/)
+    expect(moveProblem("import", refused("session_not_on_machine"))).toMatch(/another machine/)
+  })
+
   it("names the workflow a library refused", () => {
     expect(moveProblem("import", refused("workflow_name_taken", "Check release"))).toContain(
       "“Check release”"
@@ -132,7 +150,12 @@ describe("moving to another Coordinator", () => {
   })
 
   it("keeps a code only where it was never sent", () => {
-    for (const reason of ["own_address", "invalid_address", "already_joined"] as const)
+    for (const reason of [
+      "own_address",
+      "invalid_address",
+      "already_joined",
+      "manager_unavailable"
+    ] as const)
       expect(usesCode(refused(reason))).toBe(false)
     for (const reason of ["refused", "settings", "enrolled_running_service"] as const)
       expect(usesCode(refused(reason))).toBe(true)

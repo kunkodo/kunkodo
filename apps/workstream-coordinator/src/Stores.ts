@@ -20,9 +20,9 @@ export const StoresLive = Layer.mergeAll(
   EventStore.layer,
   WorkflowStore.layer,
   TeamStore.layer,
-  TranscriptStore.layer,
   WorkstreamTransfer.layer
 ).pipe(
+  Layer.provideMerge(TranscriptStore.layer),
   Layer.provideMerge(ChangeFeed.layer),
   Layer.provideMerge(ChangeLog.layer),
   Layer.provideMerge(IdGenerator.layer),

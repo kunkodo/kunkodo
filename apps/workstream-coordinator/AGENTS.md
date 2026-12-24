@@ -223,6 +223,7 @@ stop with `Shutdown`.
   session and cursor, checking ownership and attachment in the upload's
   transaction. Each session has a paged read and a follow stream that wakes on
   committed uploads. Moving or detaching a session keeps its recorded updates.
+  An import adds the updates past them, and wakes the follow streams too.
 - **Version:** `version` in `package.json` is what `Health` reports. Raise the
   minor whenever a protocol changes (client 0014). 0.4.0 adds `detachedAt`.
   0.5.0 adds checker sessions and the `check` entry, requires source trust on
