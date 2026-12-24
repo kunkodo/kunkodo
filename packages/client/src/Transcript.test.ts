@@ -62,6 +62,8 @@ const user: SessionUpdate = {
 }
 const future: SessionUpdate = { sessionUpdate: "unknown", raw: { sessionUpdate: "future" } }
 const planId = PlanId.make("todos")
+const chunk = (id: ToolCallId) => ({ ...output("x"), toolCallId: id }) as SessionUpdate
+const cuts = (log: Transcript) => log.entries().map(({ id, cut }) => [id, cut])
 
 describe("Transcript", () => {
   it("joins Claude's interleaved thought and text under the same id and the diff after completion", () => {
@@ -326,6 +328,37 @@ describe("Transcript", () => {
       assert.deepEqual(copy.status, whole.status)
       assert.deepEqual(copy.checkpoint(), whole.checkpoint())
     }
+  })
+
+  it("counts what was cut on the entry each update belongs to, live and from a checkpoint", () => {
+    const other = ToolCallId.make("other")
+    // Two calls whose updates cross: the cut one is the outer call's.
+    const updates: ReadonlyArray<readonly [SessionUpdate, number?]> = [
+      [start],
+      [{ ...start, toolCallId: other }],
+      [chunk(toolCallId), 7],
+      [chunk(other)],
+      [chunk(toolCallId), 5],
+      [idle]
+    ]
+    const envelopes = updates.map(([update, cut], index) => ({
+      ...event(index + 1, update),
+      cut: cut ?? null
+    }))
+    const expected = [
+      [`tool:${toolCallId}`, 12],
+      [`tool:${other}`, undefined]
+    ]
+    const whole = new Transcript()
+    for (const envelope of envelopes) whole.apply(envelope)
+    assert.deepStrictEqual(cuts(whole).slice(0, 2), expected)
+    // Stopped after the first cut, the open calls are folded again from the log.
+    const before = new Transcript()
+    for (const envelope of envelopes.slice(0, 3)) before.apply(envelope)
+    const { cursor } = before.checkpoint()
+    const resumed = Transcript.from(before.checkpoint(), [])
+    for (const envelope of envelopes.slice(cursor)) resumed.apply(envelope)
+    assert.deepStrictEqual(cuts(resumed).slice(0, 2), expected)
   })
 
   it("orders pending prompts last and never restores optimistic guesses", () => {

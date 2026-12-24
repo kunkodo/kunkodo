@@ -519,19 +519,25 @@ export function workstreamClientFromRuntime(
     canAttachSession(sessionId: SessionId) {
       return local?.hasSession(sessionId) === true
     },
-    firstAttachmentSharesTranscript(sessionId: SessionId, now = Date.now()) {
+    /**
+     * Whether putting the session in its first workstream lets other people
+     * read its transcript. Leave the session out for one not started yet.
+     */
+    firstAttachmentSharesTranscript(sessionId: SessionId | undefined, now = Date.now()) {
       if (
         attachments.state.getSnapshot().status !== "live" ||
         collections.members.state.getSnapshot().status !== "live" ||
         collections.invitations.state.getSnapshot().status !== "live"
       )
         return "unknown" as const
-      if (attachments.collection.base.has(sessionId)) return false
+      if (sessionId !== undefined && attachments.collection.base.has(sessionId)) return false
       const activeMembers = Array.from(collections.members.collection.base.values()).filter(
         ({ revoked }) => revoked === undefined
       )
       const openInvitation = Array.from(collections.invitations.collection.base.values()).some(
-        ({ used, expires }) => used === undefined && expires > now
+        // One for another machine of a member's own brings in nobody new.
+        ({ used, expires, memberId }) =>
+          used === undefined && expires > now && memberId === undefined
       )
       return local?.machineId !== undefined || activeMembers.length > 1 || openInvitation
     },

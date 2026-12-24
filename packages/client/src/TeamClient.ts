@@ -361,7 +361,7 @@ export function teamClient(
           author.memberId === undefined ? undefined : members.collection.get(author.memberId)
         return resolveAuthor(author, member, identity.view.getSnapshot())
       },
-      sessionOwnership(attachment: Attachment) {
+      sessionOwnership(attachment: Pick<Attachment, "sessionId" | "machineId">) {
         const { localMemberId, localSessionsReady } = ownership.view.getSnapshot()
         const machine =
           attachment.machineId === undefined

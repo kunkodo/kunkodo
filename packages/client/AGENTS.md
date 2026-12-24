@@ -94,7 +94,9 @@ backoff), so the package runs in browsers, Electron and Node alike.
   the checkpoint with the finished entries it describes. A definite missing
   session from the local Agent Manager lets `Client.ts` read the Coordinator's
   read-only transcript. Its checkpoint resumes by Coordinator change-log
-  identity and source, verified against a head-only read.
+  identity and source, verified against a head-only read. What the Coordinator's
+  copy left out of an update is counted on its entry (`cut`) as it is folded,
+  and by cursor in `TranscriptStatus.cuts`.
 - **WorkstreamClient.ts** owns the workstream, entry, attachment, subscription,
   event, forge item and workflow version collections over the Coordinator's
   change feed. Pending writes stay separate from the collections and confirm

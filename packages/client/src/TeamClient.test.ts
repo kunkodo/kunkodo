@@ -100,6 +100,8 @@ it.effect(
       })
       yield* until(() => client.members.size === 2)
       assert.isTrue(client.firstAttachmentSharesTranscript(sessionId))
+      // A session not started yet has no id to look up.
+      assert.isTrue(client.firstAttachmentSharesTranscript(undefined))
     })
 )
 
@@ -135,6 +137,10 @@ it.effect("flags a first attachment when a solo member has an open invitation", 
     )
     assert.isTrue(client.firstAttachmentSharesTranscript(sessionId, 4))
     assert.isFalse(client.firstAttachmentSharesTranscript(sessionId, invitation.expires))
+    // An invitation for another machine of the member's own adds no reader.
+    log.append({ type: "invitation", invitation: { ...invitation, memberId: member.id } })
+    yield* until(() => client.invitations.get(invitation.id)?.memberId !== undefined)
+    assert.isFalse(client.firstAttachmentSharesTranscript(sessionId, 4))
   })
 )
 
