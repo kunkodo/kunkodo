@@ -191,6 +191,15 @@ with a disposable Postgres database.
   alone. Intermittent: one failure in two runs; capture the turn's end reason
   when it fails again.
 
+The full live suite once on the final code (`71385f3`), on the same machine: 67
+of 69 passed. Codex's "takes codex through a session, and through kill -9"
+failed and passed on its rerun; it is intermittent on this machine on earlier
+bases too (events-integrations' backlog). Codex's "a command left running ends
+with its turn, and one that detached itself with the agent" failed and failed
+again on its rerun with the same assertion ("not only the detached one is
+left"), as it does on every run on this Linux machine on earlier bases
+(events-integrations' backlog); nothing of this epic touches it.
+
 ## Backlog
 
 - **Claude's team live journey** (0004, 0005): find out why Claude's turn ended
