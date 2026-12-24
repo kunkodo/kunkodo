@@ -136,7 +136,9 @@ const make = Effect.gen(function* () {
     until: { readonly retryAt?: number; readonly writeAt?: number }
   ) =>
     Effect.suspend(() => {
-      Object.assign(meter, until)
+      // Never sooner than was said: answers can overtake each other.
+      meter.retryAt = Math.max(meter.retryAt, until.retryAt ?? 0)
+      meter.writeAt = Math.max(meter.writeAt, until.writeAt ?? 0)
       return sql`INSERT INTO workflow_write_hosts (host, retry_at, write_at)
         VALUES (${meter.host}, ${meter.retryAt}, ${meter.writeAt})
         ON CONFLICT (host) DO UPDATE SET retry_at = excluded.retry_at, write_at = excluded.write_at`

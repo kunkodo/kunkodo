@@ -33,15 +33,19 @@ member, where 0007 leaves it open:
   on the manager group. The id is GitHub's or Gitea's number, or the Atlassian
   account id. Only the id is matched, at its provider and host. The Agent
   Manager now keeps the id with the token. For a token saved before, it asks the
-  provider and keeps the answer. A provider that limits requests is asked again
-  when its limit ends, whatever status it says so with (GitHub also uses 403),
-  and the other hosts do not wait for it. A token that is refused is left out.
-- **Each report is the whole.** It replaces all that the machine reported
-  before, an empty one too, and a lost one is made good by the next. The Agent
-  Manager sends one each time its event stream connects, whichever Coordinator
-  that is, and when a write token is set or removed. It sends one at a time, and
-  tries again after a failure. A Coordinator without the call is asked again at
-  the next connection.
+  provider from its start on, beside the reports, and keeps the answer only with
+  that very token. A provider that limits requests is asked again when its limit
+  ends, whatever status it says so with (GitHub also uses 403), and the other
+  hosts do not wait for it. The question waits its turn at the host behind the
+  writes there and goes by the same limit, which a later answer never shortens.
+  A token that is refused is left out.
+- **Each report is the whole,** and only ever of the accounts kept on disk as it
+  is made. An account found out is a change like any other, with a report of its
+  own. A report replaces all that the machine reported before, an empty one too,
+  and a lost one is made good by the next. The Agent Manager sends one each time
+  its event stream connects, whichever Coordinator that is, and when a write
+  token is set or removed. It sends one at a time, and tries again after a
+  failure. A Coordinator without the call is asked again at the next connection.
 - **Reports are counted.** The Coordinator keeps a revision for each machine,
   which every report it takes adds one to, in the same transaction. A report
   names the revision that it follows, and any other is refused with

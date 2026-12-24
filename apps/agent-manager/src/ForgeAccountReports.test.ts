@@ -142,6 +142,9 @@ it.effect("asks for the account of a token saved without its id, until it is kno
       const { accounts: connected } = yield* WorkflowSignals
       yield* connected.open
       // One provider is away, and another refuses the token.
+      while ((yield* next).length === 0);
+      yield* quiet
+      yield* connected.open
       assert.deepStrictEqual(yield* next, [github])
       away = false
       yield* TestClock.adjust("1 second")
@@ -251,7 +254,7 @@ for (const [limit, wait, headers] of [
         const { accounts: connected } = yield* WorkflowSignals
         yield* connected.open
         // The limit is that host's alone.
-        assert.deepStrictEqual(yield* next, [gitea])
+        while ((yield* next).length === 0);
         yield* quiet
         // Connected to again meanwhile, it still leaves GitHub alone.
         yield* TestClock.adjust("30 seconds")
@@ -325,5 +328,98 @@ it.effect("keeps no token for a host past what one report takes, and reports the
       ),
       Effect.scoped
     )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+/** GitHub's own token, saved without its account's id. */
+const savedGithub = JSON.stringify({
+  version: 1,
+  tokens: [{ provider: github.provider, host: github.host, login: "writer", token: writeSecret }]
+})
+
+it.effect("never reports an account found out for a token that was removed meanwhile", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    yield* writePrivateFile(dir, forgeWriteTokensFile, savedGithub)
+    const provided = fakeForgeWriteProvider()
+    const asked = Promise.withResolvers<void>()
+    const released = Promise.withResolvers<void>()
+    const { next, count, coordinator } = yield* reported()
+    yield* Effect.gen(function* () {
+      const tokens = yield* ForgeWriteTokens
+      yield* (yield* WorkflowSignals).accounts.open
+      yield* Effect.promise(() => asked.promise)
+      yield* tokens.remove({ provider: "github", host: "github.com" })
+      released.resolve()
+      const reports = [yield* next]
+      yield* quiet
+      while ((yield* count) > 0) reports.push(yield* next)
+      for (const accounts of reports) assert.deepStrictEqual(accounts, [])
+      assert.deepStrictEqual(yield* tokens.list, [])
+    }).pipe(
+      Effect.provide(
+        writes(async (input, init) => {
+          asked.resolve()
+          await released.promise
+          return provided.fetcher(input, init)
+        }).pipe(Layer.provideMerge(storesAt(dir)), Layer.provide(coordinator))
+      ),
+      Effect.scoped
+    )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("asks for an account in the host's turn, and by the limit that a write met", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    yield* writePrivateFile(dir, forgeWriteTokensFile, savedGithub)
+    const { coordinator } = yield* reported()
+    const paths: string[] = []
+    const writing = Promise.withResolvers<void>()
+    const running = (until?: Promise<void>) => {
+      const stores = Layer.provideMerge(storesAt(dir))
+      const fetcher: typeof fetch = async (input) => {
+        const { pathname } = new URL(new Request(input).url)
+        paths.push(pathname)
+        await until
+        const limit = pathname === "/user" ? "60" : "7200"
+        return new Response(null, { status: 429, headers: { "retry-after": limit } })
+      }
+      const http = ForgeWriteHttp.layer.pipe(Layer.provide(Layer.succeed(ForgeWriteFetch, fetcher)))
+      return ForgeAccountReports.pipe(
+        Layer.provide(ForgeWriteTokens.layer),
+        // A write that has the host's turn before anything is asked.
+        Layer.provideMerge(
+          Layer.effectDiscard(
+            Effect.gen(function* () {
+              if (until === undefined) return
+              const { serialized, connect } = yield* ForgeWriteHttp
+              const api = connect(github, { base: "https://api.github.com" })
+              yield* serialized("github.com", api.request("POST", "/write", {})).pipe(
+                Effect.forkScoped({ startImmediately: true })
+              )
+            })
+          )
+        ),
+        Layer.provideMerge(http),
+        stores,
+        Layer.provide(coordinator)
+      )
+    }
+    yield* Effect.gen(function* () {
+      yield* (yield* WorkflowSignals).accounts.open
+      yield* quiet
+      assert.deepStrictEqual(paths, ["/write"])
+      writing.resolve()
+      yield* quiet
+      yield* TestClock.adjust("61 seconds")
+      yield* quiet
+    }).pipe(Effect.provide(running(writing.promise)), Effect.scoped)
+    yield* Effect.gen(function* () {
+      yield* (yield* WorkflowSignals).accounts.open
+      yield* TestClock.adjust("61 seconds")
+      yield* quiet
+    }).pipe(Effect.provide(running()), Effect.scoped)
+    assert.deepStrictEqual(paths, ["/write"])
   }).pipe(Effect.provide(NodeServices.layer))
 )

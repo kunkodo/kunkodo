@@ -69,6 +69,35 @@ it.effect("waits a bounded number of times for repeated rate limiting", () =>
   })
 )
 
+it.effect("keeps the latest of two limits, whichever answer comes last", () =>
+  Effect.gen(function* () {
+    const read = Promise.withResolvers<void>()
+    let sent = 0
+    const fake = Layer.succeed(ForgeWriteFetch, async (input) => {
+      sent += 1
+      const reading = String(input).endsWith("/read")
+      if (reading) await read.promise
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": reading ? "60" : "7200" }
+      })
+    })
+    yield* Effect.gen(function* () {
+      const http = yield* ForgeWriteHttp
+      const api = http.connect(key, { base: http.origin(key.host, "api.github.com") })
+      const reading = yield* Effect.forkChild(Effect.flip(api.request("GET", "/read")), {
+        startImmediately: true
+      })
+      yield* Effect.flip(api.request("POST", "/write", {}))
+      read.resolve()
+      yield* Fiber.join(reading)
+      yield* TestClock.adjust("61 seconds")
+      yield* Effect.flip(api.request("GET", "/read"))
+      assert.strictEqual(sent, 2)
+    }).pipe(Effect.provide(httpOver(fake)))
+  })
+)
+
 it.effect("uses only the configured loopback origin and refuses redirects", () =>
   Effect.gen(function* () {
     const requests: Request[] = []

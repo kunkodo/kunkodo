@@ -281,62 +281,73 @@ const make = Effect.gen(function* () {
   })
 
   /**
-   * The account that a token is for, by its id. One saved without the id has
-   * it asked of the provider now, and kept, unless the token was removed or set
-   * again meanwhile.
+   * The accounts that the tokens kept now are for, those whose ids are known. A
+   * file from before there was a limit can hold more hosts than a report takes.
+   * Those saved first are reported then, and the log says so.
    */
-  const accountOf = Effect.fn("ForgeWriteTokens.accountOf")(function* (stored: StoredWriteToken) {
-    const { provider, host, login, accountId } = stored
-    if (accountId !== undefined) return { provider, host, login, accountId }
-    const found = yield* identify(stored, true)
-    const account = { login: found.login, accountId: found.accountId }
-    yield* lock.withPermits(1)(
-      Effect.suspend(() =>
-        tokens.get(host) === stored
-          ? change((staged) => staged.set(host, { ...stored, ...account }))
-          : Effect.void
-      )
-    )
-    return { provider, host, ...account }
-  })
-
-  /**
-   * The accounts that the tokens are for. `askAgainAt` is when to ask a
-   * provider for one that it could not give now: when its rate limit ends, or 0
-   * for as soon as is reasonable; none when nothing is missing. A token that it
-   * refuses is left out: it writes as no one.
-   *
-   * A file from before there was a limit can hold more hosts than a report
-   * takes. Those saved first are reported then, and the log says so.
-   */
-  const accounts = Effect.fn("ForgeWriteTokens.accounts")(function* () {
-    let askAgainAt: number | undefined
-    const missing = (at: number | undefined) =>
-      Effect.sync(() => {
-        if (at !== undefined) askAgainAt = Math.min(askAgainAt ?? at, at)
-        return []
-      })
+  const accounts = Effect.gen(function* () {
     if (tokens.size > maxForgeAccounts)
       yield* Effect.logWarning(
         `This machine has write tokens for ${tokens.size} hosts. The Coordinator is told of the first ${maxForgeAccounts} alone, and knows nobody by the others: remove those not used any more.`
       )
-    const known = yield* Effect.forEach([...tokens.values()].slice(0, maxForgeAccounts), (stored) =>
-      accountOf(stored).pipe(
-        Effect.map((account): ReadonlyArray<ForgeAccount> => [account]),
-        Effect.catchTags({
-          ForgeTokenRejected: ({ problem }) => missing(problem === "refused" ? undefined : 0),
-          ForgeWriteRefused: ({ status, limitedUntil }) =>
-            missing(limitedUntil ?? (status === 401 || status === 403 ? undefined : 0))
-        })
+    return [...tokens.values()]
+      .slice(0, maxForgeAccounts)
+      .flatMap(({ provider, host, login, accountId }): ReadonlyArray<ForgeAccount> =>
+        accountId === undefined ? [] : [{ provider, host, login, accountId }]
+      )
+  }).pipe(lock.withPermits(1), Effect.withSpan("ForgeWriteTokens.accounts"))
+
+  /**
+   * Asks the provider which account a token saved without the id is for, and
+   * keeps the answer with that very token: not once it was removed or set again
+   * meanwhile. In the host's turn, as a write is, so that both go by one limit.
+   */
+  const discoverOne = Effect.fn("ForgeWriteTokens.discoverOne")(function* (
+    stored: StoredWriteToken
+  ) {
+    const { host } = stored
+    const { login, accountId } = yield* http.serialized(host, identify(stored, true))
+    yield* lock.withPermits(1)(
+      Effect.suspend(() =>
+        tokens.get(host) === stored
+          ? changeAccounts((staged) => staged.set(host, { ...stored, login, accountId }))
+          : Effect.void
       )
     )
-    return { accounts: known.flat(), askAgainAt }
+  })
+
+  /**
+   * Finds out the ids that the tokens lack. Answers with when to ask again for
+   * one that could not be had now: when the provider's rate limit ends, or 0 for
+   * as soon as is reasonable; none when nothing is left to ask. A token that is
+   * refused is not asked about again: it writes as no one.
+   */
+  const discover = Effect.fn("ForgeWriteTokens.discover")(function* () {
+    const lacking = [...tokens.values()].filter(({ accountId }) => accountId === undefined)
+    const again = yield* Effect.forEach(
+      lacking,
+      (stored) =>
+        discoverOne(stored).pipe(
+          Effect.as(undefined),
+          Effect.catchTags({
+            ForgeTokenRejected: ({ problem }) =>
+              Effect.succeed(problem === "refused" ? undefined : 0),
+            ForgeWriteRefused: ({ status, limitedUntil }) =>
+              Effect.succeed(limitedUntil ?? (status === 401 || status === 403 ? undefined : 0)),
+            StoreError: () => Effect.succeed(0)
+          })
+        ),
+      { concurrency: 8 }
+    )
+    const due = again.filter((at) => at !== undefined)
+    return due.length === 0 ? undefined : Math.min(...due)
   })
 
   return {
     set,
     remove,
     accounts,
+    discover,
     list: Effect.sync(() => [...tokens.values()].map(publicAccount)),
     find: (host: string) => Effect.sync(() => tokens.get(host))
   }

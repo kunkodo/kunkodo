@@ -11,6 +11,10 @@ import { WorkflowSignals } from "./WorkflowSignals.ts"
  * the last report is the whole truth and one that was lost is made good by the
  * next. A report names the revision of the one before it. So one that was sent,
  * never answered and arrives after a later one is refused.
+ *
+ * It is only ever of what is kept on disk. The ids that tokens from before
+ * 0.11.0 lack are found out beside it, and one that was found is a change like
+ * any other.
  */
 export const ForgeAccountReports = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -21,9 +25,9 @@ export const ForgeAccountReports = Layer.effectDiscard(
     // after a start, at another Coordinator, or once an answer was lost.
     let revision = 0
 
-    /** When to report again though nothing changes, 0 for soon; or never. */
+    /** Whether the Coordinator is to be told again, though nothing changes. */
     const report = Effect.gen(function* () {
-      const { accounts, askAgainAt } = yield* tokens.accounts()
+      const accounts = yield* tokens.accounts
       const send = (client: ManagerClient) =>
         client.ReportForgeAccounts({ expectedRevision: revision, accounts })
       return yield* coordinator
@@ -38,20 +42,20 @@ export const ForgeAccountReports = Layer.effectDiscard(
         .pipe(
           Effect.map((kept) => {
             revision = kept.revision
-            return askAgainAt
+            return false
           }),
           // A Coordinator from before 0.9.0 has no such call. It is asked again
           // when it is next connected to, as after it was replaced.
           Effect.catchDefect(() =>
             Effect.logDebug("The Coordinator did not take the write tokens' accounts").pipe(
-              Effect.as(undefined)
+              Effect.as(false)
             )
           )
         )
     }).pipe(
       Effect.catch((error) =>
         Effect.logDebug("The write tokens' accounts are to be reported again", error._tag).pipe(
-          Effect.as(0)
+          Effect.as(true)
         )
       )
     )
@@ -61,15 +65,21 @@ export const ForgeAccountReports = Layer.effectDiscard(
       yield* changed.await
       while (true) {
         yield* changed.close
-        const againAt = yield* report
-        if (againAt === undefined) {
-          failures = 0
-          yield* changed.await
-          continue
-        }
-        failures += 1
-        const wait = Math.max(retryDelay(failures), againAt - (yield* Clock.currentTimeMillis))
-        yield* changed.await.pipe(Effect.timeoutOption(wait))
+        const again = yield* report
+        failures = again ? failures + 1 : 0
+        yield* again
+          ? changed.await.pipe(Effect.timeoutOption(retryDelay(failures)))
+          : changed.await
+      }
+    }).pipe(Effect.forkScoped)
+
+    yield* Effect.gen(function* () {
+      let failures = 0
+      while (true) {
+        const againAt = yield* tokens.discover()
+        if (againAt === undefined) return
+        const now = yield* Clock.currentTimeMillis
+        yield* Effect.sleep(Math.max(retryDelay(++failures), againAt - now))
       }
     }).pipe(Effect.forkScoped)
   })
