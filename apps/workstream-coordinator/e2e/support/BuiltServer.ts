@@ -29,26 +29,26 @@ export const tempRoot = FileSystem.FileSystem.pipe(
   Effect.provide(NodeFileSystem.layer)
 )
 
+/** What to run as the server, and the data root that it is given. */
+interface Program {
+  readonly command: ReadonlyArray<string>
+  readonly cwd: string
+  readonly environment: Readonly<Record<string, string | undefined>>
+  readonly dataRoot: string
+}
+
 const launch = Effect.fnUntraced(function* (
-  root: string,
-  port: number,
-  origins: string,
-  environment: Readonly<Record<string, string>>
+  { command: [file = "", ...args], cwd, environment, dataRoot }: Program,
+  port: number
 ) {
   const server = yield* Effect.acquireRelease(
     Effect.sync(() => {
-      const child = spawn(process.execPath, [program], {
-        cwd: root,
+      const child = spawn(file, args, {
+        cwd,
         env: {
-          ...process.env,
-          // Never the engineer's own: a test names its database, or has none.
-          KUNKODO_COORDINATOR_DATABASE_URL: undefined,
-          KUNKODO_COORDINATOR_LISTEN_HOST: undefined,
-          KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: undefined,
-          KUNKODO_DATA_DIR: root,
-          KUNKODO_COORDINATOR_PORT: String(port),
-          KUNKODO_COORDINATOR_ALLOWED_ORIGINS: origins,
-          ...environment
+          ...environment,
+          KUNKODO_DATA_DIR: dataRoot,
+          KUNKODO_COORDINATOR_PORT: String(port)
         },
         stdio: ["ignore", "pipe", "pipe"]
       })
@@ -75,9 +75,11 @@ const launch = Effect.fnUntraced(function* (
   )
   return {
     port,
-    directory: join(root, "workstream-coordinator"),
+    directory: join(dataRoot, "workstream-coordinator"),
     log: server.log,
     exited: Effect.promise(() => server.closed),
+    /** Asks it to stop as `docker stop` does. */
+    terminate: Effect.sync(() => server.child.kill("SIGTERM")),
     running: () => server.child.exitCode === null && server.child.signalCode === null
   }
 })
@@ -90,23 +92,10 @@ export class StartupFailed extends Schema.TaggedError<
   output: Schema.String
 }) {}
 
-/**
- * Waits for the built server to announce that it is serving, or for it to
- * exit. `environment` adds to the server's, such as its forges' loopback
- * origins.
- */
-export const start = Effect.fn("start")(function* (
-  root: string,
-  origins = "",
-  environment: Readonly<Record<string, string>> = {}
-) {
+/** Waits for a server to announce that it is serving, or for it to exit. */
+export const startProgram = Effect.fn("startProgram")(function* (options: Program) {
   while (true) {
-    const server = yield* launch(
-      root,
-      10_000 + Math.floor(Math.random() * 20_000),
-      origins,
-      environment
-    )
+    const server = yield* launch(options, 10_000 + Math.floor(Math.random() * 20_000))
     while (server.running()) {
       if (server.log().includes("Listening on")) return server
       yield* Effect.sleep("25 millis")
@@ -116,6 +105,30 @@ export const start = Effect.fn("start")(function* (
     if (!output.includes("EADDRINUSE")) return yield* new StartupFailed({ code, output })
   }
 })
+
+/**
+ * Starts the built server. `environment` adds to its own, such as its forges'
+ * loopback origins.
+ */
+export const start = (
+  root: string,
+  origins = "",
+  environment: Readonly<Record<string, string>> = {}
+) =>
+  startProgram({
+    command: [process.execPath, program],
+    cwd: root,
+    dataRoot: root,
+    environment: {
+      ...process.env,
+      // Never the engineer's own: a test names its database, or has none.
+      KUNKODO_COORDINATOR_DATABASE_URL: undefined,
+      KUNKODO_COORDINATOR_LISTEN_HOST: undefined,
+      KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: undefined,
+      KUNKODO_COORDINATOR_ALLOWED_ORIGINS: origins,
+      ...environment
+    }
+  })
 
 export type BuiltServer = Effect.Success<ReturnType<typeof start>>
 export const urlOf = ({ port }: BuiltServer, path = "/rpc/client") =>

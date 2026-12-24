@@ -11,6 +11,9 @@ packages/ui/**/__screenshots__/
 # Effect source checkout, created by `pnpm setup:effect-reference`
 .reference/
 
+# Settings with secrets, such as those of the Coordinator's Compose example
+.env
+
 # SQLite files, should a test or a KUNKODO_DATA_DIR point inside the repo
 *.sqlite
 *.sqlite-shm

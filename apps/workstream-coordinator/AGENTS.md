@@ -280,6 +280,16 @@ stop with `Shutdown`.
   pooler that keeps sessions (not PgBouncer's transaction mode). `SingleProcess`
   lists what only one process may do. Add to that list, and say so in the code,
   whatever else is kept in memory for every client or runs in the background.
+- **Deployment** (team-coordinator 0002, 0027). [`README.md`](README.md) is for
+  whoever runs a team's: the image (`Dockerfile`, built from the repository's
+  root), the Compose example with Postgres and Tailscale, the first admin's
+  code, upgrades, backups and what is secret. Keep it right when a setting, a
+  file of the data directory or a start's behaviour changes. The bundle has
+  every dependency in it, and the image installs none: a dependency that cannot
+  be bundled needs a change there. `e2e/Deployment.test.ts` follows the
+  Dockerfile's instructions without Docker (`e2e/support/Image.ts`, which has to
+  know each kind that it uses) from pnpm's store, and runs the README's
+  statement for a restored database.
 - **Two dialects:** its store is SQLite, or Postgres for teams (decision 0020),
   so migrations (`src/migrations.ts`) and queries must stay dialect-portable:
   TEXT ids and JSON, BIGINT millisecond timestamps, cursors and other counters

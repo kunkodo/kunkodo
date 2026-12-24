@@ -1,0 +1,90 @@
+# A team's Workstream Coordinator with its Postgres, served to the team's
+# tailnet over HTTPS by `tailscale serve`. Everything of your own goes in a
+# `.env` beside this file, made from docker-compose.example.env. README.md says
+# how to start it. Docker Compose 2.23.1 or later.
+#
+# No port is published on the machine: the only way in is the tailnet.
+name: kunkodo
+
+services:
+  coordinator:
+    image: kunkodo-coordinator
+    build:
+      context: ../..
+      dockerfile: apps/workstream-coordinator/Dockerfile
+    # It stops when it loses its database, and has to be started again.
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # Without a URL it would keep the record in SQLite, so an empty one stops
+      # Compose.
+      KUNKODO_COORDINATOR_DATABASE_URL: ${KUNKODO_COORDINATOR_DATABASE_URL:?set it in .env}
+      KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: ${KUNKODO_COORDINATOR_PUBLIC_ADDRESSES:?set it in .env}
+    volumes:
+      - coordinator:/data
+    networks:
+      - default
+      - database
+
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kunkodo
+      POSTGRES_DB: kunkodo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+    healthcheck:
+      # Over TCP: while it is first set up it answers on its socket alone.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=kunkodo"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    volumes:
+      # Postgres 18 keeps its data in a folder of its version in here.
+      - postgres:/var/lib/postgresql
+    networks:
+      - database
+
+  tailscale:
+    image: tailscale/tailscale:v1.106.6
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set it in .env}
+      # The key is for the first start: the volume keeps who this machine is.
+      TS_AUTH_ONCE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_HOSTNAME: ${TS_HOSTNAME:-kunkodo}
+      TS_SERVE_CONFIG: /config/serve.json
+    configs:
+      - source: serve
+        target: /config/serve.json
+    volumes:
+      - tailscale:/var/lib/tailscale
+
+networks:
+  # Postgres is reached by the Coordinator alone.
+  database:
+    internal: true
+
+volumes:
+  coordinator:
+  postgres:
+  tailscale:
+
+configs:
+  # HTTPS at the machine's MagicDNS name, which the container writes in place of
+  # TS_CERT_DOMAIN. `serve` passes that name on as the `Host`, as the
+  # Coordinator needs it.
+  serve:
+    content: |
+      {
+        "TCP": { "443": { "HTTPS": true } },
+        "Web": {
+          "$${TS_CERT_DOMAIN}:443": {
+            "Handlers": { "/": { "Proxy": "http://coordinator:7430" } }
+          }
+        }
+      }

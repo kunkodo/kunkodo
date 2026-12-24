@@ -113,6 +113,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Copying a workstream and switching Coordinators** (0026): paged export,
   atomic import, the desktop's join and leave sequence, and workflow state
   scoped to the selected Coordinator.
+- **The image, its example and a restored database** (0027): one bundle and no
+  packages; no port published; Tailscale in a container beside it; a restored
+  database's change log named anew by hand.
 
 ## Steps
 
@@ -216,10 +219,12 @@ Each service's version is raised once for the epic: the Agent Manager from
 - **Several Coordinator processes on one database** (0002): the feed's wake by
   `LISTEN`/`NOTIFY`, challenge nonces and revocations in the database, the
   pollers and workers held by one of them.
-- **A Coordinator restored from a backup** (0011): it keeps its change log's
-  identity while the log goes back, so a cursor kept from before can skip what
-  was written since. Whoever restores one gives it a new identity; the
-  deployment's instructions do not say how yet (step 8).
+- **A Coordinator restored from a backup** (0011, 0027): the README has whoever
+  restores one give its log a new identity, by a statement in `psql`. Nothing
+  notices one that was not given it. A command of the Coordinator's could
+  restore a dump and do both.
+- **The image in a registry** (0002): built from a checkout until there are
+  releases.
 - **Sign-in with an identity provider** beside enrolment (0003).
 - **A transcript span opened from another machine** at its turn, from the
   uploaded transcript (evidence-pointers-jira's backlog; 0005).

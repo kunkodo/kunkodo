@@ -1,0 +1,7 @@
+# What no image is built from: what is built or installed here, and secrets.
+.git
+.reference
+**/node_modules
+**/dist
+**/.env
+**/*.sqlite*

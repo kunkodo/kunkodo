@@ -55,6 +55,9 @@ The Agent Manager's address shows a browser only that it is running. A client
 connects by proving that it has the token that the Agent Manager keeps in its
 folder (`agent-manager/client-token`), which only your own user can read.
 
+To run a Workstream Coordinator that a team shares, in Docker, see
+[its README](apps/workstream-coordinator/README.md).
+
 Set `ELECTRON_SKIP_BINARY_DOWNLOAD=1` to install without Electron's binary, as
 the Chromatic workflow does. Without it, the desktop app's end-to-end tests and
 `pnpm --filter @kunkodo/desktop package` cannot run; CI's main workflow installs
