@@ -50,6 +50,8 @@ interface Made {
   readonly outcome:
     | { readonly type: "code"; readonly code: string }
     | { readonly type: "lost" | "used" | "withdrawn" | "expired" }
+  /** Whether the keyboard goes to it: only where the engineer still waited for it. */
+  readonly takesFocus: boolean
 }
 
 /** How the invitation's code has ended, by the team's record or the clock. */
@@ -81,7 +83,7 @@ const back = (button: { readonly current: HTMLButtonElement | null }) =>
 
 /** The code of an invitation just made: here once, and nowhere after. */
 function CodePanel({
-  made: { invitation, own, outcome },
+  made: { invitation, own, outcome, takesFocus },
   address,
   onCopy,
   onDone
@@ -90,24 +92,14 @@ function CodePanel({
   readonly onDone: () => void
 }) {
   const panel = useRef<HTMLDivElement>(null)
-  // The code is what the engineer asked for: the keyboard goes to it, unless
-  // they went on to something else while its answer was late.
   useLayoutEffect(() => {
-    const { activeElement, body } = document
-    const idle =
-      activeElement === null ||
-      activeElement === body ||
-      (activeElement instanceof HTMLButtonElement &&
-        activeElement.closest("[data-invite]") !== null &&
-        activeElement.closest("[data-code]") === null)
-    if (idle) panel.current?.focus()
-  }, [])
+    if (takesFocus) panel.current?.focus()
+  }, [takesFocus])
   const title = own ? "A code for your other machine" : `A code for ${invitation.name}`
   return (
     <div
       ref={panel}
       tabIndex={-1}
-      data-code
       role="group"
       aria-label={title}
       className="flex flex-col gap-2 rounded-md border border-sky-600/40 bg-sky-500/5 p-3 text-sm outline-none"
@@ -178,9 +170,14 @@ export function InviteForm({
   const [asking, setAsking] = useState(false)
   const [name, setName] = useState("")
   const [made, setMade] = useState<ReadonlyArray<Made>>([])
-  // Seen to have ended, a code is dropped for good.
+  const form = useRef<HTMLDivElement>(null)
+  // Seen to have ended, a code is dropped for good. So is what to do about one
+  // that was lost.
   const ended = made.map((one): Made => {
-    const type = one.outcome.type === "code" ? ending(one, names, now) : undefined
+    const type =
+      one.outcome.type === "code" || one.outcome.type === "lost"
+        ? ending(one, names, now)
+        : undefined
     return type === undefined ? one : { ...one, outcome: { type } }
   })
   if (ended.some((one, index) => one !== made[index])) setMade(ended)
@@ -204,16 +201,21 @@ export function InviteForm({
     own: boolean,
     answer: Promise<InviteResult | undefined>
   ): Promise<boolean> => {
+    // The control that asked, which the engineer may leave before the answer.
+    const from = document.activeElement
     const receipt = (await answer)?.receipt
     // Gone with the form: nothing else may keep the code.
     if (!mounted.current || receipt === undefined) return false
     const { invitation, code } = receipt
+    // Where that control is gone, the keyboard fell back to what holds this form.
+    const active = document.activeElement
+    const takesFocus = active === null || active === from || active.contains(form.current)
     setMade((before) => {
       // Answered already, with the code or its end: a repeat has neither.
       if (before.some((one) => one.key === key)) return before
       const outcome =
         code === undefined ? { type: "lost" as const } : { type: "code" as const, code }
-      return [...before, { key, invitation, own, outcome }]
+      return [...before, { key, invitation, own, outcome, takesFocus }]
     })
     return true
   }
@@ -227,7 +229,7 @@ export function InviteForm({
     setAsking(false)
   }
   return (
-    <div data-invite className="flex flex-col gap-2">
+    <div ref={form} className="flex flex-col gap-2">
       {ended.map((one) => (
         <CodePanel
           key={one.key}

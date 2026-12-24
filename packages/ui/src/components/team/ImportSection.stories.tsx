@@ -203,6 +203,40 @@ export const UnansweredAndThere = meta.story({
   }
 })
 
+/** An import without an answer whose workstream the list read since does not have. */
+export const UnansweredNotListed = meta.story({
+  args: {
+    state: {
+      ...listed,
+      workstreams: [packaging!],
+      titles: { [core!.id]: core!.title, [packaging!.id]: packaging!.title },
+      chosen: [packaging!.id],
+      items: {
+        [core!.id]: {
+          status: "unconfirmed",
+          transferId: "transfer",
+          problem:
+            "No answer came, so it is not known whether it was imported. Retry sends the same import, which is never made twice."
+        }
+      }
+    }
+  }
+})
+
+UnansweredNotListed.test(
+  "keeps its title and both ways on",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await expect(
+      canvas.getByText(/^Waiting for the answer about Workstream Coordinator core/)
+    ).toBeVisible()
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await expect(args.onRetry).toHaveBeenCalledExactlyOnceWith(core!.id)
+    await userEvent.click(canvas.getByRole("button", { name: "Go on without its answer" }))
+    await expect(args.onAbandon).toHaveBeenCalledExactlyOnceWith(core!.id)
+  }
+)
+
 /** The Coordinator left behind had none. */
 export const NoWorkstreams = meta.story({
   args: { state: { ...listed, workstreams: [] } }

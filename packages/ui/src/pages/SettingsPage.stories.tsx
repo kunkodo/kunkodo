@@ -11,7 +11,8 @@ import {
   type CheckerSettingsChange,
   type Integration,
   InvalidConfigOption,
-  StoreError
+  StoreError,
+  type Workstream
 } from "@kunkodo/protocol"
 import { Redacted } from "effect"
 import { useState } from "react"
@@ -1751,5 +1752,42 @@ TeamInApp.test(
     await userEvent.click(section.getByRole("button", { name: "Go on without its answer" }))
     await userEvent.click(await section.findByRole("button", { name: "Import 2 workstreams" }))
     await waitFor(() => expect(moved.importWorkstream).toHaveBeenCalledTimes(2))
+  }
+)
+
+TeamInApp.test(
+  "keeps an import without an answer when the list read again does not have it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const [core, , inbox] = workstreams
+    const listing = (rows: ReadonlyArray<Workstream>) =>
+      mocked(moved.localWorkstreams).mockResolvedValueOnce({
+        status: "done",
+        value: { workstreams: rows }
+      })
+    listing([core!, inbox!])
+    mocked(moved.importWorkstream).mockResolvedValueOnce({ status: "unconfirmed" })
+    const section = within(await teamRegion(canvas, "Import workstreams"))
+    await userEvent.click(section.getByRole("button", { name: "Show this machine's workstreams" }))
+    await userEvent.click(await section.findByRole("checkbox", { name: /Coordinator core/ }))
+    await userEvent.click(section.getByRole("button", { name: "Import 1 workstream" }))
+    await section.findByRole("button", { name: "Retry" })
+    listing([inbox!])
+    await userEvent.click(section.getByRole("button", { name: "Read them again" }))
+    await waitFor(() =>
+      expect(section.queryByRole("checkbox", { name: /Coordinator core/ })).toBeNull()
+    )
+    await expect(section.getByText("Workstream Coordinator core")).toBeVisible()
+    mocked(moved.importWorkstream).mockResolvedValueOnce({
+      status: "refused",
+      reason: "workstream_not_found"
+    })
+    await userEvent.click(section.getByRole("button", { name: "Retry" }))
+    await section.findByText(/no longer has the workstream/)
+    const [sent, retried] = mocked(moved.importWorkstream).mock.calls
+    await expect(retried).toEqual(sent)
+    // Answered, so the others can go.
+    await userEvent.click(section.getByRole("checkbox", { name: /Inbox and checker/ }))
+    await expect(section.getByRole("button", { name: "Import 1 workstream" })).toBeEnabled()
   }
 )

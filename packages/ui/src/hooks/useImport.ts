@@ -18,6 +18,11 @@ export type ImportItem =
 export interface ImportState {
   /** This machine's own workstreams, once they were asked for. */
   readonly workstreams?: ReadonlyArray<Workstream>
+  /**
+   * The title of each workstream listed so far: one being imported can be gone
+   * from the list when it is read again, as with a database put back.
+   */
+  readonly titles?: Readonly<Record<string, string>>
   readonly reading: boolean
   readonly problem?: string
   readonly chosen: ReadonlyArray<string>
@@ -98,7 +103,15 @@ export const useImport = (
         ...before,
         reading: false,
         ...(problem === undefined ? {} : { problem }),
-        ...(outcome.status === "done" ? { workstreams: outcome.value.workstreams } : {})
+        ...(outcome.status === "done"
+          ? {
+              workstreams: outcome.value.workstreams,
+              titles: {
+                ...before.titles,
+                ...Object.fromEntries(outcome.value.workstreams.map(({ id, title }) => [id, title]))
+              }
+            }
+          : {})
       }))
     },
     choose(id: string, chosen: boolean) {

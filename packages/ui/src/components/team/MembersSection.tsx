@@ -163,7 +163,7 @@ export function MembersSection({
       method === "RevokeMember" || (method === "ChangeMemberRole" && input.role === "member")
     return removesAdmin && input.memberId === onlyAdmin ? needsAnAdmin : undefined
   }
-  const line = (action: RosterAction) => (
+  const line = (action: RosterAction, onRetryAsked?: () => void) => (
     <TeamActionLine
       key={slotOf(action)}
       action={action}
@@ -171,7 +171,7 @@ export function MembersSection({
       shown={teamRecordShows(action, names, self?.memberId, now)}
       unavailable={unavailable}
       forbidden={forbidden(action)}
-      onRetry={(key) => void onRetry(key)}
+      onRetry={onRetryAsked ?? ((key) => void onRetry(key))}
       onDismiss={onDismiss}
     />
   )
@@ -183,12 +183,15 @@ export function MembersSection({
       text,
       label,
       question,
-      confirm
+      confirm,
+      retryQuestion
     }: {
       readonly text: string
       readonly label: string
       readonly question?: ReactNode
       readonly confirm?: string
+      /** Asked before Retry too, for what the change does now and did not when it was sent. */
+      readonly retryQuestion?: ReactNode
     }
   ) => {
     const slot = slotOf(submission)
@@ -200,6 +203,18 @@ export function MembersSection({
       if (unavailable !== undefined) return
       setAsked(undefined)
       onAction(submission)
+    }
+    const retrySlot = `retry:${slot}`
+    const retryAsks =
+      retryQuestion !== undefined && latest !== undefined && !isTeamActionUnderWay(latest)
+    if (retryAsks) shown.add(retrySlot)
+    const cancel = () => {
+      setAsked(undefined)
+      requestAnimationFrame(() =>
+        section.current
+          ?.querySelector<HTMLElement>(`[data-slot-key="${CSS.escape(slot)}"]`)
+          ?.focus()
+      )
     }
     return {
       button: (
@@ -225,19 +240,29 @@ export function MembersSection({
               action={confirm}
               unavailable={unavailable}
               onConfirm={send}
-              onCancel={() => {
-                setAsked(undefined)
-                requestAnimationFrame(() =>
-                  section.current
-                    ?.querySelector<HTMLElement>(`[data-slot-key="${CSS.escape(slot)}"]`)
-                    ?.focus()
-                )
-              }}
+              onCancel={cancel}
             >
               {question}
             </Confirm>
           ) : null}
-          {latest === undefined ? null : line(latest)}
+          {latest === undefined
+            ? null
+            : line(latest, retryAsks ? () => setAsked(retrySlot) : undefined)}
+          {retryAsks && asked === retrySlot && confirm !== undefined ? (
+            <Confirm
+              label={`Retry: ${label}`}
+              action={confirm}
+              unavailable={unavailable}
+              onConfirm={() => {
+                if (unavailable !== undefined) return
+                setAsked(undefined)
+                void onRetry(latest.input.idempotencyKey)
+              }}
+              onCancel={cancel}
+            >
+              {retryQuestion}
+            </Confirm>
+          ) : null}
         </>
       )
     }
@@ -249,6 +274,10 @@ export function MembersSection({
       machine.memberId === onlyAdmin &&
       machines.filter(({ memberId, revoked }) => memberId === onlyAdmin && revoked === undefined)
         .length === 1
+    const lastWarning =
+      here && lastOfAdmins
+        ? "This is the machine you are on, and the only one of the team's only admin. Once it is revoked, nobody is left who can invite people, enrol it again or revoke a machine. Make someone else an admin first."
+        : undefined
     const revoke = admin
       ? control(
           {
@@ -260,10 +289,11 @@ export function MembersSection({
             label: `Revoke the machine ${machine.label}`,
             confirm: `Revoke ${machine.label}`,
             question: here
-              ? lastOfAdmins
-                ? "This is the machine you are on, and the only one of the team's only admin. Once it is revoked, nobody is left who can invite people, enrol it again or revoke a machine. Make someone else an admin first."
-                : "This is the machine you are on: it loses the Coordinator at once, and only a new code brings it back, as a new machine."
-              : "It loses the Coordinator at once: its app and its agents can no longer read or write there. What they wrote stays. It comes back only with a new code, as a new machine."
+              ? (lastWarning ??
+                "This is the machine you are on: it loses the Coordinator at once, and only a new code brings it back, as a new machine.")
+              : "It loses the Coordinator at once: its app and its agents can no longer read or write there. What they wrote stays. It comes back only with a new code, as a new machine.",
+            // The others may have gone since it was sent.
+            retryQuestion: lastWarning
           }
         )
       : undefined
@@ -461,7 +491,7 @@ export function MembersSection({
           </ul>
         </div>
       )}
-      {elsewhere.map(line)}
+      {elsewhere.map((action) => line(action))}
       {gone.length + goneMachines.length === 0 ? null : (
         <details className="text-xs">
           <summary className="w-fit cursor-pointer text-muted-foreground">

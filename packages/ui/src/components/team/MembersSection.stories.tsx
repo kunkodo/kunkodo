@@ -270,6 +270,20 @@ export const CodeLost = meta.story({
   play: CodeShown.input.play!
 })
 
+CodeLost.test(
+  "says no more to withdraw it once it was withdrawn",
+  { ...noSnapshot, ...changesLater },
+  async ({ canvas }) => {
+    await expect(canvas.getByText(/An admin can withdraw this one, below/)).toBeVisible()
+    later.set({
+      invitations: [],
+      names: { ...names, invitation: () => ({ ...barbara, expires: now }) }
+    })
+    await expect(await canvas.findByText(/^It was withdrawn/)).toBeVisible()
+    await expect(canvas.queryByText(/An admin can withdraw this one, below/)).toBeNull()
+  }
+)
+
 const inviteHeld = held<unknown[], InviteResult>()
 const inviting = {
   method: "Invite",
@@ -305,6 +319,22 @@ const asked = (key: string, name: string) => ({
   input: { name, idempotencyKey: key },
   status: "sent-but-unconfirmed" as const
 })
+InviteUnconfirmed.test(
+  "leaves the keyboard where the engineer went while an answer was late",
+  {
+    ...noSnapshot,
+    args: { actions: [asked("first", "Barbara Liskov"), asked("second", "Frances Allen")] }
+  },
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getAllByRole("button", { name: "Retry" })[0]!)
+    const elsewhere = canvas.getAllByRole("button", { name: "Dismiss" })[1]!
+    elsewhere.focus()
+    inviteHeld.resolve(made(barbara))
+    await canvas.findByText(code)
+    await expect(elsewhere).toHaveFocus()
+  }
+)
+
 /** The answers to each Retry, by its key: a story gives them in the order it likes. */
 const answers = new Map<string, PromiseWithResolvers<InviteResult>>()
 
@@ -334,6 +364,10 @@ export const TwoCodes = meta.story({
     await canvas.findByText(secondCode)
     answers.get("first")!.resolve(made(barbara))
     await canvas.findByText(code)
+    // Both panels in a small window's snapshot.
+    canvas
+      .getByRole("group", { name: "A code for Frances Allen" })
+      .scrollIntoView({ block: "start" })
   }
 })
 
@@ -470,6 +504,45 @@ const demoteSelf = {
   method: "ChangeMemberRole",
   input: { memberId: ada.id, role: "member", idempotencyKey: "role" }
 }
+
+const revokeDesk = {
+  method: "RevokeMachine",
+  input: { machineId: adasDesk.id, idempotencyKey: "desk" }
+}
+
+/**
+ * Retrying the revocation of this machine, which was one of two when it was
+ * sent and is the only admin's last now: asked again, with what it does now.
+ */
+export const RetryingTheLastMachine = meta.story({
+  ...changesLater,
+  args: {
+    members: [ada],
+    machines: [adasDesk, adasLaptop],
+    invitations: [],
+    actions: [change({ ...revokeDesk, status: "sent-but-unconfirmed" })]
+  },
+  async play({ canvas, userEvent }) {
+    later.set({ machines: [adasDesk] })
+    await waitFor(() => expect(canvas.queryByText("ada-travel")).toBeNull())
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await canvas.findByText(/nobody is left who can invite people/)
+  }
+})
+
+RetryingTheLastMachine.test(
+  "sends the same revocation only once that is confirmed",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    await expect(args.onRetry).not.toHaveBeenCalled()
+    await userEvent.click(canvas.getByRole("button", { name: "Keep unchanged" }))
+    await expect(args.onRetry).not.toHaveBeenCalled()
+    await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
+    await userEvent.click(canvas.getByRole("button", { name: "Revoke ada-desk" }))
+    await expect(args.onRetry).toHaveBeenCalledExactlyOnceWith("desk")
+    await expect(args.onAction).not.toHaveBeenCalled()
+  }
+)
 
 /** Three changes, each with its own record: one on its way, one unconfirmed, one refused. */
 export const Changing = meta.story({

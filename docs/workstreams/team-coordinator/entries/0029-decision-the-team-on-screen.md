@@ -53,14 +53,15 @@ How the screens of 0008 work, where it leaves that open.
   manage the team. A question left open and a Retry go by the same rules as the
   control they came from: the reader's role now, the only admin, and whether the
   team's record is live. What became of the change stays to be read and
-  dismissed.
+  dismissed. A Retry that would now revoke the only admin's last machine asks
+  with that warning first.
 - **Importing** reads the workstreams left behind when asked, since that starts
   the local Coordinator. The chosen ones go one after another. One without an
   answer ends the run, because the next would replace the receipt that its Retry
   asks for (0026). No other starts until Retry has the answer or the engineer
-  chooses to go on without it, which gives up knowing what did not move. What
-  did not move is listed under each workstream by session, with what to do
-  again.
+  chooses to go on without it, which gives up knowing what did not move. It
+  stays there with its title when the list is read again without it. What did
+  not move is listed under each workstream by session, with what to do again.
 - **A session on another machine** is opened from the Coordinator only after the
   local Agent Manager has said that it has no such session. While the
   Coordinator's record cannot say where a session is, the page says that. In a

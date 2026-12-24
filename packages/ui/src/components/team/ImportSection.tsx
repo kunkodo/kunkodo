@@ -197,18 +197,34 @@ export function ImportSection({
   decisionName
 }: ImportSectionProps) {
   const id = useId()
-  const { workstreams, reading, problem, chosen, items } = state
+  const { workstreams, reading, problem, chosen, items, titles } = state
   const importing = isImporting(state)
   const rows = groupWorkstreams(workstreams ?? []).flatMap((group) => group.workstreams)
   /** Whether it can be imported: not there already, nor sent without an answer. */
   const offered = (workstream: Workstream) =>
     present(workstream.id) === false && items[workstream.id]?.status !== "unconfirmed"
+  // An import goes on, and waits for its answer, whatever the list says since.
+  const unlisted = Object.keys(items).filter((key) => !rows.some((row) => row.id === key))
+  const titleOf = (key: string) =>
+    rows.find((row) => row.id === key)?.title ?? titles?.[key] ?? "a workstream no longer listed"
+  const progress = (key: string, item: ImportItem) => (
+    <Progress
+      item={item}
+      present={present(key)}
+      blocked={unavailable ?? (importing ? "Another import is under way." : undefined)}
+      busy={importing}
+      onRetry={() => onRetry(key)}
+      onAbandon={() => onAbandon(key)}
+      session={session}
+      decisionName={decisionName}
+    />
+  )
   const waiting = unanswered(state)
   const blocked =
     unavailable ??
     (waiting === undefined
       ? undefined
-      : `Waiting for the answer about ${rows.find(({ id: row }) => row === waiting)?.title ?? "another workstream"}: retry it, or go on without it.`)
+      : `Waiting for the answer about ${titleOf(waiting)}: retry it, or go on without it.`)
   const selected = rows.filter((row) => chosen.includes(row.id) && offered(row))
   return (
     <section
@@ -229,6 +245,21 @@ export function ImportSection({
         <Alert variant="destructive">
           <AlertDescription>{problem}</AlertDescription>
         </Alert>
+      )}
+      {unlisted.length === 0 ? null : (
+        <div className="flex flex-col gap-1.5">
+          <h3 id={`${id}-unlisted`} className="text-xs font-medium">
+            Not in this machine's list any more
+          </h3>
+          <ul aria-labelledby={`${id}-unlisted`} className="flex flex-col gap-2">
+            {unlisted.map((key) => (
+              <li key={key} className="flex flex-col gap-1 text-sm">
+                <span className="wrap-anywhere">{titleOf(key)}</span>
+                {progress(key, items[key]!)}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {workstreams === undefined ? null : rows.length === 0 ? (
         <p className="text-sm text-muted-foreground">
@@ -266,20 +297,7 @@ export function ImportSection({
                     </span>
                   </label>
                   {item === undefined ? null : (
-                    <div className="pl-5.5">
-                      <Progress
-                        item={item}
-                        present={there}
-                        blocked={
-                          unavailable ?? (importing ? "Another import is under way." : undefined)
-                        }
-                        busy={importing}
-                        onRetry={() => onRetry(workstream.id)}
-                        onAbandon={() => onAbandon(workstream.id)}
-                        session={session}
-                        decisionName={decisionName}
-                      />
-                    </div>
+                    <div className="pl-5.5">{progress(workstream.id, item)}</div>
                   )}
                 </li>
               )
