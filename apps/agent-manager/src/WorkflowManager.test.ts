@@ -616,9 +616,13 @@ it.live("says who has a workflow enabled that the Coordinator refuses to enable 
                 new WorkflowAlreadyEnabled({
                   workflowId,
                   workstreamId,
-                  enablementId: EnablementId.make("01a29e15-8a35-7399-a92d-bd877c493739"),
-                  holder: { member: grace, machine: "Laptop" },
-                  replaceable: false
+                  held: [
+                    {
+                      enablementId: EnablementId.make("01a29e15-8a35-7399-a92d-bd877c493739"),
+                      holder: { member: grace, machine: "Laptop" },
+                      replaceable: false
+                    }
+                  ]
                 })
               )
             : Effect.succeed({
@@ -853,6 +857,53 @@ const twoWorkstreams = Effect.gen(function* () {
     })
   return { client, handlers, first, second, workflow, dispute, follow, sql }
 })
+
+for (const count of [2, 3]) {
+  it.live(`enables a workflow again where ${count} lost databases each left it enabled`, () =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const { client, handlers, first, second, workflow, sql } = yield* twoWorkstreams
+      for (let n = 1; n <= count; n++) {
+        const enablementId = EnablementId.make(`01a29e15-8a35-7399-a92d-00000000000${n}`)
+        yield* client.SubscribeWorkflow({
+          managerId: ManagerId.make(`lost-${n}`),
+          enablementId,
+          workflowId: workflow.id,
+          version: 1,
+          workstreamId: second.id,
+          expectedRevision: 0,
+          idempotencyKey: "enable"
+        })
+        // Beside the others, as a Coordinator from before 0.9.0 allowed.
+        yield* sql`
+          UPDATE subscriptions
+          SET target_key = REPLACE(target_key, ${second.id}, ${first.id}),
+              subscription_json = REPLACE(subscription_json, ${second.id}, ${first.id})
+          WHERE subscriber_key = ${`workflow:${enablementId}`}
+        `
+      }
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const { id: projectId } = yield* seedProject()
+        const { id } = yield* workflows.enable({
+          projectId,
+          workstreamId: first.id,
+          workflowId: workflow.id,
+          version: 1,
+          idempotencyKey: "enable"
+        })
+        const settled = yield* settledIn(workflows, id)
+        assert.isTrue(settled?.enabled)
+        assert.isUndefined(settled?.syncError)
+        const live = yield* sql`
+          SELECT subscriber_key AS key FROM subscriptions
+          WHERE subscriber_key LIKE 'workflow:%' AND ended_at IS NULL
+        `
+        assert.deepStrictEqual(live, [{ key: `workflow:${id}` }])
+      }).pipe(Effect.provide(at(dir, fakeCoordinator(undefined, handlers))), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+}
 
 it.live("leaves no event waiting for a workflow disabled before it was known to follow", () =>
   Effect.gen(function* () {

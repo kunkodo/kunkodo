@@ -205,14 +205,14 @@ export class EventStore extends Context.Service<
      * becomes the version's; one of another workstream ends as moved. Only
      * from the revision expected: a change that comes late changes nothing.
      * Refused while another enablement of the workflow follows the workstream,
-     * unless it is the one that this `replaces` (team-coordinator 0024).
+     * unless it is what this `replaces` (team-coordinator 0024).
      */
     subscribeWorkflow(
       from: ManagerWrite,
       input: EnablementChange & {
         readonly version: number
         readonly workstreamId: WorkstreamId
-        readonly replaces?: EnablementId | undefined
+        readonly replaces?: ReadonlyArray<EnablementId> | undefined
         readonly createdBy: WriteAuthor
       }
     ): Effect.Effect<
@@ -478,52 +478,61 @@ export class EventStore extends Context.Service<
 
       /**
        * Refuses to have two enablements of a workflow follow a workstream: one
-       * event would run it twice (team-coordinator 0007, 0024). The one there
+       * event would run it twice (team-coordinator 0007, 0024). What is there
        * gives way only to a call that names it, and only if it is of the same
        * machine, or of one that was revoked. So no call that comes late, or from
-       * an Agent Manager that does not know of this, takes a place.
+       * an Agent Manager that does not know of this, takes a place. A database
+       * from before this rule can have several there: the call names them all,
+       * and they give way together or not at all.
        */
       const takeWorkflow = Effect.fnUntraced(function* (
         machine: OwningMachine,
         {
           workflowId,
           workstreamId,
-          replaces
+          replaces = []
         }: {
           readonly workflowId: WorkflowId
           readonly workstreamId: WorkstreamId
-          readonly replaces?: EnablementId | undefined
+          readonly replaces?: ReadonlyArray<EnablementId> | undefined
         },
         now: number
       ) {
-        for (const { row, enablementId } of yield* rows.findLiveOfWorkflow(
-          workstreamId,
-          workflowId
-        )) {
-          const held = Option.getOrUndefined(yield* findEnablement(enablementId))
-          const owner =
-            held === undefined
-              ? undefined
-              : Option.getOrUndefined(yield* team.ownerOf(held.machine))
-          if (held === undefined || owner === undefined)
-            return yield* Effect.die(new Error("An enablement that follows has no machine"))
-          const replaceable = held.machine === machine || !owner.active
-          if (!replaceable || replaces !== enablementId) {
-            return yield* new WorkflowAlreadyEnabled({
-              workflowId,
-              workstreamId,
-              enablementId,
-              holder: owner.holder,
-              replaceable
-            })
-          }
+        const live = yield* rows.findLiveOfWorkflow(workstreamId, workflowId)
+        const there = yield* Effect.forEach(live, ({ row, enablementId }) =>
+          Effect.gen(function* () {
+            const enablement = Option.getOrUndefined(yield* findEnablement(enablementId))
+            const owner =
+              enablement === undefined
+                ? undefined
+                : Option.getOrUndefined(yield* team.ownerOf(enablement.machine))
+            if (enablement === undefined || owner === undefined)
+              return yield* Effect.die(new Error("An enablement that follows has no machine"))
+            const { holder, active } = owner
+            const replaceable = enablement.machine === machine || !active
+            return { row, enablement, held: { enablementId, holder, replaceable } }
+          })
+        )
+        const [first, ...rest] = there.map(({ held }) => held)
+        if (first === undefined) return
+        const named = new Set(replaces)
+        if (
+          named.size !== there.length ||
+          !there.every(({ held }) => held.replaceable && named.has(held.enablementId))
+        )
+          return yield* new WorkflowAlreadyEnabled({
+            workflowId,
+            workstreamId,
+            held: [first, ...rest]
+          })
+        for (const { row, enablement } of there) {
           yield* saveEnablement({
-            ...held,
-            revision: held.revision + 1,
+            ...enablement,
+            revision: enablement.revision + 1,
             kinds: [],
             disabledAt: now
           })
-          yield* rows.endWorkflow(enablementId, row, "workflow_disabled", now)
+          yield* rows.endWorkflow(enablement.enablementId, row, "workflow_disabled", now)
         }
       })
 
@@ -532,7 +541,7 @@ export class EventStore extends Context.Service<
         input: EnablementChange & {
           readonly version: number
           readonly workstreamId: WorkstreamId
-          readonly replaces?: EnablementId | undefined
+          readonly replaces?: ReadonlyArray<EnablementId> | undefined
           readonly createdBy: WriteAuthor
         }
       ) =>

@@ -822,7 +822,7 @@ export const makeEventRows = (
       return row === undefined ? undefined : yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
     }),
     findWorkflowsFollowing,
-    /** What enablements of the workflow follow in the workstream: of one at most. */
+    /** What enablements of the workflow follow in the workstream: of one, but in an older database. */
     findLiveOfWorkflow: Effect.fnUntraced(function* (
       workstreamId: WorkstreamId,
       workflowId: WorkflowId

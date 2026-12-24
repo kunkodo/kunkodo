@@ -243,7 +243,7 @@ const enableFrom = Effect.fnUntraced(function* (
   workflowId: WorkflowId,
   workstreamId: WorkstreamId,
   version = 1,
-  replaces?: EnablementId
+  ...replaces: ReadonlyArray<EnablementId>
 ) {
   const enablement = { managerId, enablementId: newEnablement(), workflowId }
   const { subscription } = yield* (yield* EventStore).subscribeWorkflow(managed(key(), machine), {
@@ -1881,13 +1881,14 @@ for (const [name, client] of dialects) {
         const refused = yield* Effect.flip(enableFrom(laptop, workflowId, workstreamId, 2))
         assert(refused._tag === "WorkflowAlreadyEnabled")
         const ada = yield* (yield* TeamStore).actor(local)
-        assert.deepStrictEqual({ ...refused.holder }, { member: { id: ada.id, name: "Ada" } })
-        assert.deepInclude(refused, {
-          workflowId,
-          workstreamId,
-          enablementId: held.enablementId,
-          replaceable: false
-        })
+        assert.deepStrictEqual(refused.held, [
+          {
+            enablementId: held.enablementId,
+            holder: { member: { id: ada.id, name: "Ada" } },
+            replaceable: false
+          }
+        ])
+        assert.deepInclude(refused, { workflowId, workstreamId })
         // Nor by naming it: it is a teammate's, and enrolled.
         const named = yield* Effect.flip(
           enableFrom(laptop, workflowId, workstreamId, 1, held.enablementId)
@@ -1939,8 +1940,8 @@ for (const [name, client] of dialects) {
           })
           .pipe(Effect.flip)
         assert(back._tag === "WorkflowAlreadyEnabled")
-        assert.strictEqual(back.holder.member.name, "Grace")
-        assert.strictEqual(back.holder.machine, "Laptop")
+        assert.strictEqual(back.held[0].holder.member.name, "Grace")
+        assert.strictEqual(back.held[0].holder.machine, "Laptop")
       })
     )
 
@@ -1954,15 +1955,17 @@ for (const [name, client] of dialects) {
         /** What the refusal says of the one there. */
         const refusal = Effect.fnUntraced(function* (
           machine: MachineId | null,
-          replaces?: EnablementId
+          ...replaces: ReadonlyArray<EnablementId>
         ) {
           const head = yield* headOfLog
           const error = yield* Effect.flip(
-            enableFrom(machine, workflowId, workstreamId, 1, replaces)
+            enableFrom(machine, workflowId, workstreamId, 1, ...replaces)
           )
           assert(error._tag === "WorkflowAlreadyEnabled")
           assert.strictEqual(yield* headOfLog, head)
-          return { enablementId: error.enablementId, replaceable: error.replaceable }
+          assert.lengthOf(error.held, 1)
+          const [{ enablementId, replaceable }] = error.held
+          return { enablementId, replaceable }
         })
         // What an Agent Manager left whose database was made anew.
         const orphan = yield* enableFrom(laptop, workflowId, workstreamId)
@@ -2001,7 +2004,7 @@ for (const [name, client] of dialects) {
           expectedRevision: 2,
           version: 1,
           workstreamId,
-          replaces: renewed.enablementId,
+          replaces: [renewed.enablementId],
           createdBy: engineer
         })
         assert.strictEqual((yield* Effect.flip(late))._tag, "EnablementDisabled")
@@ -2025,6 +2028,68 @@ for (const [name, client] of dialects) {
         assert.isUndefined(taken.subscription.ended)
       })
     )
+
+    for (const count of [2, 3]) {
+      it.effect(`has ${count} that an older database left give way together, or none`, () =>
+        Effect.gen(function* () {
+          const { store, workstreamId } = yield* setup
+          const { machineId: laptop } = yield* teammate("Grace", "Laptop")
+          const workflowId = yield* libraryWorkflow(onEvents("decision_disputed"))
+          const sql = yield* SqlClient.SqlClient
+          /** One that follows the workstream beside others, as could be before the rule. */
+          const leave = Effect.fnUntraced(function* (machine: MachineId | null) {
+            const { workstream } = yield* store.createWorkstream(fresh(), { title: "Elsewhere" })
+            const { enablementId } = yield* enableFrom(machine, workflowId, workstream.id)
+            yield* sql`
+              UPDATE subscriptions
+              SET target_key = REPLACE(target_key, ${workstream.id}, ${workstreamId}),
+                  subscription_json = REPLACE(subscription_json, ${workstream.id}, ${workstreamId})
+              WHERE subscriber_key = ${`workflow:${enablementId}`}
+            `
+            return enablementId
+          })
+          const left = yield* Effect.forEach(Array.from({ length: count }), () => leave(laptop))
+          /** Which are replaceable, as the refusal has it, which writes nothing. */
+          const refusal = Effect.fnUntraced(function* (
+            machine: MachineId | null,
+            ...replaces: ReadonlyArray<EnablementId>
+          ) {
+            const head = yield* headOfLog
+            const error = yield* Effect.flip(
+              enableFrom(machine, workflowId, workstreamId, 1, ...replaces)
+            )
+            assert(error._tag === "WorkflowAlreadyEnabled")
+            assert.strictEqual(yield* headOfLog, head)
+            return error.held.map(({ enablementId, replaceable }) => [enablementId, replaceable])
+          })
+          const all = left.map((id) => [id, true])
+          assert.deepStrictEqual(yield* refusal(laptop), all)
+          assert.deepStrictEqual(yield* refusal(laptop, ...left.slice(1)), all)
+          assert.deepStrictEqual(yield* refusal(laptop, ...left, newEnablement()), all)
+          assert.deepStrictEqual(
+            yield* refusal(null, ...left),
+            left.map((id) => [id, false])
+          )
+          // With a teammate's among them, none gives way.
+          const teammates = yield* leave(null)
+          assert.deepStrictEqual(yield* refusal(laptop, ...left, teammates), [
+            ...all,
+            [teammates, false]
+          ])
+          const events = yield* EventStore
+          yield* events.endWorkflowSubscription(managed(key()), {
+            managerId,
+            enablementId: teammates,
+            workflowId,
+            expectedRevision: 1,
+            reason: "workflow_disabled"
+          })
+
+          const renewed = yield* enableFrom(laptop, workflowId, workstreamId, 1, ...left)
+          assert.deepStrictEqual(yield* refusal(laptop), [[renewed.enablementId, true]])
+        })
+      )
+    }
 
     for (const reason of ["workflow_disabled", "workflow_moved"] as const) {
       it.effect(`settles what waits for a workflow as it ends as ${reason}, and nothing else`, () =>

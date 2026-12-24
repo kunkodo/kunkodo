@@ -49,24 +49,28 @@ a workflow, an orphan can be replaced, and a teammate's comment starts a run.
     an event starts. One started by hand, or by the decisions of a turn, is not
     known to the Coordinator, and no event reaches it on two machines: the hand
     and the turn are each on one.
-  - **An enablement that follows nothing holds nothing.** Two that followed one
-    workstream before this rule go on until one ends.
+  - **An enablement that follows nothing holds nothing.** Several that followed
+    one workstream before this rule go on until they end or are replaced.
 - **The Coordinator never puts one in the place of another by itself.** The
-  refusal holds whoever asks, for the same machine too. It names the enablement
-  that is there and says whether the caller may replace it (`replaceable`): it
-  is of the caller's machine, or of a machine that was revoked or whose member
-  was. A call that names that very one (`replaces`) then disables it for good in
-  the same transaction, its subscription ended as `workflow_disabled`. If
-  another one is there by then, or the named one is a teammate's, the call is
-  refused like any other. So no call that comes late takes a place, whichever
-  Agent Manager sent it.
+  refusal holds whoever asks, for the same machine too. It names every
+  enablement that is there (`held`), nearly always one, and says of each whether
+  the caller may replace it (`replaceable`): it is of the caller's machine, or
+  of a machine that was revoked or whose member was. A call that names exactly
+  those (`replaces`) then disables them for good in the same transaction, their
+  subscriptions ended as `workflow_disabled`. If the ones there by then are not
+  those named, or one of them is a teammate's, none gives way and the call is
+  refused like any other. When none is there any more, there is nothing to
+  refuse. So no call that comes late takes a place, whichever Agent Manager sent
+  it.
 - **The Agent Manager names what it may replace.** It enables a workflow for a
   workstream once. So another one of its machine is one that it disabled, whose
   end the Coordinator is still to be told, or was left by an Agent Manager whose
-  database was made anew. It sends the call again with the name it was given. A
-  machine that is only off, or whose Agent Manager lost its database and has not
-  enabled the workflow again, still holds it for everyone else. Its member
-  enables and disables it there, or an admin revokes the machine.
+  database was made anew. Before this rule each database lost could leave one.
+  It sends the call again with all the names it was given, if it may replace
+  every one. A machine that is only off, or whose Agent Manager lost its
+  database and has not enabled the workflow again, still holds it for everyone
+  else. Its member enables and disables it there, or an admin revokes the
+  machine.
 - **What was disabled only ends.** The Agent Manager does not ask again for a
   subscription whose answer was lost once the engineer has disabled it. Had it
   been made, the end is refused with its revision and sent again from there. An
@@ -204,6 +208,8 @@ a workflow, an orphan can be replaced, and a teammate's comment starts a run.
 - **The same machine's older one never replaced.** After an Agent Manager lost
   its database, the engineer could not enable the workflow again, and nothing in
   the app would show what stands in the way.
+- **Naming them one at a time.** A call replaces all or nothing, so with two
+  orphans each refusal would name the other, and neither would ever go.
 - **The reader going back for events that an ended subscription left.** The
   Agent Manager would have to learn where a subscription began that it only
   wants to end, and read all from there to report each event undelivered.

@@ -44,8 +44,10 @@ export type EnablementRow = typeof Row.Type
 const pageRows = 100
 
 /** Whose enablement of the workflow stands in this one's way, for the engineer to read. */
-const heldBy = ({ holder: { member, machine } }: WorkflowAlreadyEnabled) =>
-  `${member.name} has it enabled for this workstream already, on ${machine === undefined ? "the machine that runs the Coordinator" : machine}. Once it is disabled there, disable it here and enable it again.`
+const heldBy = ({ held }: WorkflowAlreadyEnabled) => {
+  const { member, machine } = (held.find(({ replaceable }) => !replaceable) ?? held[0]).holder
+  return `${member.name} has it enabled for this workstream already, on ${machine === undefined ? "the machine that runs the Coordinator" : machine}. Once it is disabled there, disable it here and enable it again.`
+}
 
 const problem = (message: string) => new WorkflowRequestError({ message })
 
@@ -301,23 +303,34 @@ const make = Effect.gen(function* () {
         save({ ...row, value: { ...value, syncing: false, syncError } }).pipe(
           Effect.as(Option.none())
         )
-      const follow = (client: ManagerClient, replaces?: EnablementId) =>
-        client.SubscribeWorkflow({
-          ...fields,
-          version: value.version,
-          workstreamId: value.workstreamId,
-          ...(replaces === undefined ? {} : { replaces })
-        })
+      const follow = (
+        client: ManagerClient,
+        replaces: ReadonlyArray<EnablementId> = []
+      ): ReturnType<ManagerClient["SubscribeWorkflow"]> =>
+        client
+          .SubscribeWorkflow({
+            ...fields,
+            version: value.version,
+            workstreamId: value.workstreamId,
+            ...(replaces.length === 0 ? {} : { replaces })
+          })
+          .pipe(
+            // This Agent Manager enables a workflow for a workstream once. So
+            // another of this machine's is one it disabled, or one that was left
+            // when its database was made anew. What is there can have changed by
+            // the time it is named, and is then named again as it is.
+            Effect.catchTag("WorkflowAlreadyEnabled", (error) =>
+              error.held.every(({ replaceable }) => replaceable)
+                ? follow(
+                    client,
+                    error.held.map(({ enablementId }) => enablementId)
+                  )
+                : Effect.fail(error)
+            )
+          )
       const change = (client: ManagerClient) =>
         following
-          ? follow(client).pipe(
-              // This Agent Manager enables a workflow for a workstream once. So
-              // another of this machine's is one it disabled, or one that was
-              // left when its database was made anew.
-              Effect.catchTag("WorkflowAlreadyEnabled", (error) =>
-                error.replaceable ? follow(client, error.enablementId) : Effect.fail(error)
-              )
-            )
+          ? follow(client)
           : client.EndWorkflowSubscription({
               ...fields,
               reason: value.enabled ? "workflow_moved" : "workflow_disabled"

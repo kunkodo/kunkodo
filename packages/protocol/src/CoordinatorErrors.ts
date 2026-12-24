@@ -237,12 +237,23 @@ export class EnablementMismatch extends Schema.TaggedError<
 }) {}
 
 /**
- * Another enablement of the workflow follows that workstream, and one event
- * would run it twice (team-coordinator 0007). `enablementId` is that one, and
- * `holder` the member who enabled it and the machine's label, which the
- * Coordinator's own machine has none of. `replaceable` says that the caller may
- * put its own in the place of it, by naming it (`replaces`): it is of the
- * caller's machine, or of one that was revoked. Nothing was written.
+ * An enablement that follows the workstream for the workflow already: the member
+ * who enabled it and the machine's label, which the Coordinator's own machine
+ * has none of. `replaceable` says that the caller may put its own in its place:
+ * it is of the caller's machine, or of one that was revoked.
+ */
+export const HeldWorkflow = Schema.Struct({
+  enablementId: EnablementId,
+  holder: Schema.Struct({ member: NamedMember, machine: Schema.optionalKey(AgentName) }),
+  replaceable: Schema.Boolean
+})
+export type HeldWorkflow = typeof HeldWorkflow.Type
+
+/**
+ * Other enablements of the workflow follow that workstream, and one event would
+ * run it more than once (team-coordinator 0007). They are all in `held`, nearly
+ * always one: the caller takes their place by naming them all (`replaces`), if
+ * each is replaceable. Nothing was written.
  */
 export class WorkflowAlreadyEnabled extends Schema.TaggedError<
   WorkflowAlreadyEnabled,
@@ -250,9 +261,7 @@ export class WorkflowAlreadyEnabled extends Schema.TaggedError<
 >()("WorkflowAlreadyEnabled", {
   workflowId: WorkflowId,
   workstreamId: WorkstreamId,
-  enablementId: EnablementId,
-  holder: Schema.Struct({ member: NamedMember, machine: Schema.optionalKey(AgentName) }),
-  replaceable: Schema.Boolean
+  held: Schema.NonEmptyArray(HeldWorkflow)
 }) {}
 
 /**

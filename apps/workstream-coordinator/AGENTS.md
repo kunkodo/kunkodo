@@ -91,24 +91,25 @@ stop with `Shutdown`.
   the kinds of its version's trigger; a new version changes it in place. One
   enablement of a workflow follows a workstream at a time (team-coordinator
   0024, `takeWorkflow`): a second one is refused with `WorkflowAlreadyEnabled`,
-  which names it and its holder, whoever asks. Only a call that `replaces` that
-  very one takes its place, and only from the same machine or a revoked one.
-  Ending a workflow's subscription goes through `endWorkflow`, which settles the
-  events still pending for it. `workflow_enablements` keeps its machine (the
-  Agent Manager's name only recorded), workflow, revision and since when it
-  follows each kind, whether it follows anything or not; every move and end
-  checks the revision in its transaction, and one disabled follows nothing
-  again. `notify` records a decision's event for the sessions that follow it,
-  when they are to be told, and for each workflow that follows the workstream.
-  `refreshForgeItem` tells a workflow of an item in `workstream_items`: one that
-  a decision not superseded or the workstream itself links now, or that a
-  session's pointer says it opened (not one it commented on, pushed or merged),
-  by its source in `workstream_links`. Both name it by `canonicalItemUrl`, built
-  from the item's identity (provider host, repository, kind, number or sha),
-  whatever address links it: that address alone is polled for workflows, and its
-  readings alone are told to them. A commit's takes the full sha of each reading
-  first (`nameCommit`). `workstream_items` keeps since when it has been linked
-  with no break. Every write that adds, removes or supersedes a link ends with
+  whoever asks, which names what is there and its holder. Only a call that
+  `replaces` exactly what is there takes its place, and only from the same
+  machine or a revoked one. Ending a workflow's subscription goes through
+  `endWorkflow`, which settles the events still pending for it.
+  `workflow_enablements` keeps its machine (the Agent Manager's name only
+  recorded), workflow, revision and since when it follows each kind, whether it
+  follows anything or not; every move and end checks the revision in its
+  transaction, and one disabled follows nothing again. `notify` records a
+  decision's event for the sessions that follow it, when they are to be told,
+  and for each workflow that follows the workstream. `refreshForgeItem` tells a
+  workflow of an item in `workstream_items`: one that a decision not superseded
+  or the workstream itself links now, or that a session's pointer says it opened
+  (not one it commented on, pushed or merged), by its source in
+  `workstream_links`. Both name it by `canonicalItemUrl`, built from the item's
+  identity (provider host, repository, kind, number or sha), whatever address
+  links it: that address alone is polled for workflows, and its readings alone
+  are told to them. A commit's takes the full sha of each reading first
+  (`nameCommit`). `workstream_items` keeps since when it has been linked with no
+  break. Every write that adds, removes or supersedes a link ends with
   `keepWorkstreamItems`. A comment is told only when made since both the item
   was linked and the kind followed: never work either out from the log. An item
   is polled for a workflow only while one follows its workstream for a forge's

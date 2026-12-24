@@ -523,16 +523,17 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   //
   // One enablement of a workflow follows a workstream at a time. While another
   // does, whoever's, this is refused with `WorkflowAlreadyEnabled`, which names
-  // it and who has it. Only a call that `replaces` that very one puts its own
-  // in the place of it, which is then disabled: one of the same machine's, or of
-  // a machine or member that was revoked (team-coordinator 0024). An Agent
-  // Manager from before 0.11.0 names none, and so replaces none.
+  // it and who has it. Only a call that `replaces` that very one, or every one
+  // where there are more, puts its own in the place of them, which are then
+  // disabled: each has to be the same machine's, or of a machine or member that
+  // was revoked (team-coordinator 0024). An Agent Manager from before 0.11.0
+  // names none, and so replaces none.
   Rpc.make("SubscribeWorkflow", {
     payload: {
       ...enablementChangeFields,
       version: WorkflowVersionNumber,
       workstreamId: WorkstreamId,
-      replaces: Schema.optionalKey(EnablementId)
+      replaces: Schema.optionalKey(Schema.Array(EnablementId).check(Schema.isMaxLength(1000)))
     },
     success: Schema.Struct({
       subscription: Subscription,
