@@ -185,7 +185,11 @@ with a disposable Postgres database.
 - **Claude:** the first turn ended before the expected note permission request,
   with no tool call in the transcript. The run did not reach transcript
   comparison or event delivery. A separate CLI status check reported that Claude
-  was logged in. The failure output did not identify the cause.
+  was logged in. The failure output did not identify the cause. Run again on the
+  same code (`5242e47`), after rebuilding both services, it passed: the teammate
+  read the whole transcript and the dispute reached the first machine's agent
+  alone. Intermittent: one failure in two runs; capture the turn's end reason
+  when it fails again.
 
 ## Backlog
 
