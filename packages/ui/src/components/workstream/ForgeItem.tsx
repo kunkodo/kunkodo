@@ -87,8 +87,9 @@ const trustStyle = {
 
 /**
  * Who acted at the forge and how far it vouches for them (0005): their
- * login, or that the forge names no one, and a badge for the level. An
- * unvouched author, or a level this version does not know, is marked.
+ * login, or that the forge names no one, and a badge for the level, or the
+ * member's name where the account is known to be one's (team-coordinator 0007):
+ * it can be a teammate's. An unvouched author, or a level this version does not know, is marked.
  */
 export function ForgeAuthorLine({
   author
@@ -97,6 +98,7 @@ export function ForgeAuthorLine({
     readonly provider?: string
     readonly login: string | null
     readonly trust: string
+    readonly member?: { readonly name: string }
   }
 }) {
   const { label, tone } = trustText(author.trust)
@@ -116,7 +118,7 @@ export function ForgeAuthorLine({
       )}
       <Badge className={cn("inline-flex items-center gap-1", trustStyle[tone])}>
         <Icon aria-hidden className="size-3" />
-        {label}
+        {author.member?.name ?? label}
       </Badge>
     </p>
   )

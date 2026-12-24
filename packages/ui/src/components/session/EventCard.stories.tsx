@@ -12,6 +12,7 @@ import {
   merged,
   pullRequestRead,
   pushed,
+  teammateComment,
   unknownTrust,
   unvouchedComment
 } from "../../test/forgeFixtures.ts"
@@ -98,6 +99,15 @@ export const ForgeCommentByEngineer = meta.story({
   args: { event: engineerComment },
   async play({ canvas }) {
     await canvas.findByText("You")
+  }
+})
+
+/** A comment by a teammate, whose account their machine reported: named, and not "You". */
+export const ForgeCommentByTeammate = meta.story({
+  args: { event: teammateComment },
+  async play({ canvas }) {
+    await canvas.findByText("Grace Hopper")
+    await expect(canvas.queryByText("You")).toBeNull()
   }
 })
 
