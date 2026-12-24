@@ -170,16 +170,15 @@ const useSidebarWorkstreams = (projects: ReadonlyArray<Project>): SidebarWorkstr
 }
 
 /** Why the inbox's count may be out of date. */
-const inboxStale = "The Workstream Coordinator's log is not live: the count is as last read."
+const inboxStale = "The inbox is catching up. The count may be out of date."
 
 /**
  * The inbox's count for the sidebar, and its items for the badge and the
  * notices, which name the session and workstream an item is from.
  */
 const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
-  const { decisions, count, entryStatus } = useInbox()
+  const { decisions, count, ready: live } = useInbox()
   const { workstreams } = useWorkstreams()
-  const live = entryStatus === "live"
   const alerts = useMemo((): InboxAlerts => {
     const titles = new Map<string, string>(workstreams.map((row) => [row.id, row.title]))
     const names = new Map<string, string>(
@@ -189,6 +188,7 @@ const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
       // Announced once by the session's interval, which keeps its key when a check closes it.
       items: decisions.map((item) => ({ ...item, id: item.key })),
       live,
+      count,
       from: ({ sessionId, workstreamId }) => {
         const session = names.get(sessionId)
         const workstream = titles.get(workstreamId)
@@ -199,7 +199,7 @@ const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
             : `${session} in ${workstream}`
       }
     }
-  }, [decisions, live, sessions, workstreams])
+  }, [count, decisions, live, sessions, workstreams])
   return { alerts, sidebar: { count, stale: live ? undefined : inboxStale } }
 }
 

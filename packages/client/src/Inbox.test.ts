@@ -1,4 +1,4 @@
-import { EntryId, MachineId, SessionId, WorkstreamId } from "@kunkodo/protocol"
+import { EntryId, MachineId, MemberId, SessionId, WorkstreamId } from "@kunkodo/protocol"
 import { expect, it } from "vitest"
 import { inbox, inboxItemKey } from "./Inbox.ts"
 import { summary } from "./test/FakeManager.ts"
@@ -317,19 +317,44 @@ it("keeps a teammate’s session out of the inbox and its count", () => {
   })
 })
 
-it("uses committed ownership before a summary arrives and when its id is seen locally", () => {
-  const machine = MachineId.make("01a28004-0000-7000-8000-000000000001")
-  const teammate = MachineId.make("01a28004-0000-7000-8000-000000000002")
-  const local = row(1, decision(true))
-  const remote = row(2, decision(true), { session: { id: otherSession, turn: 1 } })
+it("includes decisions from my other machines and excludes teammates’ decisions", () => {
+  const current = MachineId.make("01a28004-0000-7000-8000-000000000001")
+  const laptop = MachineId.make("01a28004-0000-7000-8000-000000000002")
+  const teammateMachine = MachineId.make("01a28004-0000-7000-8000-000000000003")
+  const memberId = MemberId.make("01a28005-0000-7000-8000-000000000001")
+  const teammate = MemberId.make("01a28005-0000-7000-8000-000000000002")
   const attachments = [
-    { attachment: { sessionId, workstreamId, attachedAt: 0, machineId: machine } },
-    { attachment: { sessionId: otherSession, workstreamId, attachedAt: 0, machineId: teammate } }
+    { attachment: { sessionId, workstreamId, attachedAt: 0, machineId: laptop } },
+    {
+      attachment: {
+        sessionId: otherSession,
+        workstreamId,
+        attachedAt: 0,
+        machineId: teammateMachine
+      }
+    }
   ]
-  const sessions = [{ ...summary, id: otherSession, pendingQuestions: 1 }]
-  expect(inbox([local, remote], sessions, attachments, machine)).toMatchObject({
-    count: 1,
-    requests: [],
-    decisions: [{ sessionId }]
+  const rows = [
+    row(1, decision(true)),
+    row(2, decision(true), { session: { id: otherSession, turn: 1 } })
+  ]
+  const result = inbox(rows, [], attachments, current, {
+    memberId,
+    machines: [
+      { id: laptop, memberId },
+      { id: teammateMachine, memberId: teammate }
+    ]
   })
+  expect(result).toMatchObject({ count: 1, requests: [], decisions: [{ sessionId }] })
+})
+
+it("keeps local inputs and decisions from a session with an earlier enrolment", () => {
+  const earlier = MachineId.make("01a28004-0000-7000-8000-000000000001")
+  const current = MachineId.make("01a28004-0000-7000-8000-000000000002")
+  const attachments = [
+    { attachment: { sessionId, workstreamId, attachedAt: 0, machineId: earlier } }
+  ]
+  expect(
+    inbox([row(1, decision(true))], [{ ...summary, pendingPermissions: 1 }], attachments, current)
+  ).toMatchObject({ count: 2, requests: [{ sessionId }], decisions: [{ sessionId }] })
 })

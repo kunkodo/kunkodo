@@ -30,6 +30,77 @@ const invitation: Invitation = {
   name: "Grace"
 }
 
+it.effect("confirms a write on a resumed projection of the same log", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    log.append({ type: "member", member })
+    const client = yield* fakeCoordinator(log, {
+      Invite: () =>
+        Effect.sync(() => ({ invitation, cursor: log.append({ type: "invitation", invitation }) }))
+    })
+    client.start()
+    yield* until(() => client.invitationState.getSnapshot().status === "live")
+    yield* log.disconnect()
+    yield* until(() => client.invitationState.getSnapshot().status === "retrying")
+    yield* TestClock.adjust(250)
+    yield* until(() => client.invitationState.getSnapshot().status === "live")
+    const result = yield* Effect.promise(() =>
+      client.invite({ name: "Grace", idempotencyKey: "resumed" })
+    )
+    assert.strictEqual(result.status, "confirmed")
+  })
+)
+
+it.effect("retries the connection identity read on a quiet log", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    log.append({ type: "member", member })
+    let reads = 0
+    const client = yield* fakeCoordinator(log, {
+      ListMembers: () =>
+        ++reads === 1
+          ? Effect.fail(new StoreError({ message: "busy" }))
+          : Effect.succeed({
+              members: [member],
+              machines: [],
+              self: { memberId: member.id, role: member.role }
+            })
+    })
+    client.start()
+    yield* until(() => reads === 1)
+    yield* TestClock.adjust("5 seconds")
+    yield* until(() => client.identity.getSnapshot() !== undefined)
+    assert.strictEqual(reads, 2)
+  })
+)
+
+it.effect(
+  "flags the first attachment on the Coordinator’s own machine once teammates are enrolled",
+  () =>
+    Effect.gen(function* () {
+      const log = coordinatorLog()
+      log.append({ type: "member", member })
+      const client = yield* fakeCoordinator(log)
+      client.start()
+      yield* until(
+        () =>
+          client.attachmentState.getSnapshot().status === "live" &&
+          client.memberState.getSnapshot().status === "live"
+      )
+      assert.isFalse(client.firstAttachmentSharesTranscript(sessionId))
+      log.append({
+        type: "member",
+        member: {
+          ...member,
+          id: MemberId.make("01960000-1111-7111-8111-111111111105"),
+          role: "member"
+        }
+      })
+      yield* until(() => client.members.size === 2)
+      assert.isTrue(client.firstAttachmentSharesTranscript(sessionId))
+    })
+)
+
 describe("team actions", () => {
   it.effect(
     "confirms the invitation only after the feed and returns the code only to its caller",

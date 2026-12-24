@@ -68,6 +68,7 @@ const listOf = <T extends { readonly id: string }>(
   ready = true
 ) => {
   let write: ((row: T) => void) | undefined
+  let finish: (() => void) | undefined
   const collection = createCollection<T, string>({
     id: `${name}-fake-${++lists}`,
     getKey: (row) => row.id,
@@ -76,6 +77,7 @@ const listOf = <T extends { readonly id: string }>(
         begin()
         for (const row of rows) put({ type: "insert", value: row })
         commit()
+        finish = markReady
         if (ready) markReady()
         write = (row) => {
           begin()
@@ -87,6 +89,7 @@ const listOf = <T extends { readonly id: string }>(
   })
   return {
     collection,
+    finish: () => finish?.(),
     /** Inserts or replaces a row, as the feed would. */
     put: (row: T) => {
       if (write === undefined) throw new Error("The list is not being read.")
@@ -343,6 +346,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     /** The in-memory Coordinator: what an agent or another client writes, and its connection. */
     coordinator,
     putSession: sessions.put,
+    finishSessionList: sessions.finish,
     /** What the workflow client reports while a request is being sent. */
     setWorkflowActions: actions.set,
     /** Inserts or replaces a project, as the list would, such as one removed. */

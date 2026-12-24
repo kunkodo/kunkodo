@@ -643,14 +643,38 @@ export const SessionsNotRead = meta.story({
 })
 
 SessionsNotRead.test(
-  "says a session, asks nothing yet, and the badge counts the items",
+  "shows a stale inbox count until the local session list is ready",
   noSnapshot,
   async ({ canvas, loaded }) => {
     await expect(lookups).not.toHaveBeenCalled()
     const { host } = loadedApp(loaded)
     await waitFor(() => expect(host.badges.at(-1)).toBe(3))
+    await expect(canvas.getByRole("link", { name: /Inbox.*may be out of date/i })).toBeVisible()
     await expect(canvas.queryByText("a session not on this machine")).toBeNull()
     await expect(canvas.getAllByText("a session").length).toBeGreaterThan(0)
+  }
+)
+
+SessionsNotRead.test(
+  "sets the decision alert baseline after the session list catches up",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        ...at(),
+        client: () => ({ ...at({}, { sessions: [] }).client(), sessionsUnread: true })
+      }
+    }
+  },
+  async ({ canvas, loaded }) => {
+    const app = loadedApp(loaded)
+    await waitFor(() => expect(app.host.badges.at(-1)).toBe(2))
+    for (const summary of sessions) app.putSession(summary)
+    app.finishSessionList()
+    await waitFor(() => expect(app.host.badges.at(-1)).toBe(3))
+    await expect(canvas.queryByText(inboxAsLastRead)).toBeNull()
+    await expect(app.host.notices).toHaveLength(0)
   }
 )
 

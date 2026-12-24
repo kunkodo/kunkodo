@@ -39,8 +39,12 @@ import records the destination owner. The app verifies a session with its own
 Agent Manager before sending `AttachSession` and refuses an attachment known to
 belong to another machine. A definite missing session from the Agent Manager
 lets the transcript reader use the Coordinator. It keeps the original cut count
-by update cursor through replay. The inbox filters its decision intervals by the
-sessions from this machine's Agent Manager.
+by update cursor through replay. The inbox shows decisions from this Agent
+Manager's sessions and from attachments belonging to any of this member's
+machines. Input requests come only from this Agent Manager. The sidebar and dock
+badge use the same count as the inbox. The count stays marked stale until the
+session list and the Coordinator feeds needed to determine ownership are live.
+Existing decisions set the alert baseline after those reads are ready.
 
 A team write keeps the latest action in its slot. Invitation creation uses the
 submission key, withdrawal uses the invitation, role change and member

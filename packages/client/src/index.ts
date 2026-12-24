@@ -82,6 +82,7 @@ export {
   sessionInbox,
   sessionNeedsInput,
   type InboxDecision,
+  type InboxMembership,
   type DecisionInboxItem,
   type SessionInboxItem
 } from "./Inbox.ts"

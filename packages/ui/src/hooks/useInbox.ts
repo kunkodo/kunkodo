@@ -5,11 +5,12 @@ import {
   pendingDecisionReviews,
   sessionInbox,
   type AttachmentRow,
-  type EntryRow
+  type EntryRow,
+  type MachineRow
 } from "@kunkodo/client"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
-import { useStore } from "../AppContext.tsx"
+import { useApp, useStore } from "../AppContext.tsx"
 import { useSessionSummaries } from "./useLists.ts"
 import { useCoordinator, useEntryFeedStatus } from "./useWorkstreams.ts"
 
@@ -18,20 +19,47 @@ const none: readonly never[] = []
 /** The committed inbox with pending review actions alongside it. */
 export function useInbox() {
   const coordinator = useCoordinator()
-  const { data } = useLiveQuery(() => coordinator.entries)
-  const { data: attachments } = useLiveQuery(() => coordinator.attachments)
+  const { client } = useApp()
+  const { data, isReady: entriesReady } = useLiveQuery(() => coordinator.entries)
+  const { data: attachments, isReady: attachmentsReady } = useLiveQuery(
+    () => coordinator.attachments
+  )
+  const { data: machines, isReady: machinesReady } = useLiveQuery(() => coordinator.machines)
+  const identity = useStore(coordinator.identity)
+  const { localMemberId } = useStore(coordinator.ownershipState)
   const machineId = coordinator.target.machineId
   const entryStatus = useEntryFeedStatus()
-  const { sessions, ready } = useSessionSummaries()
+  const attachmentStatus = useStore(coordinator.attachmentState).status
+  const machineStatus = useStore(coordinator.machineState).status
+  const listStatus = useStore(client.listState).status
+  const { sessions, ready: sessionsReady } = useSessionSummaries()
+  const needsIdentity = machineId !== undefined || (machines?.length ?? 0) > 0
+  const ready =
+    sessionsReady &&
+    listStatus === "live" &&
+    entriesReady &&
+    entryStatus === "live" &&
+    attachmentsReady &&
+    attachmentStatus === "live" &&
+    machinesReady &&
+    machineStatus === "live" &&
+    (!needsIdentity || identity !== undefined)
   const writes = useStore(coordinator.decisionWrites)
   const local = useMemo(
     () =>
       inboxSessionIds(
         sessions,
         (attachments as readonly AttachmentRow[] | undefined) ?? none,
-        machineId
+        machineId,
+        identity === undefined
+          ? undefined
+          : {
+              memberId: identity.memberId,
+              localMemberId,
+              machines: (machines as readonly MachineRow[] | undefined) ?? none
+            }
       ),
-    [attachments, machineId, sessions]
+    [attachments, identity, localMemberId, machineId, machines, sessions]
   )
   // Each item with its key across regrouping (`inboxItemKey`), which the page
   // keeps the engineer's choices by and the alerts announce once by.
@@ -49,10 +77,7 @@ export function useInbox() {
         })),
     [decisions, local]
   )
-  const requests = useMemo(
-    () => sessionInbox(sessions.filter(({ id }) => local.has(id))),
-    [local, sessions]
-  )
+  const requests = useMemo(() => sessionInbox(sessions), [sessions])
   const pendingReviews = useMemo(() => pendingDecisionReviews(writes), [writes])
   return {
     decisions: localDecisions,
@@ -61,6 +86,6 @@ export function useInbox() {
     count: localDecisions.length + requests.length,
     decisionCount: localDecisions.length,
     entryStatus,
-    ready: ready && entryStatus === "live"
+    ready
   }
 }

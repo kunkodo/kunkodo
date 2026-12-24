@@ -42,8 +42,9 @@ backoff), so the package runs in browsers, Electron and Node alike.
     itself, from the Agent Manager, before the client sends any call on it.
 - **Connection state.** An unanswered challenge, timeout or failed socket
   reports `retrying`. A token failure, malformed response or wrong proof gives
-  `unproven` with its step. Keep retrying in both cases. Report each attempt
-  once. Isolate subscribers and never log what they threw.
+  `unproven` with its step. Keep retrying in both cases. An explicit refusal of
+  an enrolled machine's challenge reports `revoked` and ends retries. Report
+  each attempt once. Isolate subscribers and never log what they threw.
 - **Trying again now.** The transport retries on Effect's own backoff (500 ms,
   growing, at most 5 s), with each wait cut short by `RetryNow` (its `policy` is
   the protocol's `retryPolicy`). `client.reconnect()` ends the wait under way

@@ -10,13 +10,14 @@ import {
   type SessionId,
   type TeamIdentity
 } from "@kunkodo/protocol"
-import { Effect, Schema } from "effect"
+import { Effect, Schedule, Schema } from "effect"
 import { CoordinatorClient } from "./CoordinatorClient.ts"
-import { store, waitFor } from "./Feed.ts"
-import type {
-  Coordinator,
-  CoordinatorRuntime,
-  workstreamCollections
+import { type FeedStatus, type Store, store, waitFor } from "./Feed.ts"
+import {
+  type Coordinator,
+  type CoordinatorRuntime,
+  sameChange,
+  type workstreamCollections
 } from "./WorkstreamCollections.ts"
 
 type TeamMethod =
@@ -60,7 +61,7 @@ type Listing = Pick<
 // A replay from a replacement database has a new identity, even if its first cursor agrees.
 const sameLog = (before: Position, after: Position) =>
   before != null && after != null
-    ? before.log === after.log && before.first === after.first
+    ? before.log === after.log && sameChange(before.first, after.first)
     : before === after
 
 export function resolveAuthor(author: Author, member?: Member, self?: TeamIdentity) {
@@ -76,10 +77,18 @@ export function teamClient(
   runtime: CoordinatorRuntime,
   { members, machines, invitations }: Collections,
   machineId: MachineId | undefined,
-  hasLocalSession: (id: SessionId) => boolean
+  hasLocalSession: (id: SessionId) => boolean,
+  localList?: Store<{ readonly status: FeedStatus }>
 ) {
   const identity = store<TeamIdentity | undefined>(undefined)
   let listing: Listing | undefined
+  const readOwnership = () => ({
+    localMemberId: listing?.localMemberId,
+    localSessionsReady: localList === undefined || localList.getSnapshot().status === "live"
+  })
+  const ownership = store(readOwnership())
+  const publishOwnership = () => ownership.set(readOwnership())
+  let unwatchOwnership: (() => void) | undefined
   let read: AbortController | undefined
   let identityPosition: Position
   const refreshIdentity = () => {
@@ -89,6 +98,7 @@ export function teamClient(
       read = undefined
       listing = undefined
       identityPosition = position
+      publishOwnership()
     }
     if (status !== "live") return identity.set(undefined)
     const self = listing?.self
@@ -106,7 +116,8 @@ export function teamClient(
     void runtime
       .runPromise(
         Effect.flatMap(CoordinatorClient, (rpc) => rpc.ListMembers({})).pipe(
-          Effect.timeout("15 seconds")
+          Effect.timeout("15 seconds"),
+          Effect.retry(Schedule.min([Schedule.exponential(250), Schedule.spaced(5000)]))
         ),
         { signal: request.signal }
       )
@@ -118,6 +129,7 @@ export function teamClient(
             ...(connected === undefined ? {} : { self: connected }),
             ...(localMemberId === undefined ? {} : { localMemberId })
           }
+          publishOwnership()
           if (connected !== undefined) refreshIdentity()
         },
         () => {
@@ -285,14 +297,27 @@ export function teamClient(
   return {
     start() {
       unsubscribe ??= members.state.subscribe(refreshIdentity)
+      if (unwatchOwnership === undefined) {
+        const memberChanges = members.collection.subscribeChanges(publishOwnership)
+        const machineChanges = machines.collection.subscribeChanges(publishOwnership)
+        const unwatchList = localList?.subscribe(publishOwnership)
+        unwatchOwnership = () => {
+          memberChanges.unsubscribe()
+          machineChanges.unsubscribe()
+          unwatchList?.()
+        }
+      }
       refreshIdentity()
     },
     cleanup() {
       unsubscribe?.()
       unsubscribe = undefined
+      unwatchOwnership?.()
+      unwatchOwnership = undefined
       read?.abort()
       read = undefined
       listing = undefined
+      publishOwnership()
       identity.set(undefined)
       for (const attempt of active) attempt.abort.abort()
       attempts.clear()
@@ -306,6 +331,8 @@ export function teamClient(
       invitations: invitations.collection,
       invitationState: invitations.state,
       identity: identity.view,
+      /** Subscribe to this store when rendering `sessionOwnership`. */
+      ownershipState: ownership.view,
       teamActions: actions.view,
       invite: (input: Input<"Invite">) => submit({ method: "Invite", input: { ...input } }),
       submitTeamAction: (submission: TeamSubmission) => submit(structuredClone(submission)),
@@ -330,17 +357,22 @@ export function teamClient(
         return resolveAuthor(author, member, identity.view.getSnapshot())
       },
       sessionOwnership(attachment: Attachment) {
+        const { localMemberId, localSessionsReady } = ownership.view.getSnapshot()
         const machine =
           attachment.machineId === undefined
             ? undefined
             : machines.collection.get(attachment.machineId)
-        const memberId =
-          attachment.machineId === undefined ? listing?.localMemberId : machine?.memberId
+        const memberId = attachment.machineId === undefined ? localMemberId : machine?.memberId
         return {
           memberId,
           member: memberId === undefined ? undefined : members.collection.get(memberId),
           machine,
-          readOnly: machineId !== attachment.machineId || !hasLocalSession(attachment.sessionId)
+          readOnly:
+            machineId !== attachment.machineId
+              ? true
+              : !localSessionsReady
+                ? ("unknown" as const)
+                : !hasLocalSession(attachment.sessionId)
         }
       }
     }

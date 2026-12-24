@@ -6,6 +6,7 @@ import {
   WorkstreamId,
   SessionClosed,
   SessionNotFound,
+  SessionNotOnMachine,
   PermissionAlreadyAnswered,
   InvalidQuestionAnswer,
   SessionId,
@@ -21,7 +22,11 @@ import type { Connection } from "./AgentManagerClient.ts"
 import { FeedUnavailable, type WrapCollection } from "./Feed.ts"
 import { RetryNow } from "./RetryNow.ts"
 import { createClient, withPendingAnswer, PromptFailed } from "./Client.ts"
-import { coordinatorLayerWith, idleCoordinatorLayer } from "./test/FakeCoordinator.ts"
+import {
+  coordinatorLog,
+  coordinatorLayerWith,
+  idleCoordinatorLayer
+} from "./test/FakeCoordinator.ts"
 import { fakeLayer, fakeManager, offline, projectId, summary, until } from "./test/FakeManager.ts"
 import {
   event,
@@ -78,6 +83,80 @@ it.effect("times out a hung checker settings save so the queued save can proceed
       enabled: false,
       rules: "Next"
     })
+  })
+)
+
+it.effect("keeps own-machine session access unknown while the list loads", () =>
+  Effect.gen(function* () {
+    const caughtUp = yield* Deferred.make<void>()
+    const manager = yield* fakeLayer({
+      SessionListUpdates: () =>
+        Stream.unwrap(
+          Effect.as(
+            Deferred.await(caughtUp),
+            Stream.concat(Stream.succeed(listReady("local")), Stream.never)
+          )
+        )
+    })
+    const log = coordinatorLog()
+    const attachment = {
+      sessionId,
+      workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111104"),
+      attachedAt: 1
+    }
+    log.append({ type: "session_attached", attachment })
+    const client = createClient(
+      { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+      undefined,
+      () => manager,
+      () => coordinatorLayerWith({ ReadChanges: log.read, Changes: log.changes })
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(client.dispose))
+    client.coordinator.start()
+    client.sessions.startSyncImmediate()
+    yield* until(() => client.coordinator.attachmentState.getSnapshot().status === "live")
+    assert.strictEqual(client.coordinator.sessionOwnership(attachment).readOnly, "unknown")
+    const changes: boolean[] = []
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        client.coordinator.ownershipState.subscribe(() => {
+          changes.push(client.coordinator.ownershipState.getSnapshot().localSessionsReady)
+        })
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe)
+    )
+    yield* Deferred.succeed(caughtUp, undefined)
+    yield* until(() => changes.includes(true))
+    assert.strictEqual(client.coordinator.sessionOwnership(attachment).readOnly, true)
+  })
+)
+
+it.effect("refuses attach and detach when the local manager says the session is missing", () =>
+  Effect.gen(function* () {
+    const manager = yield* fakeLayer({
+      GetSession: ({ sessionId: id }) => Effect.fail(new SessionNotFound({ sessionId: id }))
+    })
+    const log = coordinatorLog()
+    const workstreamId = WorkstreamId.make("01960000-1111-7111-8111-111111111104")
+    log.append({ type: "session_attached", attachment: { sessionId, workstreamId, attachedAt: 1 } })
+    const client = createClient(
+      { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+      undefined,
+      () => manager,
+      () => coordinatorLayerWith({ ReadChanges: log.read, Changes: log.changes })
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(client.dispose))
+    client.coordinator.start()
+    yield* until(() => client.coordinator.attachmentState.getSnapshot().status === "live")
+    const input = { sessionId, idempotencyKey: "missing" }
+    const attach = yield* Effect.promise(() =>
+      client.coordinator.attachSession({ ...input, workstreamId }).catch((error: unknown) => error)
+    )
+    const detach = yield* Effect.promise(() =>
+      client.coordinator.detachSession(input).catch((error: unknown) => error)
+    )
+    assert.instanceOf(attach, SessionNotOnMachine)
+    assert.instanceOf(detach, SessionNotOnMachine)
   })
 )
 

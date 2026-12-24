@@ -23,6 +23,7 @@ import {
   type SessionId,
   type MachineId,
   SessionNotOnMachine,
+  SessionNotFound,
   type WorkflowId,
   type WorkflowRunId,
   Workstream,
@@ -170,7 +171,8 @@ export function workstreamClientFromRuntime(
   local?: {
     readonly machineId?: MachineId
     readonly hasSession: (id: SessionId) => boolean
-    readonly verifySession: (id: SessionId) => Promise<unknown>
+    readonly verifySession: (id: SessionId, signal: AbortSignal) => Promise<unknown>
+    readonly listState?: Store<{ readonly status: FeedStatus }>
   }
 ) {
   const collections = workstreamCollections(runtime, wrap, reconnect)
@@ -180,7 +182,8 @@ export function workstreamClientFromRuntime(
     runtime,
     collections,
     local?.machineId,
-    local?.hasSession ?? (() => false)
+    local?.hasSession ?? (() => false),
+    local?.listState
   )
   const feeds = [
     workstreams,
@@ -236,7 +239,7 @@ export function workstreamClientFromRuntime(
     state: ProjectionState,
     send: (rpc: Coordinator) => Effect.Effect<A, E>,
     shows: (answer: A, through: number) => boolean,
-    before?: () => Promise<unknown>
+    before?: Effect.Effect<unknown, FeedUnavailable | SessionNotOnMachine>
   ): Promise<Confirmed<A>> {
     const live = () => state.getSnapshot().status === "live"
     if (!live()) throw new FeedUnavailable()
@@ -275,11 +278,7 @@ export function workstreamClientFromRuntime(
                   })
               )
             )
-            if (before) {
-              yield* Effect.tryPromise({ try: before, catch: () => new FeedUnavailable() }).pipe(
-                Effect.timeout("15 seconds")
-              )
-            }
+            if (before) yield* before
             if (lost || !live() || (before !== undefined && pending.get(key) !== action))
               return yield* new FeedUnavailable()
             sent = true
@@ -497,6 +496,24 @@ export function workstreamClientFromRuntime(
     return row === undefined ? null : row.cursor <= through ? row : undefined
   }
 
+  const verifyLocalSession = (sessionId: SessionId) => {
+    const known = attachments.collection.base.get(sessionId)?.attachment
+    if (!local || (known && known.machineId !== local.machineId))
+      return Effect.fail(new SessionNotOnMachine({ sessionId }))
+    return Effect.tryPromise({
+      try: (signal) => local.verifySession(sessionId, signal),
+      catch: (error) =>
+        Schema.is(SessionNotFound)(error)
+          ? new SessionNotOnMachine({ sessionId })
+          : new FeedUnavailable()
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: "15 seconds",
+        orElse: () => Effect.fail(new FeedUnavailable())
+      })
+    )
+  }
+
   return {
     ...team.client,
     canAttachSession(sessionId: SessionId) {
@@ -509,7 +526,10 @@ export function workstreamClientFromRuntime(
     firstAttachmentSharesTranscript(sessionId: SessionId) {
       const current = attachments.state.getSnapshot()
       return (
-        local?.machineId !== undefined &&
+        (local?.machineId !== undefined ||
+          Array.from(collections.members.collection.base.values()).filter(
+            ({ revoked }) => revoked === undefined
+          ).length > 1) &&
         current.status === "live" &&
         !attachments.collection.base.has(sessionId)
       )
@@ -703,9 +723,6 @@ export function workstreamClientFromRuntime(
     },
     /** The same command attaches an unattached session and moves an attached one. */
     async attachSession(input: Input<"AttachSession">) {
-      const known = attachments.collection.base.get(input.sessionId)?.attachment
-      if (!local || (known && known.machineId !== local.machineId))
-        throw new SessionNotOnMachine({ sessionId: input.sessionId })
       return run(
         { type: "attach", input },
         "AttachSession",
@@ -719,7 +736,7 @@ export function workstreamClientFromRuntime(
             (row) => row.attachment !== null && sameAttachment(row.attachment, attachment),
             true
           ),
-        () => local.verifySession(input.sessionId)
+        verifyLocalSession(input.sessionId)
       )
     },
     detachSession: (input: Input<"DetachSession">) =>
@@ -735,7 +752,8 @@ export function workstreamClientFromRuntime(
             through,
             (row) => row.attachment === null,
             true
-          )
+          ),
+        verifyLocalSession(input.sessionId)
       )
   }
 }

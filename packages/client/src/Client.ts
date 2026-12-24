@@ -736,7 +736,8 @@ export function createClient<E, CoError = never>(
     ...(target.machineId === undefined ? {} : { machineId: target.machineId }),
     hasSession: (id) =>
       client.listState.getSnapshot().status === "live" && client.sessions.base.has(id),
-    verifySession: (sessionId) => client.getSession({ sessionId })
+    listState: client.listState,
+    verifySession: (sessionId, signal) => client.getSession({ sessionId }, signal)
   })
   return {
     ...client,

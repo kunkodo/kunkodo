@@ -183,7 +183,7 @@ type Checkpoint = typeof Checkpoint.Type
 // Null is an applied empty snapshot. Undefined lets the first run try its cache.
 type Position = Checkpoint | null | undefined
 const isCheckpoint = Schema.is(Checkpoint)
-const sameChange = Schema.toEquivalence(ChangeEnvelope)
+export const sameChange = Schema.toEquivalence(ChangeEnvelope)
 
 function source<Row extends object>(
   seed: unknown,

@@ -9,6 +9,7 @@ import {
   ManagerCoordinatorRpcs,
   ManagerId,
   SessionId,
+  machineRefusedHeader,
   machineParameter
 } from "@kunkodo/protocol"
 import { Effect, FileSystem, Redacted, Schema } from "effect"
@@ -218,6 +219,8 @@ it.live("enrols machines, attributes client writes, and closes revoked connectio
         return response
       })
       assert.strictEqual(refusal.status, 401)
+      assert.strictEqual(refusal.headers.get(machineRefusedHeader), "1")
+      assert.strictEqual(refusal.headers.get("access-control-expose-headers"), machineRefusedHeader)
       assert.strictEqual(refusal.headers.get("access-control-allow-origin"), desktopOrigin)
       assert.strictEqual(refusal.headers.get("vary"), "Origin")
       assert.strictEqual((yield* requestTo(server, pending)).status, 401)

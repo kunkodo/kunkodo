@@ -7,6 +7,12 @@ import {
 } from "./connection.ts"
 
 describe("connectionProblem", () => {
+  it("reports a revoked Coordinator machine with no action", () => {
+    const problem = connectionProblem({ status: "revoked" }, { state: "checking" }, "coordinator")
+    expect(problem?.title).toBe("This machine was revoked.")
+    expect(problem?.action).toBeUndefined()
+  })
+
   it("says nothing while connected", () => {
     expect(connectionProblem({ status: "live" }, { state: "running", version: "0.1.0" })).toBe(
       undefined

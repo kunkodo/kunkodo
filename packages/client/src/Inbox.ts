@@ -4,7 +4,9 @@ import {
   type Entry,
   type EntryBody,
   type EntryId,
+  type Machine,
   type MachineId,
+  type MemberId,
   type SessionId,
   type SessionSummary
 } from "@kunkodo/protocol"
@@ -220,17 +222,36 @@ export function sessionInbox(sessions: Iterable<SessionSummary>): readonly Sessi
     .map((session) => ({ id: session.id, type: "session-input", sessionId: session.id, session }))
 }
 
-/** Ownership in the Coordinator's record is known even before a session summary arrives. */
+export interface InboxMembership {
+  readonly memberId: MemberId
+  readonly localMemberId?: MemberId | undefined
+  readonly machines: Iterable<Pick<Machine, "id" | "memberId">>
+}
+
+/** Local sessions and those the Coordinator attributes to this member. */
 export function inboxSessionIds(
   sessions: Iterable<SessionSummary>,
   attachments: Iterable<Pick<AttachmentRow, "attachment">>,
-  machineId?: MachineId
+  machineId?: MachineId,
+  membership?: InboxMembership
 ) {
+  const mine = new Set(
+    membership === undefined
+      ? []
+      : Array.from(membership.machines)
+          .filter(({ memberId }) => memberId === membership.memberId)
+          .map(({ id }) => id)
+  )
   const local = new Set(Array.from(sessions, ({ id }) => id))
   for (const { attachment } of attachments) {
     if (attachment === null) continue
-    if (attachment.machineId === machineId) local.add(attachment.sessionId)
-    else local.delete(attachment.sessionId)
+    if (
+      attachment.machineId === machineId ||
+      (attachment.machineId === undefined
+        ? membership !== undefined && membership.memberId === membership.localMemberId
+        : mine.has(attachment.machineId))
+    )
+      local.add(attachment.sessionId)
   }
   return local
 }
@@ -239,12 +260,13 @@ export function inbox(
   rows: Iterable<EntryRow>,
   sessions: Iterable<SessionSummary>,
   attachments: Iterable<Pick<AttachmentRow, "attachment">> = [],
-  machineId?: MachineId
+  machineId?: MachineId,
+  membership?: InboxMembership
 ) {
   const summaries = Array.from(sessions)
-  const local = inboxSessionIds(summaries, attachments, machineId)
+  const local = inboxSessionIds(summaries, attachments, machineId, membership)
   const decisions = decisionInbox(rows, (id) => local.has(id))
-  const requests = sessionInbox(summaries.filter(({ id }) => local.has(id)))
+  const requests = sessionInbox(summaries)
   return {
     decisions,
     requests,

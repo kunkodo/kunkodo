@@ -32,21 +32,22 @@ export const coordinatorLog = (identity?: ChangeLogId) => {
       const cursor = log.length + 1
       const envelope = { cursor, timestamp: cursor, change }
       log.push(envelope)
-      for (const listener of listeners) Queue.offerUnsafe(listener, envelope)
+      for (const listener of listeners) Queue.offerUnsafe(listener, structuredClone(envelope))
       return cursor
     },
     read: ({ afterCursor = 0, limit }: { afterCursor?: number; limit: number }) =>
       Effect.sync(() => ({
         ...(id === undefined ? {} : { changeLogId: id }),
         headCursor: log.length,
-        changes: log.slice(afterCursor, afterCursor + limit)
+        changes: structuredClone(log.slice(afterCursor, afterCursor + limit))
       })),
     changes: ({ afterCursor = 0 }: { afterCursor?: number }) =>
       Stream.callback<ChangeEnvelope, StoreError>((queue) =>
         Effect.acquireRelease(
           Effect.sync(() => {
             afters.push(afterCursor)
-            for (const envelope of log.slice(afterCursor)) Queue.offerUnsafe(queue, envelope)
+            for (const envelope of log.slice(afterCursor))
+              Queue.offerUnsafe(queue, structuredClone(envelope))
             listeners.add(queue)
           }),
           () =>
