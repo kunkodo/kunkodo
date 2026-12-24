@@ -54,7 +54,7 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
   const teamCredential = Effect.fn("CoordinatorMove.teamCredential")(function* (machineId: string) {
     const credential = yield* readMachineCredential(config.serviceDir)
     if (credential?.machineId !== machineId) {
-      return yield* new JoinCoordinatorFailed({ reason: "settings" })
+      return yield* new JoinCoordinatorFailed({ reason: "selection_changed" })
     }
     return credential
   })
@@ -172,7 +172,8 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     use: (client: typeof CoordinatorClient.Service) => Effect.Effect<A, E>
   ) =>
     Effect.gen(function* () {
-      if (settings().type !== "team") return yield* new JoinCoordinatorFailed({ reason: "refused" })
+      if (settings().type !== "team")
+        return yield* new JoinCoordinatorFailed({ reason: "not_joined" })
       return yield* Effect.gen(function* () {
         yield* local.start
         return yield* withCoordinator(localUrl, yield* local.token, use)
@@ -186,7 +187,7 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
   const importFromLocal = Effect.fn("CoordinatorMove.import")(
     function* (workstreamId: WorkstreamId, transferId: string) {
       const target = settings()
-      if (target.type !== "team") return yield* new JoinCoordinatorFailed({ reason: "refused" })
+      if (target.type !== "team") return yield* new JoinCoordinatorFailed({ reason: "not_joined" })
       const credential = yield* teamCredential(target.machineId)
       return yield* withSource((source) =>
         Effect.andThen(
@@ -204,10 +205,11 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
   const token = Effect.fn("CoordinatorMove.token")(function* (url: string | undefined) {
     const target = settings()
     if (url !== undefined && url !== (target.type === "team" ? target.url : localUrl))
-      return yield* new JoinCoordinatorFailed({ reason: "settings" })
+      return yield* new JoinCoordinatorFailed({ reason: "selection_changed" })
     const secret =
       target.type === "team" ? (yield* teamCredential(target.machineId)).secret : yield* local.token
-    if (settings() !== target) return yield* new JoinCoordinatorFailed({ reason: "settings" })
+    if (settings() !== target)
+      return yield* new JoinCoordinatorFailed({ reason: "selection_changed" })
     return Redacted.value(secret)
   })
 

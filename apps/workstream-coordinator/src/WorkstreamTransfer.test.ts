@@ -1,5 +1,13 @@
 import { assert, layer } from "@effect/vitest"
-import { ChangeLogId, type Entry, EntryId, ProjectId, WorkstreamId } from "@kunkodo/protocol"
+import {
+  ChangeLogId,
+  type Entry,
+  EntryId,
+  ProjectId,
+  readWorkflowDefinition,
+  ToolCallId,
+  WorkstreamId
+} from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { ChangeLog } from "./ChangeLog.ts"
 import { IdGenerator } from "./IdGenerator.ts"
@@ -110,6 +118,16 @@ for (const [dialect, sql] of dialects) {
           {
             ...entry,
             body: {
+              type: "pointer",
+              turn,
+              toolCallId: ToolCallId.make("call_1"),
+              action: "commented",
+              link: { kind: "issue", target: "https://forge.example/team/repo/issues/1" }
+            }
+          },
+          {
+            ...entry,
+            body: {
               type: "evidence",
               turn,
               decisions: [decision.id],
@@ -166,6 +184,40 @@ for (const [dialect, sql] of dialects) {
       })
     )
 
+    it.effect("refuses a transfer id held by another machine and preserves both transfers", () =>
+      Effect.gen(function* () {
+        const { team, transfer, owner } = yield* setup
+        const otherMachine = yield* teammate("Teammate", "Desktop")
+        const other = {
+          machine: otherMachine.machineId,
+          authorize: team.actor(otherMachine).pipe(Effect.orDie)
+        }
+        const first = { header, transferId, index: 0, complete: true, records: [] }
+        const second = {
+          ...first,
+          transferId: "5154c438-b5b7-4b46-be36-a8e84eafa7d1",
+          header: {
+            ...header,
+            workstream: {
+              ...workstream,
+              id: WorkstreamId.make("01a2a399-c3c7-7787-936f-2593fcbeb210")
+            }
+          }
+        }
+        yield* transfer.stage(owner, first)
+        yield* transfer.stage(other, second)
+        const refused = yield* transfer.stage(other, { ...second, transferId }).pipe(Effect.flip)
+        assert.include(refused, { reason: "invalid_page" })
+        const firstReceipt = yield* transfer.finish(owner, { transferId, pages: 1 })
+        const secondReceipt = yield* transfer.finish(other, {
+          transferId: second.transferId,
+          pages: 1
+        })
+        assert.strictEqual(firstReceipt.workstreamId, workstream.id)
+        assert.strictEqual(secondReceipt.workstreamId, second.header.workstream.id)
+      })
+    )
+
     it.effect("refuses to move an attachment already present in another workstream", () =>
       Effect.gen(function* () {
         const { transfer, owner, log } = yield* setup
@@ -210,9 +262,10 @@ for (const [dialect, sql] of dialects) {
       Effect.gen(function* () {
         const { transfer, owner } = yield* setup
         const library = yield* WorkflowStore
+        const other = yield* teammate("Teammate", "Desktop")
         const name = "Already saved"
         const { workflow, version } = yield* library.writeVersion(
-          managed("existing", owner.machine),
+          managed("existing", other.machineId),
           {
             session: { id: newSessionId(), turn: 1 },
             agent: "Claude",
@@ -236,6 +289,49 @@ for (const [dialect, sql] of dialects) {
         })
         yield* transfer.finish(owner, { transferId, pages: 1 })
         assert.deepStrictEqual(yield* library.listWorkflows, [workflow])
+      })
+    )
+
+    it.effect("refuses a new library version stamped with another machine's session", () =>
+      Effect.gen(function* () {
+        const { transfer, owner, log } = yield* setup
+        const library = yield* WorkflowStore
+        const other = yield* teammate("Teammate", "Desktop")
+        const sessionId = newSessionId()
+        const machines = makeSessionMachines(yield* SqlClient.SqlClient)
+        yield* machines.claim(sessionId, other.machineId)
+        const head = yield* log.readHead
+        const id = yield* (yield* IdGenerator).workflowId
+        const name = "Imported workflow"
+        const definition = yield* readWorkflowDefinition(
+          workflowDefinition(name, { type: "manual" })
+        )
+        yield* transfer.stage(owner, {
+          header,
+          transferId,
+          index: 0,
+          complete: true,
+          records: [
+            {
+              type: "workflow",
+              enablements: 1,
+              workflow: { id, name, latestVersion: 1, createdAt: 1, updatedAt: 1 },
+              version: {
+                workflowId: id,
+                version: 1,
+                author: { type: "agent", name: "Claude" },
+                session: { id: sessionId, turn: 1 },
+                createdAt: 1,
+                body: { type: "data", definition }
+              }
+            }
+          ]
+        })
+        const refused = yield* transfer.finish(owner, { transferId, pages: 1 }).pipe(Effect.flip)
+        assert.include(refused, { reason: "record_conflict" })
+        assert.strictEqual(yield* log.readHead, head)
+        assert.deepStrictEqual(yield* library.listWorkflows, [])
+        assert.isTrue(yield* machines.has(other.machineId, sessionId))
       })
     )
 

@@ -92,7 +92,7 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   preload gives the page the enrolled machine's id and secret. The page proves
   the credential for its own connection. The preload takes the Agent Manager's
   address from an argument and reads the selected Coordinator's address through
-  IPC. The page keeps the credentials `Redacted`.
+  IPC. The page keeps the credentials `Redacted`. Never log them.
 - **IPC** (`src/main/DesktopIpc.ts`, `src/shared/channels.ts`). Every handler
   takes requests only from a frame at `kunkodo://app`, and only of the shape
   that the preload sends (Schema). Each service's status, as the main process

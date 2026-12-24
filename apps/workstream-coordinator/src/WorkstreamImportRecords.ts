@@ -263,6 +263,7 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
           })
         }
 
+        yield* requireSession(machine, given.session.id)
         const version: WorkflowVersion = {
           ...given,
           author: mapAuthor(given.author),

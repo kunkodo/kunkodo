@@ -1,7 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import { writeMachineCredential } from "@kunkodo/data-directory"
-import { MachineId } from "@kunkodo/protocol"
+import { MachineId, WorkstreamId } from "@kunkodo/protocol"
 import { Deferred, Effect, Fiber, FileSystem, Redacted } from "effect"
 import { makeCoordinatorMove } from "./CoordinatorMove.ts"
 import type { CoordinatorSettings } from "./CoordinatorSettings.ts"
@@ -21,6 +21,11 @@ const service: typeof Supervisor.Service = {
 const machineId = MachineId.make("01a2a399-c3c7-7787-936f-2593fcbeb201")
 const team = { type: "team", url: "https://team.example", machineId } as const
 const invite = { code: "abcdefghijklmnopqrstuv" }
+const selectionChanged = {
+  reason: "selection_changed",
+  message:
+    "The selected Coordinator or its machine credential changed. Check the selected Coordinator and try again."
+}
 
 it.effect("distinguishes the local address, an invalid address and an existing team", () =>
   Effect.gen(function* () {
@@ -76,6 +81,69 @@ it.live("answers token reads and manager control while an import source is start
   }).pipe(Effect.provide(NodeServices.layer))
 )
 
+it.effect("refuses listing and importing workstreams before joining a team", () =>
+  Effect.gen(function* () {
+    const desktop = yield* config
+    const move = yield* makeCoordinatorMove(
+      desktop,
+      service,
+      service,
+      () => ({ type: "local" }),
+      () => {}
+    )
+    const listed = yield* Effect.flip(move.list)
+    const imported = yield* Effect.flip(
+      move.importFromLocal(
+        WorkstreamId.make("01a2a399-c3c7-7787-936f-2593fcbeb203"),
+        "c6aa94ed-8eb3-43c4-9ddf-a2efbc44e5e3"
+      )
+    )
+    const expected = {
+      reason: "not_joined",
+      message: "Join a team Coordinator to bring over workstreams from this desktop."
+    } as const
+    assert.deepStrictEqual(
+      [listed, imported].map((error) => ({
+        reason: "reason" in error ? error.reason : undefined,
+        message: error.message
+      })),
+      [expected, expected]
+    )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("refuses a credential request for a stale address", () =>
+  Effect.gen(function* () {
+    const move = yield* makeCoordinatorMove(
+      yield* config,
+      service,
+      service,
+      () => team,
+      () => {}
+    )
+    assert.include(yield* Effect.flip(move.token("https://other.example")), selectionChanged)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("refuses a credential request when the file no longer matches the selection", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const desktop = { ...(yield* config), serviceDir: yield* fs.makeTempDirectoryScoped() }
+    yield* writeMachineCredential(desktop.serviceDir, {
+      machineId: MachineId.make("01a2a399-c3c7-7787-936f-2593fcbeb202"),
+      secret: "s".repeat(43)
+    })
+    const move = yield* makeCoordinatorMove(
+      desktop,
+      service,
+      service,
+      () => team,
+      () => {}
+    )
+    assert.include(yield* Effect.flip(move.token(team.url)), selectionChanged)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
 it.effect("discards a local credential read when the desktop selection changes", () =>
   Effect.gen(function* () {
     const desktop = yield* config
@@ -96,6 +164,6 @@ it.effect("discards a local credential read when the desktop selection changes",
     yield* Deferred.await(reading)
     selection = team
     yield* Deferred.succeed(answer, Redacted.make("stale"))
-    assert.include(yield* Fiber.join(pending), { reason: "settings" })
+    assert.include(yield* Fiber.join(pending), selectionChanged)
   }).pipe(Effect.provide(NodeServices.layer))
 )

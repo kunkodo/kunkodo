@@ -55,6 +55,11 @@ const make = Effect.gen(function* () {
       FROM workstream_imports WHERE owner = ${owner}
     `
   })
+  const findTransferId = SqlSchema.findOneOption({
+    Request: WorkstreamTransferId,
+    Result: Schema.Struct({ id: WorkstreamTransferId }),
+    execute: (id) => sql`SELECT id FROM workstream_imports WHERE id = ${id}`
+  })
   const findPage = SqlSchema.findOneOption({
     Request: Schema.Struct({ id: WorkstreamTransferId, index: Schema.Natural }),
     Result: Schema.Struct({ records: Schema.String, complete: Schema.Literals([0, 1]) }),
@@ -89,9 +94,10 @@ const make = Effect.gen(function* () {
       const current = yield* find(key)
       if (Option.isNone(current) || current.value.id !== transferId) {
         if (index !== 0) return yield* incomplete()
-        if (Option.isSome(current)) yield* sql`DELETE FROM workstream_imports WHERE owner = ${key}`
+        if (Option.isSome(yield* findTransferId(transferId))) return yield* invalid()
         if (Option.isSome(yield* rows.findWorkstream(header.workstream.id)))
           return yield* new WorkstreamTransferRefused({ reason: "workstream_exists" })
+        if (Option.isSome(current)) yield* sql`DELETE FROM workstream_imports WHERE owner = ${key}`
         yield* sql`
           INSERT INTO workstream_imports (id, owner, header_json, updated_at)
           VALUES (${transferId}, ${key}, ${headerJson}, ${now})

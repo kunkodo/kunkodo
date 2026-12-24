@@ -17,6 +17,8 @@ export class JoinCoordinatorFailed extends Schema.TaggedError<
     "running_service",
     "enrolled_running_service",
     "already_joined",
+    "not_joined",
+    "selection_changed",
     "own_address",
     "invalid_address"
   ])
@@ -25,6 +27,10 @@ export class JoinCoordinatorFailed extends Schema.TaggedError<
     switch (this.reason) {
       case "already_joined":
         return "This desktop is already joined to a team Coordinator. Leave it before joining another."
+      case "not_joined":
+        return "Join a team Coordinator to bring over workstreams from this desktop."
+      case "selection_changed":
+        return "The selected Coordinator or its machine credential changed. Check the selected Coordinator and try again."
       case "own_address":
         return "That address is this desktop’s local Coordinator. Enter the team Coordinator’s address."
       case "invalid_address":
