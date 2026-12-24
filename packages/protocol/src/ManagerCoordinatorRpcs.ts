@@ -513,6 +513,11 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
       StoreError
     ])
   }),
+  Rpc.make("ReportWorkflowExportPin", {
+    payload: WorkflowExportPin,
+    success: Schema.Struct({}),
+    error: Schema.Union([EnablementMismatch, StoreError])
+  }),
   // Has an enabled workflow follow the workstream it is enabled for, for the
   // event kinds that start the version, which the Coordinator reads from its
   // library (workflows 0004). An enablement follows one workstream: called
@@ -529,11 +534,6 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // disabled: each has to be the same machine's, or of a machine or member that
   // was revoked (team-coordinator 0024). An Agent Manager from before 0.11.0
   // names none, and so replaces none.
-  Rpc.make("ReportWorkflowExportPin", {
-    payload: WorkflowExportPin,
-    success: Schema.Struct({}),
-    error: Schema.Union([EnablementMismatch, StoreError])
-  }),
   Rpc.make("SubscribeWorkflow", {
     payload: {
       ...enablementChangeFields,

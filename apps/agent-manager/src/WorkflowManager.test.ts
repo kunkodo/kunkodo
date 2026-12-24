@@ -27,12 +27,24 @@ import {
   WorkflowBody,
   type WorkflowDeliveryOutcome,
   WorkflowId,
+  type WorkflowExportPin,
   WorkstreamId,
   WorkflowAlreadyEnabled,
   type WorkflowDefinitionInput,
   WorkflowRunId
 } from "@kunkodo/protocol"
-import { Clock, Deferred, Effect, Layer, Option, Queue, Redacted, Schema, Stream } from "effect"
+import {
+  Clock,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Schema,
+  Stream
+} from "effect"
 import { eventTrustRule } from "./AgentMcp.ts"
 import { CheckerStore } from "./CheckerStore.ts"
 import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
@@ -123,6 +135,64 @@ const at = (
     Layer.provideMerge(managerAt(dir, undefined, coordinator, kind)),
     Layer.provideMerge(coordinator)
   )
+
+const workflowScopes = ["solo", "team"] as const
+const scopeConfig = (scope: (typeof workflowScopes)[number]) =>
+  ConfigProvider.fromUnknown(
+    scope === "solo"
+      ? {}
+      : {
+          KUNKODO_COORDINATOR_URL: "https://team.example",
+          KUNKODO_COORDINATOR_WORKFLOW_MACHINE: "01a2a399-c3c7-7787-936f-2593fcbeb201"
+        }
+  )
+
+it.live("reports active-scope pins and can read the parked solo pins after joining", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const reports = yield* Queue.unbounded<typeof WorkflowExportPin.Type>()
+    const coordinator = library(
+      { name: "Pinned", trigger: { type: "manual" }, steps: [agent("claude")] },
+      {
+        Health: () => Effect.succeed({ status: "ok", version: "test", workflowExportPins: true }),
+        ReportWorkflowExportPin: (pin) => Queue.offer(reports, pin).pipe(Effect.as({}))
+      }
+    )
+    const fields = { workstreamId, workflowId, version: 1, idempotencyKey: "enable" }
+    const solo = yield* Effect.gen(function* () {
+      const { id: projectId } = yield* seedProject()
+      const manager = yield* WorkflowManager
+      const enabled = yield* manager.enable({ projectId, ...fields })
+      const pin = yield* Queue.take(reports)
+      assert.deepStrictEqual(pin, {
+        enablementId: enabled.id,
+        workstreamId,
+        workflowId,
+        version: 1,
+        operation: 1,
+        active: true
+      })
+      return { pin, projectId }
+    }).pipe(
+      Effect.provide(at(dir, coordinator)),
+      Effect.provideService(ConfigProvider.ConfigProvider, scopeConfig("solo")),
+      Effect.scoped
+    )
+    yield* Effect.gen(function* () {
+      const manager = yield* WorkflowManager
+      assert.deepStrictEqual((yield* manager.enablements({})).enablements, [])
+      const enabled = yield* manager.enable({ projectId: solo.projectId, ...fields })
+      assert.notStrictEqual(enabled.id, solo.pin.enablementId)
+      const pin = yield* Queue.take(reports)
+      assert.deepStrictEqual(pin, { ...solo.pin, enablementId: enabled.id })
+      assert.deepStrictEqual(yield* manager.listSoloPins({ workstreamId }), { pins: [solo.pin] })
+    }).pipe(
+      Effect.provide(at(dir, coordinator)),
+      Effect.provideService(ConfigProvider.ConfigProvider, scopeConfig("team")),
+      Effect.scoped
+    )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
 
 const waitForRun = (workflows: WorkflowManager["Service"], runId: WorkflowRunId) =>
   workflows.updates().pipe(
@@ -249,9 +319,9 @@ it.live(
   { timeout: 20_000 }
 )
 
-it.live(
-  "runs on a completed decision-writing turn and ignores decisions from its own session",
-  () =>
+it.live.each(workflowScopes)(
+  "runs on a completed decision-writing turn and ignores decisions from its own session (%s)",
+  (scope) =>
     Effect.gen(function* () {
       const dir = yield* tempDataDir
       const coordinator = library({
@@ -265,13 +335,22 @@ it.live(
         const checker = yield* CheckerStore
         const driver = yield* FakeDriver
         const { id: projectId } = yield* seedProject()
-        yield* workflows.enable({
+        const enabled = yield* workflows.enable({
           projectId,
           workstreamId,
           workflowId,
           version: 1,
           idempotencyKey: "enable"
         })
+        if (scope === "team") {
+          const sql = yield* SqlClient.SqlClient
+          const id = "01a2a399-c3c7-7787-936f-2593fcbeb202"
+          yield* sql`
+            INSERT INTO workflow_enablements (id, value, definition, request_key, request_version)
+            SELECT ${id}, json_set(value, '$.id', ${id}), definition, request_key, request_version
+            FROM workflow_enablements WHERE id = ${enabled.id}
+          `
+        }
         const human = yield* manager.create({ projectId, agent: "claude" })
         const humanAgent = yield* startTurn(human.id)
         yield* checker.recordWorkflowDecision(
@@ -309,82 +388,95 @@ it.live(
           decisions: [decisionId]
         })
         assert.strictEqual((yield* workflows.list()).runs.length, 1)
-      }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+        const sql = yield* SqlClient.SqlClient
+        const rows = yield* sql`SELECT id FROM workflow_runs ORDER BY id`
+        assert.deepStrictEqual(rows, [{ id: row!.run.runId }])
+      }).pipe(
+        Effect.provide(at(dir, coordinator)),
+        Effect.provideService(ConfigProvider.ConfigProvider, scopeConfig(scope)),
+        Effect.scoped
+      )
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
 )
 
-it.live("starts one run for a decision that a later turn's repeat of the call confirms again", () =>
-  Effect.gen(function* () {
-    const dir = yield* tempDataDir
-    let first: Effect.Success<ReturnType<NonNullable<ManagerHandlers["WriteSessionEntry"]>>>
-    const coordinator = library(
-      { name: "Example", trigger: { type: "decisions_written" }, steps: [write] },
-      {
-        // As the Coordinator answers a repeat of a key: with what it wrote first.
-        WriteSessionEntry: ({ session, entry, agent: name }) =>
-          Effect.sync(
-            () =>
-              (first ??= {
-                entry: {
-                  id: decisionId,
-                  workstreamId,
-                  author: { type: "agent", name },
-                  createdAt: 1,
-                  session,
-                  body: entry
-                },
-                cursor: 1
-              })
-          )
-      }
-    )
-    yield* Effect.gen(function* () {
-      const workflows = yield* WorkflowManager
-      const manager = yield* SessionManager
-      const { id: projectId } = yield* seedProject()
-      yield* workflows.enable({
-        projectId,
-        workstreamId,
-        workflowId,
-        version: 1,
-        idempotencyKey: "enable"
-      })
-      const { id: sessionId } = yield* manager.create({ projectId, agent: "claude" })
-      const driver = yield* startTurn(sessionId)
-      const decide = Effect.gen(function* () {
-        const tools = yield* KunkodoTools
-        const answers = yield* tools.handle("write_decision", {
+it.live.each(workflowScopes)(
+  "starts one run for a decision that a later turn's repeat of the call confirms again (%s)",
+  (scope) =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      let first: Effect.Success<ReturnType<NonNullable<ManagerHandlers["WriteSessionEntry"]>>>
+      const coordinator = library(
+        { name: "Example", trigger: { type: "decisions_written" }, steps: [write] },
+        {
+          // As the Coordinator answers a repeat of a key: with what it wrote first.
+          WriteSessionEntry: ({ session, entry, agent: name }) =>
+            Effect.sync(
+              () =>
+                (first ??= {
+                  entry: {
+                    id: decisionId,
+                    workstreamId,
+                    author: { type: "agent", name },
+                    createdAt: 1,
+                    session,
+                    body: entry
+                  },
+                  cursor: 1
+                })
+            )
+        }
+      )
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const manager = yield* SessionManager
+        const { id: projectId } = yield* seedProject()
+        yield* workflows.enable({
+          projectId,
           workstreamId,
-          choice: "Keep it.",
-          optionsRejected: "",
-          rationale: "It works.",
-          authority: "own-call",
-          needsReview: false,
-          idempotencyKey: "same"
+          workflowId,
+          version: 1,
+          idempotencyKey: "enable"
         })
-        yield* Stream.runDrain(answers)
-        driver.emit(ended)
-      }).pipe(
-        Effect.provide(KunkodoToolsLive),
-        Effect.provideService(
-          McpCaller,
-          McpCaller.of({ sessionId, agent: "claude", checker: false })
+        const { id: sessionId } = yield* manager.create({ projectId, agent: "claude" })
+        const driver = yield* startTurn(sessionId)
+        const decide = Effect.gen(function* () {
+          const tools = yield* KunkodoTools
+          const answers = yield* tools.handle("write_decision", {
+            workstreamId,
+            choice: "Keep it.",
+            optionsRejected: "",
+            rationale: "It works.",
+            authority: "own-call",
+            needsReview: false,
+            idempotencyKey: "same"
+          })
+          yield* Stream.runDrain(answers)
+          driver.emit(ended)
+        }).pipe(
+          Effect.provide(KunkodoToolsLive),
+          Effect.provideService(
+            McpCaller,
+            McpCaller.of({ sessionId, agent: "claude", checker: false })
+          )
         )
+        yield* decide
+        yield* logged(sessionId, "idle: end_turn")
+        yield* manager.prompt(sessionId, [{ type: "text", text: "Again." }], "second")
+        yield* driver.nextTurn
+        yield* decide
+        yield* logged(sessionId, "idle: end_turn", 2)
+        // Reserved in the transaction that ends the turn, so all there by now.
+        assert.deepStrictEqual(
+          (yield* workflows.list()).runs.map(({ run }) => run.trigger),
+          [{ type: "decisions_written", turn: 1, sessionId, decisions: [decisionId] }]
+        )
+      }).pipe(
+        Effect.provide(at(dir, coordinator)),
+        Effect.provideService(ConfigProvider.ConfigProvider, scopeConfig(scope)),
+        Effect.scoped
       )
-      yield* decide
-      yield* logged(sessionId, "idle: end_turn")
-      yield* manager.prompt(sessionId, [{ type: "text", text: "Again." }], "second")
-      yield* driver.nextTurn
-      yield* decide
-      yield* logged(sessionId, "idle: end_turn", 2)
-      // Reserved in the transaction that ends the turn, so all there by now.
-      assert.deepStrictEqual(
-        (yield* workflows.list()).runs.map(({ run }) => run.trigger),
-        [{ type: "decisions_written", turn: 1, sessionId, decisions: [decisionId] }]
-      )
-    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
-  }).pipe(Effect.provide(NodeServices.layer))
+    }).pipe(Effect.provide(NodeServices.layer))
 )
 
 it.live(
@@ -761,36 +853,42 @@ it.live("runs no version that says more than this Agent Manager knows", () =>
   }).pipe(Effect.provide(NodeServices.layer))
 )
 
-it.live("ends a run that was reserved with more than this Agent Manager knows", () =>
-  Effect.gen(function* () {
-    const dir = yield* tempDataDir
-    const coordinator = library({
-      name: "Example",
-      trigger: { type: "decisions_written" },
-      steps: [agent("claude")]
-    })
-    yield* Effect.gen(function* () {
-      const workflows = yield* WorkflowManager
-      const manager = yield* SessionManager
-      const checker = yield* CheckerStore
-      const sql = yield* SqlClient.SqlClient
-      const { id: projectId } = yield* seedProject()
-      const fields = { projectId, workstreamId, workflowId, version: 1 }
-      yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
-      yield* sql`UPDATE workflow_enablements SET definition = json_set(definition, '$.trigger.atLeast', 5)`
-      const { id: sessionId } = yield* manager.create({ projectId, agent: "claude" })
-      const driver = yield* startTurn(sessionId)
-      yield* checker.recordWorkflowDecision({ sessionId, workstreamId, turn: 1 }, decisionId)
-      driver.emit(ended)
-      yield* logged(sessionId, "idle: end_turn")
-      const [reserved] = (yield* workflows.list()).runs
-      yield* waitForRun(workflows, reserved!.run.runId)
-      const { run, steps } = yield* workflows.read(reserved!.run.runId)
-      assert.strictEqual(run.state, "failed")
-      assert.include(run.reason, "Update Kunkodo")
-      assert.deepStrictEqual(steps, [])
-    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
-  }).pipe(Effect.provide(NodeServices.layer))
+it.live.each(workflowScopes)(
+  "ends a run that was reserved with more than this Agent Manager knows (%s)",
+  (scope) =>
+    Effect.gen(function* () {
+      const dir = yield* tempDataDir
+      const coordinator = library({
+        name: "Example",
+        trigger: { type: "decisions_written" },
+        steps: [agent("claude")]
+      })
+      yield* Effect.gen(function* () {
+        const workflows = yield* WorkflowManager
+        const manager = yield* SessionManager
+        const checker = yield* CheckerStore
+        const sql = yield* SqlClient.SqlClient
+        const { id: projectId } = yield* seedProject()
+        const fields = { projectId, workstreamId, workflowId, version: 1 }
+        yield* workflows.enable({ ...fields, idempotencyKey: "enable" })
+        yield* sql`UPDATE workflow_enablements SET definition = json_set(definition, '$.trigger.atLeast', 5)`
+        const { id: sessionId } = yield* manager.create({ projectId, agent: "claude" })
+        const driver = yield* startTurn(sessionId)
+        yield* checker.recordWorkflowDecision({ sessionId, workstreamId, turn: 1 }, decisionId)
+        driver.emit(ended)
+        yield* logged(sessionId, "idle: end_turn")
+        const [reserved] = (yield* workflows.list()).runs
+        yield* waitForRun(workflows, reserved!.run.runId)
+        const { run, steps } = yield* workflows.read(reserved!.run.runId)
+        assert.strictEqual(run.state, "failed")
+        assert.include(run.reason, "Update Kunkodo")
+        assert.deepStrictEqual(steps, [])
+      }).pipe(
+        Effect.provide(at(dir, coordinator)),
+        Effect.provideService(ConfigProvider.ConfigProvider, scopeConfig(scope)),
+        Effect.scoped
+      )
+    }).pipe(Effect.provide(NodeServices.layer))
 )
 
 /** A real Coordinator with two workstreams, and a workflow that a dispute in one starts. */

@@ -8,6 +8,7 @@ import {
   ProjectId,
   type SessionId,
   SessionId as SessionIdSchema,
+  WorkstreamId,
   WorktreeError,
   WorktreeHasUncommittedChanges
 } from "@kunkodo/protocol"
@@ -107,6 +108,20 @@ layer(TestHandlers, { buildPerTest: true })("Agent Manager RPC handlers", (it) =
         history.enablements.map(({ enabled }) => enabled),
         [true, false]
       )
+      const workstreamId = WorkstreamId.make("01a29e15-8a35-7399-a92d-bd877c493734")
+      yield* sql`
+        UPDATE workflow_enablements
+        SET value = json_set(value, '$.workflowId', json_extract(value, '$.id'), '$.workstreamId', ${workstreamId})
+      `
+      const { pins, next } = yield* client.ListSoloWorkflowExportPins({ workstreamId })
+      assert.lengthOf(pins, 100)
+      assert(next !== undefined)
+      const remaining = yield* client.ListSoloWorkflowExportPins({ workstreamId, after: next })
+      assert.deepStrictEqual(
+        remaining.pins.map(({ active }) => active),
+        [true, false]
+      )
+      assert.isUndefined(remaining.next)
     })
   )
 

@@ -10,10 +10,27 @@ export class JoinCoordinatorFailed extends Schema.TaggedError<
   JoinCoordinatorFailed,
   { readonly brand: unique symbol }
 >()("JoinCoordinatorFailed", {
-  reason: Schema.Literals(["refused", "unconfirmed", "settings", "running_service"])
+  reason: Schema.Literals([
+    "refused",
+    "unconfirmed",
+    "settings",
+    "running_service",
+    "enrolled_running_service",
+    "already_joined",
+    "own_address",
+    "invalid_address"
+  ])
 }) {
   override get message() {
     switch (this.reason) {
+      case "already_joined":
+        return "This desktop is already joined to a team Coordinator. Leave it before joining another."
+      case "own_address":
+        return "That address is this desktop’s local Coordinator. Enter the team Coordinator’s address."
+      case "invalid_address":
+        return "Enter an HTTPS Coordinator address or an HTTP address at a literal loopback address."
+      case "enrolled_running_service":
+        return "The machine enrolled, but a local service could not stop. The code was used. Ask an admin to revoke the machine left by this attempt and get a new code."
       case "refused":
         return "The Coordinator refused the enrolment code. Ask for a new code."
       case "unconfirmed":

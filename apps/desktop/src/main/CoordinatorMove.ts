@@ -11,7 +11,7 @@ import {
   readMachineCredential,
   writeMachineCredential
 } from "@kunkodo/data-directory"
-import { AgentName, ManagerId, type WorkstreamId } from "@kunkodo/protocol"
+import { AgentName, CoordinatorUrl, ManagerId, type WorkstreamId } from "@kunkodo/protocol"
 import { Context, Effect, FileSystem, Layer, Option, Redacted, Schema, Semaphore } from "effect"
 import { hostname } from "node:os"
 import type { JoinCoordinatorInput } from "../shared/PreloadApi.ts"
@@ -19,6 +19,14 @@ import type { DesktopConfig } from "./DesktopConfig.ts"
 import { type CoordinatorSettings, writeCoordinatorSettings } from "./CoordinatorSettings.ts"
 import { enrollCoordinator, JoinCoordinatorFailed } from "./EnrollCoordinator.ts"
 import type { CoordinatorSupervisor, Supervisor } from "./Supervisor.ts"
+
+const ownAddress = (address: string, port: number) => {
+  const url = URL.parse(address)
+  if (url === null || !["127.0.0.1", "[::1]", "localhost", "localhost."].includes(url.hostname))
+    return false
+  const defaultPort = url.protocol === "https:" || url.protocol === "wss:" ? "443" : "80"
+  return Number(url.port || defaultPort) === port
+}
 
 const withCoordinator = <A, E>(
   url: string,
@@ -40,6 +48,7 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
   switched: (settings: CoordinatorSettings) => void
 ) {
   const lock = yield* Semaphore.make(1)
+  const managerLifecycle = yield* Semaphore.make(1)
   const localUrl = `http://127.0.0.1:${config.coordinatorPort}`
 
   const teamCredential = Effect.fn("CoordinatorMove.teamCredential")(function* (machineId: string) {
@@ -95,60 +104,69 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     }
   })
 
-  const join = Effect.fn("CoordinatorMove.join")(function* ({
-    url,
-    label,
-    ...input
-  }: JoinCoordinatorInput) {
-    if (settings().type !== "local" || url === localUrl)
-      return yield* new JoinCoordinatorFailed({ reason: "refused" })
-    const managerId = yield* agentManagerId
-    const machineLabel =
-      label ??
-      Option.getOrElse(Schema.decodeUnknownOption(AgentName)(hostname()), () => "This machine")
-    const credential = yield* enrollCoordinator(url, { ...input, managerId, label: machineLabel })
+  const join = Effect.fn("CoordinatorMove.join")(
+    function* ({ url: address, label, ...input }: JoinCoordinatorInput) {
+      if (settings().type !== "local")
+        return yield* new JoinCoordinatorFailed({ reason: "already_joined" })
+      if (ownAddress(address, config.coordinatorPort))
+        return yield* new JoinCoordinatorFailed({ reason: "own_address" })
+      const url = yield* Schema.decodeEffect(CoordinatorUrl)(address).pipe(
+        Effect.mapError(() => new JoinCoordinatorFailed({ reason: "invalid_address" }))
+      )
+      const managerId = yield* agentManagerId
+      const machineLabel =
+        label ?? Option.getOrElse(Schema.decodeOption(AgentName)(hostname()), () => "This machine")
+      const credential = yield* enrollCoordinator(url, { ...input, managerId, label: machineLabel })
 
-    yield* Effect.gen(function* () {
-      yield* ensureStopped(manager)
-      yield* ensureStopped(local)
-      yield* writeMachineCredential(config.serviceDir, credential)
-      const target = { type: "team", url, machineId: credential.machineId } as const
-      yield* writeCoordinatorSettings(config.desktopDir, target)
-      switched(target)
-    }).pipe(
-      Effect.catch((error) =>
-        Effect.andThen(
-          local.start,
+      yield* Effect.gen(function* () {
+        yield* ensureStopped(manager)
+        yield* ensureStopped(local)
+        yield* writeMachineCredential(config.serviceDir, credential)
+        const target = { type: "team", url, machineId: credential.machineId } as const
+        yield* writeCoordinatorSettings(config.desktopDir, target)
+        switched(target)
+      }).pipe(
+        Effect.catch((error) =>
           Effect.andThen(
-            manager.start,
-            Effect.fail(
-              error instanceof JoinCoordinatorFailed
-                ? error
-                : new JoinCoordinatorFailed({ reason: "settings" })
+            local.start,
+            Effect.andThen(
+              manager.start,
+              Effect.fail(
+                new JoinCoordinatorFailed({
+                  reason:
+                    error instanceof JoinCoordinatorFailed ? "enrolled_running_service" : "settings"
+                })
+              )
             )
           )
         )
       )
-    )
-    yield* manager.start
-  }, lock.withPermit)
+      yield* manager.start
+    },
+    managerLifecycle.withPermit,
+    lock.withPermit
+  )
 
-  const leave = Effect.fn("CoordinatorMove.leave")(function* () {
-    if (settings().type === "local") return
-    yield* ensureStopped(manager)
-    const target = { type: "local" } as const
-    yield* writeCoordinatorSettings(config.desktopDir, target).pipe(
-      Effect.tapError(() => manager.start)
-    )
-    switched(target)
-    const fs = yield* FileSystem.FileSystem
-    yield* fs.remove(machineCredentialPath(config.serviceDir), { force: true }).pipe(
-      // The local Agent Manager ignores this file. A later join replaces it.
-      Effect.ignore({ log: true })
-    )
-    yield* local.start
-    yield* manager.start
-  }, lock.withPermit)
+  const leave = Effect.fn("CoordinatorMove.leave")(
+    function* () {
+      if (settings().type === "local") return
+      yield* ensureStopped(manager)
+      const target = { type: "local" } as const
+      yield* writeCoordinatorSettings(config.desktopDir, target).pipe(
+        Effect.tapError(() => manager.start)
+      )
+      switched(target)
+      const fs = yield* FileSystem.FileSystem
+      yield* fs.remove(machineCredentialPath(config.serviceDir), { force: true }).pipe(
+        // The local Agent Manager ignores this file. A later join replaces it.
+        Effect.ignore({ log: true })
+      )
+      yield* local.start
+      yield* manager.start
+    },
+    managerLifecycle.withPermit,
+    lock.withPermit
+  )
 
   const withSource = <A, E>(
     use: (client: typeof CoordinatorClient.Service) => Effect.Effect<A, E>
@@ -187,10 +205,11 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     const target = settings()
     if (url !== undefined && url !== (target.type === "team" ? target.url : localUrl))
       return yield* new JoinCoordinatorFailed({ reason: "settings" })
-    return target.type === "team"
-      ? Redacted.value((yield* teamCredential(target.machineId)).secret)
-      : Redacted.value(yield* local.token)
-  }, lock.withPermit)
+    const secret =
+      target.type === "team" ? (yield* teamCredential(target.machineId)).secret : yield* local.token
+    if (settings() !== target) return yield* new JoinCoordinatorFailed({ reason: "settings" })
+    return Redacted.value(secret)
+  })
 
   return {
     join,
@@ -198,8 +217,8 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
     list,
     importFromLocal,
     token,
-    startManager: lock.withPermit(manager.start),
-    stopManager: lock.withPermit(manager.stop),
+    startManager: managerLifecycle.withPermit(manager.start),
+    stopManager: managerLifecycle.withPermit(manager.stop),
     startLocal: lock.withPermit(
       Effect.suspend(() => (settings().type === "local" ? local.start : Effect.void))
     )

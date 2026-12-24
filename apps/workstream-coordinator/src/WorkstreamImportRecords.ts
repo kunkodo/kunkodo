@@ -34,6 +34,10 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
   const appendChange = makeAppendChange(sql)
   const events = makeEventRows(sql, appendChange, ids)
   const owners = makeSessionMachines(sql)
+  const requireSession = (machine: OwningMachine, sessionId: SessionId) =>
+    owners
+      .require(machine, sessionId)
+      .pipe(Effect.catchTag("SessionNotOnMachine", () => Effect.fail(conflict())))
 
   const findWorkstream = SqlSchema.findOneOption({
     Request: WorkstreamId,
@@ -144,6 +148,12 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
           (given.recordedBy?.memberId !== undefined && given.recordedBy.memberId !== source)
         )
           return yield* invalid()
+        if (given.session !== undefined) yield* requireSession(machine, given.session.id)
+        const { body } = given
+        if (body.type === "evidence" || body.type === "pointer")
+          yield* requireSession(machine, body.turn.id)
+        if (body.type === "check") yield* requireSession(machine, body.checkedTurn.id)
+
         const entry = {
           ...given,
           author: mapAuthor(given.author),
@@ -192,9 +202,7 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
           (yield* head(sessionId)).cursor !== 0
         )
           return yield* conflict()
-        yield* owners
-          .require(machine, sessionId)
-          .pipe(Effect.catchTag("SessionNotOnMachine", () => Effect.fail(conflict())))
+        yield* requireSession(machine, sessionId)
         const { cursor } = yield* appendChange({ type: "session_attached", attachment }, now)
         yield* sql`
           INSERT INTO session_attachments (session_id, workstream_id, attached_at, cursor)

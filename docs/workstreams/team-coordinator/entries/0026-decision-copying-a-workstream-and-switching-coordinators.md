@@ -36,17 +36,18 @@ normal clients and owns their feeds.
 
 **Import.** Each request stages one page, capped at 8 MiB. Export pages hold one
 entry or library version, or up to 16 attachments, follows or updates. The
-staging slot belongs to the proved machine, or the local principal, and can be
-replaced after a day without a page. The final request applies the complete
-sequence in one transaction with ordinary change-log records. Its receipt is
-replayable for the same transfer until that machine begins another. An entry
-keeps its body, dates and original author names. The solo member's stamps map to
-the importing member, including a recorded-by stamp and the library member
-stamp. An attachment is claimed by the importing machine as it is written. A
-competing attachment, entry id or different library version aborts the
-transaction. A library version already present under the same name with the same
-definition is reused. A version saved also at its own id and version can be
-reused by that key.
+staging slot belongs to the proved machine or local principal. Page zero of a
+new transfer replaces that owner's previous slot immediately. The final request
+applies the complete sequence in one transaction with ordinary change-log
+records. Its receipt is replayable for the same transfer until that machine
+begins another. An entry keeps its body, dates and original author names. The
+solo member's stamps map to the importing member, including a recorded-by stamp
+and the library member stamp. An attachment is claimed by the importing machine
+as it is written. Entries' session references also go through that ownership
+check, including those of detached sessions. A competing attachment, entry id or
+different library version aborts the transaction. A library version already
+present under the same name with the same definition is reused. A version saved
+also at its own id and version can be reused by that key.
 
 **What stays.** The receipt in the desktop lists active follows and the event
 count by session, and excluded enablements by the session that wrote the pinned
@@ -88,3 +89,12 @@ namespace, so it is available if the machine returns to it.
 - **Reusing the active local workflow rows after changing addresses.** The
   imported ids are deliberately the same, so a previous enablement could appear
   active and a pending run could continue against the new Coordinator.
+
+## Rationale
+
+The source snapshot and destination transaction preserve an auditable workstream
+while keeping transport requests bounded. Ownership checks keep imported session
+records under the same rules as ordinary session writes. Replacing abandoned
+staging lets an engineer start over after an interrupted copy. A Coordinator
+namespace keeps local workflow state available when the desktop returns to solo,
+and the pin index supplies the exact definitions needed to enable again.

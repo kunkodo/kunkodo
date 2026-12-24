@@ -41,6 +41,7 @@ import {
   promptWaits,
   ownTransaction
 } from "./SessionLog.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { TouchKey } from "./StaleOverlap.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
@@ -415,6 +416,7 @@ export class SessionStore extends Context.Service<
       const log = makeSessionLog(
         sql,
         (yield* TranscriptSignals).appended,
+        yield* workflowCoordinatorScope,
         (yield* WorkflowSignals).changed.open
       )
       const committed = ownTransaction(sql)

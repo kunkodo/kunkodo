@@ -184,11 +184,18 @@ Each service's version is raised once for the epic: the Agent Manager from
 - **A sole admin can revoke their only machine** (0016). Define how to recover
   remote admin access after this happens.
 
-- **A machine's sessions handed on** (0017): a machine enrolled again, after a
-  lost secret or a revocation, has a new id, and the sessions of its old one
-  stay with that: its Agent Manager can neither write for them nor hear their
-  events. So it is when the machine that runs the Coordinator joins it as an
-  enrolled one.
+- **A machine's sessions handed on** (0017, 0026): enrolling again after losing
+  a secret, revocation, or leaving and rejoining assigns a new machine id. The
+  sessions and enablements of the old machine stay with it. Its Agent Manager
+  can no longer write for them or hear their events. This also applies when the
+  Coordinator's own machine joins it as an enrolled machine.
+
+- **Sweep abandoned import staging** (0026): the next import from the same
+  machine replaces it. Expire staging for machines that never return.
+
+- **An orphan machine after an unconfirmed enrolment** (0016, 0026): the
+  engineer gets a new code and an admin revokes any machine the attempt left
+  behind. Provide a way for the admin to identify that enrolment.
 
 - **Webhooks** (0001, 0007): an optional nudge to poll an item now, through a
   per-host queue in the poller, from a receiver of its own on a public address

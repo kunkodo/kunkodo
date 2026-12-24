@@ -28,6 +28,7 @@ import {
   promptWaits,
   StoredUpdate
 } from "./SessionLog.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /**
@@ -284,6 +285,7 @@ export class UpdateLog extends Context.Service<
       const log = makeSessionLog(
         sql,
         (yield* TranscriptSignals).appended,
+        yield* workflowCoordinatorScope,
         (yield* WorkflowSignals).changed.open
       )
       const committed = ownTransaction(sql)

@@ -117,6 +117,21 @@ describe("registerDesktopIpc", () => {
     expect(badges).toEqual([])
   })
 
+  it("refuses foreign frames and bad arguments on the move channels", async () => {
+    const { invoke } = registered()
+    for (const [channel, message] of [
+      [channels.coordinatorAddress, "This call takes no arguments"],
+      [channels.joinCoordinator, "Expected a Coordinator address and an enrolment code"],
+      [channels.leaveCoordinator, "This call takes no arguments"],
+      [channels.localWorkstreams, "This call takes no arguments"],
+      [channels.importWorkstream, "Expected a workstream id and an import request id"]
+    ] as const) {
+      for (const url of others)
+        await expect(invoke(url, channel)).rejects.toThrow("Only the app's own page")
+      await expect(invoke(app, channel, false)).rejects.toThrow(message)
+    }
+  })
+
   it("drops what is not of the shape the preload sends", () => {
     const { send, notices, badges } = registered()
     for (const notice of [

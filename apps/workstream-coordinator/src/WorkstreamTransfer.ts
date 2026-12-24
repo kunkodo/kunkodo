@@ -24,7 +24,6 @@ import { makeImportRecords } from "./WorkstreamImportRecords.ts"
 const StoredHeader = Schema.fromJsonString(TransferHeader)
 const StoredRecords = Schema.fromJsonString(TransferPage.fields.records)
 const StoredReceipt = Schema.fromJsonString(WorkstreamImportReceipt)
-const staleAfter = 24 * 60 * 60 * 1000
 const invalid = () => new WorkstreamTransferRefused({ reason: "invalid_page" })
 const incomplete = () => new WorkstreamTransferRefused({ reason: "incomplete_transfer" })
 
@@ -49,11 +48,10 @@ const make = Effect.gen(function* () {
     Result: Schema.Struct({
       id: WorkstreamTransferId,
       header: Schema.String,
-      receipt: Schema.NullOr(StoredReceipt),
-      updated: Schema.Natural
+      receipt: Schema.NullOr(StoredReceipt)
     }),
     execute: (owner) => sql`
-      SELECT id, header_json AS header, receipt_json AS receipt, updated_at AS updated
+      SELECT id, header_json AS header, receipt_json AS receipt
       FROM workstream_imports WHERE owner = ${owner}
     `
   })
@@ -91,11 +89,7 @@ const make = Effect.gen(function* () {
       const current = yield* find(key)
       if (Option.isNone(current) || current.value.id !== transferId) {
         if (index !== 0) return yield* incomplete()
-        if (Option.isSome(current)) {
-          if (current.value.receipt === null && now - current.value.updated < staleAfter)
-            return yield* incomplete()
-          yield* sql`DELETE FROM workstream_imports WHERE owner = ${key}`
-        }
+        if (Option.isSome(current)) yield* sql`DELETE FROM workstream_imports WHERE owner = ${key}`
         if (Option.isSome(yield* rows.findWorkstream(header.workstream.id)))
           return yield* new WorkstreamTransferRefused({ reason: "workstream_exists" })
         yield* sql`

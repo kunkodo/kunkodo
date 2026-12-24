@@ -15,6 +15,7 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { type CancelledPermission, makeSessionLog, ownTransaction, snapshot } from "./SessionLog.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 const RequestJson = Schema.fromJsonString(PermissionRequest)
@@ -95,7 +96,11 @@ export class PermissionStore extends Context.Service<
     PermissionStore,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql, (yield* TranscriptSignals).appended)
+      const log = makeSessionLog(
+        sql,
+        (yield* TranscriptSignals).appended,
+        yield* workflowCoordinatorScope
+      )
       const committed = ownTransaction(sql)
 
       const columns = sql`

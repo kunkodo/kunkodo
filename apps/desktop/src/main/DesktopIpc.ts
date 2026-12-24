@@ -1,7 +1,6 @@
 import type { Notice } from "@kunkodo/ui"
 import {
   AbsolutePath,
-  CoordinatorUrl,
   Enrollment,
   SessionId,
   WorkstreamId,
@@ -106,7 +105,7 @@ const decodeJoin = Schema.decodeUnknownOption(
     code: Enrollment.fields.code,
     label: Schema.optionalKey(Enrollment.fields.label),
     name: Enrollment.fields.name,
-    url: CoordinatorUrl
+    url: Schema.NonEmptyString.check(Schema.isMaxLength(2081))
   })
 )
 const isWorkstreamId = Schema.is(WorkstreamId)
@@ -121,9 +120,11 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
     if (url !== undefined && !isWebAddress(url)) throw new Error("Expected a Coordinator address.")
     return handlers.coordinatorToken(url)
   })
-  ipc.handle(channels.coordinatorAddress, (event) =>
-    fromApp(event) ? handlers.coordinatorAddress() : Promise.reject(new NotTheAppsPage())
-  )
+  ipc.handle(channels.coordinatorAddress, async (event, ...args) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    if (args.length !== 0) throw new Error("This call takes no arguments.")
+    return handlers.coordinatorAddress()
+  })
   ipc.handle(channels.joinCoordinator, async (event, input) => {
     if (!fromApp(event)) throw new NotTheAppsPage()
     const target = decodeJoin(input)
@@ -131,12 +132,16 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
       throw new Error("Expected a Coordinator address and an enrolment code.")
     await handlers.joinCoordinator(target.value)
   })
-  ipc.handle(channels.leaveCoordinator, (event) =>
-    fromApp(event) ? handlers.leaveCoordinator() : Promise.reject(new NotTheAppsPage())
-  )
-  ipc.handle(channels.localWorkstreams, (event) =>
-    fromApp(event) ? handlers.localWorkstreams() : Promise.reject(new NotTheAppsPage())
-  )
+  ipc.handle(channels.leaveCoordinator, async (event, ...args) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    if (args.length !== 0) throw new Error("This call takes no arguments.")
+    return handlers.leaveCoordinator()
+  })
+  ipc.handle(channels.localWorkstreams, async (event, ...args) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    if (args.length !== 0) throw new Error("This call takes no arguments.")
+    return handlers.localWorkstreams()
+  })
   ipc.handle(channels.importWorkstream, async (event, workstreamId, transferId) => {
     if (!fromApp(event)) throw new NotTheAppsPage()
     if (!isWorkstreamId(workstreamId) || !isTransferId(transferId))
