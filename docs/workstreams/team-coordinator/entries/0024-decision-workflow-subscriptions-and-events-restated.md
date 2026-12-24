@@ -179,8 +179,8 @@ a workflow, an orphan can be replaced, and a teammate's comment starts a run.
 - **Delivery** is reported with `ReportWorkflowEventDelivery`: `delivered` once
   a run is durably started, or `undelivered` as `workflow_disabled`,
   `workflow_moved`, or `own_write`. `own_write` covers an event the workflow's
-  own run caused and a comment of the member whose machine has the workflow
-  enabled (0025).
+  own run caused, a comment that any workflow's run posted, and one of the
+  member whose machine has the workflow enabled (0025).
 - **The Agent Manager is told whose machine it is on,** as `memberId` on the
   manager group's `Health`, and compares it with the member that the event names
   (0023).

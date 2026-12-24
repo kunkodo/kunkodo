@@ -26,7 +26,7 @@ import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { laterDefinition } from "./PinnedDefinition.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
-import { hasOwnWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
+import { hasWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { shownRun, WorkflowStore } from "./WorkflowStore.ts"
 
 const retryDelay = 1000
@@ -34,10 +34,10 @@ const maxRetryDelay = 30_000
 
 /**
  * Whether a comment is the engineer's own, `self` being whose machine this is
- * at the Coordinator (team-coordinator 0025). A teammate's is an outside
- * comment. One with `engineer` trust and no member named can be anyone's, theirs
- * among them, so it is taken for theirs: a run missed is seen and can be put
- * right, and one that starts itself again is not.
+ * at the Coordinator (team-coordinator 0025). What a teammate writes is an
+ * outside comment. One with `engineer` trust and no member named can be
+ * anyone's, theirs among them, so it is taken for theirs: a run missed is seen
+ * and can be put right, and one that starts itself again is not.
  */
 const isOwnComment = (
   { trust, member }: { readonly trust: string; readonly member?: NamedMember },
@@ -196,7 +196,9 @@ const make = Effect.gen(function* () {
       return { type: "undelivered", reason: "workflow_moved" }
     if (
       event.type === "forge_comment_added" &&
-      (isOwnComment(event.author, self) || hasOwnWorkflowComment(event.body, value.workflowId))
+      // Nor does what a run posted, whoever's: two workflows that each answer
+      // comments would go on answering each other.
+      (isOwnComment(event.author, self) || hasWorkflowComment(event.body))
     )
       return { type: "undelivered", reason: "own_write" }
     if (yield* origins.ownWrite(record, value.workflowId))

@@ -18,6 +18,8 @@ import {
   type WorkflowPointerInput,
   EventId,
   forgeItemRefOf,
+  jiraWorkflowCommentLink,
+  jiraWorkflowCommentMarker,
   promptEvent,
   ManagerId,
   MemberId,
@@ -1667,26 +1669,24 @@ it.live(
         const marker = (id: WorkflowId) =>
           `<!-- kunkodo-workflow:${subscriber.managerId}:${id}:manual:example:write:0 -->`
         const other = WorkflowId.make("01a29e15-8a35-7399-a92d-bd877c493735")
-        yield* fixture.send(subscriber, comment("2", "vouched", marker(other)))
+        // Another member's workflow, on its own machine, at a forge and at Jira.
+        const theirs = `<!-- kunkodo-workflow:laptop:${other}:event:01:post:0 -->`
+        const link = jiraWorkflowCommentLink("https://team.atlassian.net/browse/OPS-1", theirs)
+        const atJira = jiraWorkflowCommentMarker({
+          type: "text",
+          marks: [{ type: "link", attrs: { href: link } }]
+        })
+        yield* fixture.send(subscriber, comment("2", "vouched", `${theirs}\n\nDone.`))
+        yield* fixture.send(subscriber, comment("6", "unvouched", `${atJira}\n\nDone.`))
         yield* fixture.send(subscriber, comment("3", "engineer"))
         yield* fixture.send(subscriber, comment("4", "vouched", marker(workflowId)))
         yield* fixture.send(subscriber, comment("5", "unvouched", marker(workflowId)))
-        assert.strictEqual(
-          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
-          "delivered"
+        yield* fixture.send(subscriber, comment("7", "vouched", "<!-- not a run's --> Hello."))
+        const told = yield* Effect.replicateEffect(
+          Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
+          6
         )
-        assert.strictEqual(
-          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
-          "own_write"
-        )
-        assert.strictEqual(
-          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
-          "own_write"
-        )
-        assert.strictEqual(
-          yield* Queue.take(fixture.reports).pipe(Effect.timeout("3 seconds")),
-          "own_write"
-        )
+        assert.deepStrictEqual(told, [...Array.from({ length: 5 }, () => "own_write"), "delivered"])
         assert.strictEqual((yield* workflows.list()).runs.length, 2)
         first.emit(ended)
       }).pipe(Effect.provide(at(dir, fixture.coordinator)), Effect.scoped)

@@ -108,8 +108,8 @@ Recorded as the epic goes, for the operator's review at the end:
   machine's; one at a time has a workflow follow a workstream, and gives way
   only to a call that names it; an end settles its pending events. Supersedes
   workflows 0009.
-- **The Agent Manager's runs, restated again** (0025): only the enabler's own
-  comments start no run. Supersedes 0019.
+- **The Agent Manager's runs, restated again** (0025): the enabler's own
+  comments start no run, nor does one that any workflow posted. Supersedes 0019.
 - **Copying a workstream and switching Coordinators** (0026): paged export,
   atomic import, the desktop's join and leave sequence, and workflow state
   scoped to the selected Coordinator.
@@ -213,10 +213,6 @@ left"), as it does on every run on this Linux machine on earlier bases
   `workflow_disabled`, and a teammate is refused with the name of someone whose
   app does not show it. End them when the machine's Agent Manager reports which
   enablements it has, or let an admin end them.
-- **Members' workflows answering each other** (0025): two members' workflows
-  that each run on comments and post one start each other for good. Runs that a
-  workflow's own comment caused could be counted along the chain and stopped at
-  a cap, or a comment with any workflow's marker left out.
 - **A refused enablement tried again** (0024): once the holder disables the
   workflow, the refused engineer has to disable and enable it by hand. The Agent
   Manager could try again when the holder's subscription ends.

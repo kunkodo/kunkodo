@@ -4,7 +4,7 @@ import { SqlClient, SqlSchema } from "effect/sql"
 import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
-export { hasOwnWorkflowComment, workflowCommentMarker } from "@kunkodo/protocol"
+export { hasWorkflowComment, workflowCommentMarker } from "@kunkodo/protocol"
 
 /** Labels currently produce no event. State changes and transitions need a receipt. */
 export type WorkflowStateWrite = {

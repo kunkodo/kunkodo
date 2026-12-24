@@ -13,7 +13,7 @@ import {
   WorkstreamId,
   type IntegrationKey,
   maxWorkflowCommentLength,
-  hasOwnWorkflowComment
+  hasWorkflowComment
 } from "@kunkodo/protocol"
 import { OutsideWrites, type WriteStep } from "@kunkodo/workflow"
 import { Clock, Effect, Fiber, FileSystem, Layer, Redacted, type Scope } from "effect"
@@ -186,7 +186,7 @@ for (const provider of ["github", "gitea"] as const) {
         assert.deepStrictEqual([...forge.labels[provider].keys()], ["keep", "new"])
         assert.lengthOf(forge.comments[provider], 1)
         const body = forge.comments[provider][0]!
-        assert.isTrue(hasOwnWorkflowComment(body.slice(0, 800), run.workflowId))
+        assert.isTrue(hasWorkflowComment(body.slice(0, 800)))
         assert.isAtMost(body.length, 30_000)
         assert.match(body, /Posted by the Kunkodo workflow on the engineer's behalf\.$/)
         assert.deepStrictEqual(

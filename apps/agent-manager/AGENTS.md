@@ -433,9 +433,10 @@ its client (client decision 0002). Settings come from `Config`
     which holds in every workstream until the item is seen in another state. A
     receipt has the Coordinator's times alone (`coordinatorTime`,
     team-coordinator 0019): never compare this machine's clock with an event's.
-    Neither they, nor the comments of the member whose machine this is, nor a
-    run's own sessions start a run. A teammate's comment does (team-coordinator
-    0025, `isOwnComment`).
+    Neither they, nor a comment with any workflow's marker
+    (`hasWorkflowComment`), nor the comments of the member whose machine this
+    is, nor a run's own sessions start a run. What a teammate writes does
+    (team-coordinator 0025, `isOwnComment`).
 - **Outside writes** (`src/WorkflowOutsideWrites.ts`, workflows 0016, 0021): a
   write step's comment, labels, state or Jira transition at GitHub, a Gitea or a
   Jira Cloud site, as the engineer.

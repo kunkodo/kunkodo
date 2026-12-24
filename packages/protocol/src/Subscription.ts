@@ -151,8 +151,8 @@ export type Subscription = typeof Subscription.Type
  * Why an event for an enabled workflow started no run: the workflow had been
  * disabled, or its enablement moved to a version or workstream the event is
  * not for, by the time the Agent Manager read it. `own_write` covers an event
- * a run of the same workflow caused, and a comment of the member whose machine
- * the workflow is enabled on.
+ * a run of the same workflow caused, a comment that any workflow's run posted,
+ * and one of the member whose machine the workflow is enabled on.
  */
 export const knownWorkflowUndeliveredReasons = [
   "workflow_disabled",

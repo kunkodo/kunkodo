@@ -3,8 +3,8 @@ import type { ManagerId, WorkflowId, WorkflowStepOrigin } from "./Ids.ts"
 
 export const workflowMessageCut = "\n(cut)"
 
-const markerContents = "kunkodo-workflow:[a-z0-9_-]+:([a-f0-9-]+):[a-z0-9_:.-]+:[a-z0-9_-]+:[0-9]+"
-const commentMarker = new RegExp(`<!-- ${markerContents} -->`, "gi")
+const markerContents = "kunkodo-workflow:[a-z0-9_-]+:[a-f0-9-]+:[a-z0-9_:.-]+:[a-z0-9_-]+:[0-9]+"
+const commentMarker = new RegExp(`<!-- ${markerContents} -->`, "i")
 const jiraFragment = new RegExp(`^#${markerContents}$`, "i")
 
 /** A step's stable marker. It goes before the text so polling cannot cut it off. */
@@ -15,10 +15,12 @@ export const workflowCommentMarker = (
 ) =>
   `<!-- kunkodo-workflow:${managerId}:${workflowId}:${step.runId}:${step.stepId}:${step.iteration} -->`
 
-export const hasOwnWorkflowComment = (body: string, workflowId: WorkflowId) => {
-  for (const match of body.matchAll(commentMarker)) if (match[1] === workflowId) return true
-  return false
-}
+/**
+ * Whether a workflow's run posted the comment: any workflow's, on any machine.
+ * A Jira comment's marker is in its body too, as the Coordinator reads it
+ * (`jiraWorkflowCommentMarker`).
+ */
+export const hasWorkflowComment = (body: string) => commentMarker.test(body)
 
 const FirstJiraText = Schema.Struct({
   type: Schema.Literal("text"),

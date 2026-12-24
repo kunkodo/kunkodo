@@ -110,17 +110,20 @@ nothing.
   `forge_comment_added` event by the member whose machine this is
   (`author.member`, 0023) is immediately undelivered as `own_write`, including a
   comment written by hand. This narrows the comment trigger in workflows 0004.
-  **A teammate's comment starts a run** as any outside author's does, with
-  `engineer` trust. An `engineer` author with no member named is the account of
-  the Coordinator's own token, which can be this member's, and is taken for
-  theirs. Others' comments can start a run while an agent turn is active.
-  Outside writes carry a marker naming the manager, workflow, run, step and
-  iteration. The marker deduplicates posts and suppresses comment events for the
-  named workflow even when the write token uses another account. An agent's own
-  comment through `gh` carries no marker. It is suppressed when that login is an
-  account of this member's write tokens, or the Coordinator read token's. A
-  comment that a teammate's workflow posted is the teammate's, and starts this
-  one's. Label changes have no event in the protocol.
+  **What a teammate writes starts a run** as any outside author's comment does,
+  with `engineer` trust. An `engineer` author with no member named is the
+  account of the Coordinator's own token, which can be this member's, and is
+  taken for theirs. Others' comments can start a run while an agent turn is
+  active. Outside writes carry a marker naming the manager, workflow, run, step
+  and iteration. The marker deduplicates posts. **A comment that carries any
+  workflow's marker starts no run,** of any workflow on any machine, whichever
+  account posted it, and is undelivered as `own_write`: two workflows that each
+  answer comments would go on answering each other. At Jira the marker is in a
+  link's address, which the Coordinator puts at the start of the comment's text.
+  An agent's own comment through `gh` carries no marker. It is suppressed when
+  that login is an account of this member's write tokens, or the Coordinator
+  read token's. A teammate's agent commenting so is the teammate commenting.
+  Label changes have no event in the protocol.
 - **A state the workflow set is its own until the item is seen in another.** No
   forge lets a write mark a change of state or a Jira transition, so the Agent
   Manager keeps a receipt: the workflow, the item, and the state (with the
@@ -174,10 +177,13 @@ nothing.
   own token, and has no write token, would have their workflow answer itself. A
   run that was missed says `own_write`, and a write token on the author's
   machine puts it right.
-- **No run on a comment that any workflow posted.** Two members' workflows that
-  each answer comments can go on answering each other, which this would end. But
-  0007 has a workflow run on whatever is caused in its workstream, and one
-  workflow's answer can be what another is for. It is in the backlog.
+- **Only the named workflow kept from its own comments,** as this entry first
+  had it. One workflow's answer can be what another is for, but two members'
+  workflows that each answer comments never stopped, each round with an agent's
+  turn. A workflow can still follow another's work by the other events it
+  causes.
+- **A cap on the runs that follow from each other.** It would need the chain
+  carried through comments across machines, and spends the cap on every loop.
 - **The Agent Manager's clock, with a margin for the difference.** Any margin is
   a guess (0004): too small, and a workflow runs on its own write; too large,
   and it takes others' changes for its own.

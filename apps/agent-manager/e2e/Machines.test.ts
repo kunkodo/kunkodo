@@ -609,3 +609,123 @@ it.live("runs a workflow on a teammate's comment, and never on its enabler's own
     )
   })
 )
+
+it.live("never has two members' workflows answer each other's comments", () =>
+  Effect.gen(function* () {
+    const forge = yield* openFakeForge
+    yield* inPlace(
+      "answers",
+      (place) =>
+        Effect.gen(function* () {
+          const running = yield* place.startCoordinator
+          const coordinator = yield* connectCoordinator(running)
+          const credential = yield* enrolMachine(running, coordinator, "Laptop", "Grace")
+          const github = { provider: "github", host: "github.com" } as const
+          yield* coordinator.SetForgeToken({ ...github, token: Redacted.make(forgeToken) })
+          const { workstream } = yield* coordinator.CreateWorkstream({
+            title: "Answer the issue",
+            links: [makeLink({ target: githubIssue.url })],
+            idempotencyKey: "answer"
+          })
+          /** Has a member's machine write and enable a workflow that answers each comment. */
+          const answering = Effect.fnUntraced(function* (
+            server: BuiltServer,
+            token: string,
+            name: string
+          ) {
+            const client = yield* connect(server)
+            yield* client.SetForgeWriteToken({ ...github, token: Redacted.make(token) })
+            const { id: projectId } = yield* client.RegisterProject({
+              name: "project",
+              path: place.repository.path
+            })
+            const author = yield* client.CreateSession({
+              projectId,
+              agent: "codex",
+              checkout: "shared",
+              mode: "full-access"
+            })
+            const definition = {
+              trigger: { type: "event", kinds: ["forge_comment_added"] },
+              steps: [
+                {
+                  id: "post",
+                  type: "write",
+                  target: { type: "trigger_item" },
+                  action: { type: "comment", text: `${name} is on it.` }
+                }
+              ]
+            }
+            yield* client.PromptSession({
+              sessionId: author.id,
+              prompt: text(`mcp write_workflow ${JSON.stringify({ name, definition })}`)
+            })
+            const said = textOf(yield* follow(client, author.id, 0, isEnd))
+            assert.notMatch(said, /^error:/)
+            const { workflowId, version } = JSON.parse(said)
+            yield* client.EnableWorkflow({
+              workflowId,
+              version,
+              projectId,
+              workstreamId: workstream.id,
+              idempotencyKey: "enable"
+            })
+            while (
+              (yield* client.ListWorkflowEnablements({})).enablements.some(({ syncing }) => syncing)
+            )
+              yield* Effect.sleep("50 millis")
+            return client
+          })
+          const clients = [
+            yield* answering(yield* place.start, forgeWriteToken, "Own"),
+            yield* answering(
+              yield* place.startOnMachine("laptop", credential),
+              teammateWriteToken,
+              "Laptop's"
+            )
+          ]
+
+          forge.comment({ id: 3, login: "visitor", association: "NONE" }, "Is it stable?")
+          // Each workflow hears of the visitor's comment and of both answers.
+          let settled: ReadonlyArray<{ readonly login: string | null; readonly outcome: string }>
+          do {
+            yield* Effect.sleep("100 millis")
+            const { changes } = yield* coordinator.ReadChanges({ limit: 1000 })
+            const records = new Map(
+              changes.flatMap(({ change }) =>
+                change.type === "workflow_event" ? [[change.record.id, change.record]] : []
+              )
+            )
+            settled = [...records.values()].flatMap(({ event, delivery }) =>
+              event.type !== "forge_comment_added" || delivery.type === "pending"
+                ? []
+                : [
+                    {
+                      login: event.author.login,
+                      outcome: delivery.type === "undelivered" ? delivery.reason : delivery.type
+                    }
+                  ]
+            )
+          } while (settled.length < 6)
+          const outcomes = settled.map(({ login, outcome }) => `${login}: ${outcome}`)
+          assert.deepStrictEqual(outcomes.toSorted(), [
+            `${teammate.login}: own_write`,
+            `${teammate.login}: own_write`,
+            "visitor: delivered",
+            "visitor: delivered",
+            `${writer.login}: own_write`,
+            `${writer.login}: own_write`
+          ])
+          for (const client of clients)
+            assert.lengthOf((yield* client.ListWorkflowRuns({})).runs, 1)
+          assert.lengthOf(forge.writes, 2)
+        }),
+      {
+        environment: {
+          KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({ "github.com": forge.origin }),
+          KUNKODO_FORGE_POLL_INTERVAL: "10 seconds"
+        }
+      }
+    )
+  })
+)

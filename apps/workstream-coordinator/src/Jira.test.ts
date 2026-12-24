@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   type Change,
   forgeItemRefOf,
-  hasOwnWorkflowComment,
+  hasWorkflowComment,
   jiraWorkflowCommentLink,
   ManagerId,
   WorkflowId,
@@ -1112,7 +1112,7 @@ it.effect(
       )
       assert.isDefined(comment)
       assert.isTrue(comment!.body.startsWith(`${marker}\n\n`))
-      assert.isTrue(hasOwnWorkflowComment(comment!.body, workflow))
+      assert.isTrue(hasWorkflowComment(comment!.body))
       assert.isAtMost(comment!.body.length, maxTextLength)
     })
 )
