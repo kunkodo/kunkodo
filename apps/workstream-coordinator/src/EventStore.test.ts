@@ -7,6 +7,7 @@ import {
   EventId,
   forgeItemRefOf,
   makeLink,
+  type MachineId,
   ManagerId,
   type PointerEntryInput,
   type SessionId,
@@ -29,8 +30,10 @@ import {
   managed,
   newSessionId,
   storesOn,
+  teammate,
   workflowDefinition
 } from "./test/TestStores.ts"
+import { TeamStore } from "./TeamStore.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { type Idempotency, WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -100,6 +103,13 @@ const commentBy = (id: string, trust: ForgeActor["trust"] = "unvouched"): ForgeC
   author: { login: "someone", trust },
   body: "A comment.",
   createdAt: 1
+})
+
+/** Someone at a forge, by an account's id. */
+const by = (trust: ForgeActor["trust"], accountId = "77"): ForgeActor => ({
+  login: "ghopper",
+  trust,
+  accountId
 })
 
 /** The events in the log after a cursor. */
@@ -223,6 +233,26 @@ const workflowItemsAfter = (cursor: number) =>
       event.type === "forge_comment_added" ? event.commentId : event.type
     ])
   )
+
+const local = { type: "local" } as const
+
+/** Has a machine of the connection's enable the workflow, once, for the workstream. */
+const enableFrom = Effect.fnUntraced(function* (
+  machine: MachineId | null,
+  workflowId: WorkflowId,
+  workstreamId: WorkstreamId,
+  version = 1
+) {
+  const enablement = { managerId, enablementId: newEnablement(), workflowId }
+  const { subscription } = yield* (yield* EventStore).subscribeWorkflow(managed(key(), machine), {
+    ...enablement,
+    expectedRevision: 0,
+    version,
+    workstreamId,
+    createdBy: engineer
+  })
+  return { ...enablement, expectedRevision: 1, subscription }
+})
 
 const commitUrl = (sha: string) => `https://github.com/kunkodo/kunkodo/commit/${sha}`
 
@@ -904,6 +934,140 @@ for (const [name, client] of dialects) {
             checks: "success"
           }
         ])
+      })
+    )
+
+    for (const [provider, host, url] of [
+      ["github", "github.com", pullRequest],
+      ["gitea", "git.example.test:3000", "https://git.example.test:3000/acme/tools/pulls/4"],
+      ["jira", "team.atlassian.net", "https://team.atlassian.net/browse/OPS-4"]
+    ] as const) {
+      it.effect(`names the member whose machine reported an account at ${provider}`, () =>
+        Effect.gen(function* () {
+          const { sessionId, workstreamId } = yield* setup
+          const events = yield* EventStore
+          const team = yield* TeamStore
+          const grace = yield* teammate("Grace", "Laptop")
+          yield* events.subscribe(fresh(), {
+            sessionId,
+            target: forge(workstreamId, url),
+            createdBy: engineer
+          })
+          const account = { provider, host, accountId: "77", login: "grace" } as const
+          let version = 0
+          /** The author of a comment made now, as the session is told of it. */
+          const told = Effect.fnUntraced(function* (
+            author: ForgeActor,
+            over: Partial<ForgeReading> = {}
+          ) {
+            const head = yield* headOfLog
+            yield* events.refreshForgeItem(
+              reading({
+                address: url,
+                basedOn: version === 0 ? null : version,
+                comments: [{ ...commentBy(`comment-${version}`), author }],
+                ...over
+              })
+            )
+            version += 1
+            return (yield* eventsAfter(head)).map((event) => ("item" in event ? event.author : {}))
+          })
+          const outside = { provider, login: "ghopper", trust: "vouched" }
+          const known = {
+            provider,
+            login: "ghopper",
+            trust: "engineer",
+            member: { id: grace.memberId, name: "Grace" }
+          }
+
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
+          yield* team.reportForgeAccounts(grace, [account])
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [known])
+          // Whatever the change is of, and by the account's id alone.
+          assert.deepStrictEqual<unknown>(
+            yield* told(by("vouched", "78"), {
+              state: { value: "closed", by: by("unvouched") }
+            }),
+            [outside, known]
+          )
+          // The Coordinator's own token's account is no one's until reported.
+          assert.deepStrictEqual<unknown>(yield* told(by("engineer", "1")), [
+            { ...outside, trust: "engineer" }
+          ])
+          yield* team.reportForgeAccounts(local, [{ ...account, accountId: "1" }])
+          const [ada] = yield* told(by("engineer", "1"))
+          assert.deepInclude(ada, { trust: "engineer" })
+          assert.strictEqual((ada as typeof known).member.name, "Ada")
+          // The same id at another host or provider is another's.
+          yield* team.reportForgeAccounts(grace, [{ ...account, host: "git.other.test" }])
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
+          yield* team.reportForgeAccounts(grace, [
+            { ...account, provider: provider === "jira" ? "gitea" : "jira" }
+          ])
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
+
+          // Each report is the whole of its machine's, and one of a revoked
+          // machine counts no more.
+          yield* team.reportForgeAccounts(grace, [account, { ...account, host: "git.other.test" }])
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [known])
+          yield* team.reportForgeAccounts(grace, [])
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
+          yield* team.reportForgeAccounts(grace, [account])
+          yield* team.revokeMachine(local, key(), grace.machineId)
+          assert.deepStrictEqual<unknown>(yield* told(by("vouched")), [outside])
+          assert.strictEqual(
+            (yield* Effect.flip(team.reportForgeAccounts(grace, [account])))._tag,
+            "TeamAccessDenied"
+          )
+        })
+      )
+    }
+
+    it.effect("names the enabler to their own workflow where members share an account", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const team = yield* TeamStore
+        const grace = yield* teammate("Grace", "Laptop")
+        yield* store.updateWorkstream(fresh(), {
+          workstreamId,
+          links: [makeLink({ target: pullRequest })]
+        })
+        const shared = {
+          provider: "github",
+          host: "github.com",
+          accountId: "77",
+          login: "team-bot"
+        } as const
+        yield* team.reportForgeAccounts(grace, [shared])
+        yield* team.reportForgeAccounts(local, [shared])
+        const comments = onEvents("forge_comment_added")
+        const hers = yield* enableFrom(
+          grace.machineId,
+          yield* libraryWorkflow(comments),
+          workstreamId
+        )
+        const own = yield* enableFrom(null, yield* libraryWorkflow(comments), workstreamId)
+        const head = yield* headOfLog
+        yield* events.refreshForgeItem(
+          reading({
+            comments: [
+              { ...commentBy("1"), author: { login: "bot", trust: "vouched", accountId: "77" } }
+            ]
+          })
+        )
+        assert.deepStrictEqual(
+          new Map(
+            (yield* workflowEventsAfter(head)).map(([enablementId, event]) => [
+              enablementId,
+              "item" in event ? event.author.member?.name : undefined
+            ])
+          ),
+          new Map([
+            [hers.enablementId, "Grace"],
+            [own.enablementId, "Ada"]
+          ])
+        )
       })
     )
 
@@ -1678,6 +1842,120 @@ for (const [name, client] of dialects) {
           })
           .pipe(Effect.flip)
         assert.strictEqual(late._tag, "EnablementDisabled")
+      })
+    )
+
+    it.effect("lets one machine at a time enable a workflow for a workstream", () =>
+      Effect.gen(function* () {
+        const { store, workstreamId } = yield* setup
+        const events = yield* EventStore
+        const { machineId: laptop } = yield* teammate("Grace", "Laptop")
+        const workflowId = yield* libraryWorkflow(
+          onEvents("decision_disputed"),
+          onEvents("decision_superseded")
+        )
+        const held = yield* enableFrom(null, workflowId, workstreamId)
+        const head = yield* headOfLog
+        const refused = yield* Effect.flip(enableFrom(laptop, workflowId, workstreamId, 2))
+        assert(refused._tag === "WorkflowAlreadyEnabled")
+        const ada = yield* (yield* TeamStore).actor(local)
+        assert.deepStrictEqual({ ...refused.holder }, { member: { id: ada.id, name: "Ada" } })
+        assert.deepInclude(refused, { workflowId, workstreamId })
+        assert.strictEqual(yield* headOfLog, head)
+
+        // Another workstream and another workflow are apart, and the holder's
+        // own goes on, to another version too.
+        const { workstream } = yield* store.createWorkstream(fresh(), { title: "Other" })
+        const other = yield* enableFrom(laptop, workflowId, workstream.id)
+        yield* enableFrom(
+          laptop,
+          yield* libraryWorkflow(onEvents("decision_disputed")),
+          workstreamId
+        )
+        const { revision } = yield* events.subscribeWorkflow(managed(key()), {
+          ...held,
+          version: 2,
+          workstreamId,
+          createdBy: engineer
+        })
+
+        // An enablement moved to the workstream is one more there too.
+        const moved = yield* events
+          .subscribeWorkflow(managed(key(), laptop), {
+            ...other,
+            version: 1,
+            workstreamId,
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert.strictEqual(moved._tag, "WorkflowAlreadyEnabled")
+
+        // Once it follows nothing there, a teammate has it, on a named machine.
+        yield* events.endWorkflowSubscription(managed(key()), {
+          ...held,
+          expectedRevision: revision,
+          reason: "workflow_moved"
+        })
+        yield* enableFrom(laptop, workflowId, workstreamId)
+        const back = yield* events
+          .subscribeWorkflow(managed(key()), {
+            ...held,
+            expectedRevision: revision + 1,
+            version: 1,
+            workstreamId,
+            createdBy: engineer
+          })
+          .pipe(Effect.flip)
+        assert(back._tag === "WorkflowAlreadyEnabled")
+        assert.strictEqual(back.holder.member.name, "Grace")
+        assert.strictEqual(back.holder.machine, "Laptop")
+      })
+    )
+
+    it.effect("puts a new enablement in the place of one that its machine or no machine has", () =>
+      Effect.gen(function* () {
+        const { workstreamId } = yield* setup
+        const events = yield* EventStore
+        const team = yield* TeamStore
+        const { machineId: laptop } = yield* teammate("Grace", "Laptop")
+        const workflowId = yield* libraryWorkflow(onEvents("decision_disputed"))
+        // What an Agent Manager left whose database was made anew.
+        const orphan = yield* enableFrom(laptop, workflowId, workstreamId)
+        yield* TestClock.adjust(5)
+        const head = yield* headOfLog
+        const renewed = yield* enableFrom(laptop, workflowId, workstreamId)
+        assert.deepStrictEqual(yield* changesAfter(head), [
+          {
+            type: "subscription",
+            subscription: { ...orphan.subscription, ended: { at: 5, reason: "workflow_disabled" } }
+          },
+          { type: "subscription", subscription: renewed.subscription }
+        ])
+        // Its Agent Manager, were it back, finds it disabled.
+        const late = events.subscribeWorkflow(managed(key(), laptop), {
+          ...orphan,
+          expectedRevision: 2,
+          version: 1,
+          workstreamId,
+          createdBy: engineer
+        })
+        assert.strictEqual((yield* Effect.flip(late))._tag, "EnablementDisabled")
+        assert.include(
+          yield* events.endWorkflowSubscription(managed(key(), laptop), {
+            ...orphan,
+            reason: "workflow_disabled"
+          }),
+          { revision: 2, subscription: null }
+        )
+
+        // A machine that was revoked runs nothing, and so holds nothing.
+        yield* team.revokeMachine(local, key(), laptop)
+        const taken = yield* enableFrom(null, workflowId, workstreamId)
+        const [ended] = (yield* changesAfter(head)).slice(-2)
+        assert(ended?.type === "subscription")
+        assert.strictEqual(ended.subscription.id, renewed.subscription.id)
+        assert.isDefined(ended.subscription.ended)
+        assert.isUndefined(taken.subscription.ended)
       })
     )
 

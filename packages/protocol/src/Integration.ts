@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
-import { ForgeLogin } from "./Forge.ts"
+import { ForgeAccountId, ForgeLogin } from "./Forge.ts"
 import {
   githubHost,
   integrationKeyOfHost,
@@ -218,3 +218,16 @@ export const ForgeLoopbackOrigins = Schema.Record(Schema.String, LoopbackOrigin)
 
 /** A write token as the engineer sees it. Its credentials stay on the Agent Manager. */
 export const ForgeWriteAccount = Schema.Struct({ ...IntegrationKey.fields, login: ForgeLogin })
+
+/**
+ * An account that one of a machine's write tokens is for, as its Agent Manager
+ * reports it: what its member writes as at that host (team-coordinator 0007).
+ */
+export const ForgeAccount = Schema.Struct({
+  ...ForgeWriteAccount.fields,
+  accountId: ForgeAccountId
+}).check(providerFitsHost)
+export type ForgeAccount = typeof ForgeAccount.Type
+
+/** The most accounts one machine reports: it has one write token a host. */
+export const maxForgeAccounts = 200

@@ -394,19 +394,22 @@ its client (client decision 0002). Settings come from `Config`
   retries in the background. Cancel preserves queued events, and close drops
   them.
   - `AgentEvents.ts` renders one escaped `<kunkodo-event>` element, keeping the
-    full body and showing the forge item's URL, author and trust. The prompt's
-    origin carries the event for the transcript. A decision written in a turn
-    prompted by an unvouched event gets the `unvouchedEvent` session stamp. Read
-    a prompt's event with `promptEvent`, which finds one that started a
-    workflow's run too.
+    full body and showing the forge item's URL, author, trust and, where the
+    author is one of the Coordinator's members, their name (`author-member`).
+    The prompt's origin carries the event for the transcript. A decision written
+    in a turn prompted by an unvouched event gets the `unvouchedEvent` session
+    stamp. Read a prompt's event with `promptEvent`, which finds one that
+    started a workflow's run too.
 - **Workflows** (`src/WorkflowManager.ts`, workflows 0011, 0012, 0015): runs on
   the engine of `@kunkodo/workflow`, in this service's SQLite. SQLite has every
   piece of pending work, and `WorkflowSignals` only wakes who does it.
   - `WorkflowEnablements`: what the engineer enabled, with the definition
     pinned, and its subscription at the Coordinator, one change at a time, each
-    retried under its own key. `save` puts every change in the clients' feed, in
-    the same transaction. A client works out itself whether a newer version is
-    on offer (workflows 0019).
+    retried under its own key. The Coordinator can refuse one, as while another
+    machine has the workflow enabled for the workstream (team-coordinator 0024):
+    its `syncError` says why, and it starts nothing. `save` puts every change in
+    the clients' feed, in the same transaction. A client works out itself
+    whether a newer version is on offer (workflows 0019).
   - `WorkflowManager`: starts runs and cancels them. A run is reserved in
     `workflow_runs` first and then handed to the engine under an id made from
     its trigger, so a trigger starts one run. It reads the workflows' events
@@ -428,15 +431,19 @@ its client (client decision 0002). Settings come from `Config`
     which holds in every workstream until the item is seen in another state. A
     receipt has the Coordinator's times alone (`coordinatorTime`,
     team-coordinator 0019): never compare this machine's clock with an event's.
-    Neither they, nor the engineer's comments, nor a run's own sessions start a
-    run.
+    Neither they, nor the comments of the member whose machine this is, nor a
+    run's own sessions start a run. A teammate's comment does (team-coordinator
+    0025, `isOwnComment`).
 - **Outside writes** (`src/WorkflowOutsideWrites.ts`, workflows 0016, 0021): a
   write step's comment, labels, state or Jira transition at GitHub, a Gitea or a
   Jira Cloud site, as the engineer.
   - `ForgeWriteTokens` keeps a write token per host in `forge-write-tokens.json`
     in the data directory (mode 0600), checked with the provider's account call.
-    They are apart from the Coordinator's, which only read. Never log one,
-    answer with one or hand one to an agent.
+    They are apart from the Coordinator's, which only read.
+    `ForgeAccountReports` tells the Coordinator the accounts they are for, by
+    their ids, on each connection and as they change, so that it knows this
+    machine's member by them (team-coordinator 0023). Never log one, answer with
+    one or hand one to an agent.
   - `WorkflowWriteActions` reads the item before every write and leaves alone
     what is already so. A comment begins with the run's marker
     (`WorkflowComment.ts` in `@kunkodo/protocol`) and ends with the footer.
@@ -802,7 +809,8 @@ its client (client decision 0002). Settings come from `Config`
   the Agent Manager can use a Coordinator on another machine
   (`KUNKODO_COORDINATOR_URL`), as an enrolled machine, with its cursors kept for
   each change log. It also uploads attached sessions' transcripts to the
-  Coordinator, resuming from the Coordinator’s confirmed heads (0022).
+  Coordinator, resuming from the Coordinator’s confirmed heads (0022), reports
+  its write tokens' accounts there, and runs a workflow on a teammate's comment.
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

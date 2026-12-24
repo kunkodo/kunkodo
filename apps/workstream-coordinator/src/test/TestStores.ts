@@ -1,3 +1,4 @@
+import type { MachinePrincipal } from "@kunkodo/local-server"
 import { type MachineId, type ManagerId, SessionId } from "@kunkodo/protocol"
 import { Effect, Layer, type Schema } from "effect"
 import { Migrator, type SqlClient } from "effect/sql"
@@ -37,13 +38,23 @@ export const managed = (key: string, machine: MachineId | null = null): ManagerW
 })
 
 /** Another machine of the engineer's, enrolled under the label, which no other has. */
-export const enrolledMachine = Effect.fn("enrolledMachine")(function* (
+export const enrolledMachine = (label: string, managerId?: ManagerId) => enrol(label, { managerId })
+
+/** The machine of a teammate of the engineer's, as its connection proves itself. */
+export const teammate = Effect.fn("teammate")(function* (name: string, label: string) {
+  const machineId = yield* enrol(label, { name })
+  const credential = yield* (yield* TeamStore).credential(machineId)
+  if (credential === undefined) return yield* Effect.die("The machine was not enrolled")
+  return { type: "machine", machineId, memberId: credential.memberId } satisfies MachinePrincipal
+})
+
+const enrol = Effect.fn("enrol")(function* (
   label: string,
-  managerId?: ManagerId
+  { name, managerId }: { readonly name?: string; readonly managerId?: ManagerId | undefined }
 ) {
   const team = yield* TeamStore
   yield* team.initialize("Ada")
-  const { code } = yield* team.invite({ type: "local" }, `invite ${label}`)
+  const { code } = yield* team.invite({ type: "local" }, `invite ${label}`, name)
   if (code === undefined) return yield* Effect.die("The label was used before")
   const { machineId } = yield* team.enroll({
     code,

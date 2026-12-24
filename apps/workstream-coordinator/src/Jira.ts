@@ -1,5 +1,6 @@
 import { jiraWorkflowCommentMarker } from "@kunkodo/protocol"
 import {
+  ForgeAccountId,
   type ForgeItemRef,
   ForgeLogin,
   maxTextLength,
@@ -20,7 +21,7 @@ import {
 import type { ForgeConnection, ItemReading } from "./ForgeProvider.ts"
 import type { ForgeActor, ForgeComment } from "./ForgeReading.ts"
 import { fitText } from "./ForgeText.ts"
-import { JiraAccountId, type JiraSiteToken } from "./ForgeTokens.ts"
+import type { JiraSiteToken } from "./ForgeTokens.ts"
 
 // Jira Cloud's REST API v3, read through Atlassian's gateway for the issues
 // at a site (evidence-pointers-jira 0013, 0014): Basic auth with the
@@ -71,7 +72,7 @@ const User = Schema.Struct({
 type User = typeof User.Type
 
 const Myself = Schema.Struct({
-  accountId: JiraAccountId,
+  accountId: ForgeAccountId,
   displayName: Schema.optionalKey(Schema.NullOr(Schema.String))
 })
 
@@ -437,14 +438,15 @@ export const connectJira = (
     project: string,
     user: User | null | undefined
   ): Effect.fn.Return<ForgeActor | undefined, ForgeFailure> {
-    if (user?.accountId === undefined || !Schema.is(JiraAccountId)(user.accountId)) return undefined
+    if (user?.accountId === undefined || !Schema.is(ForgeAccountId)(user.accountId))
+      return undefined
     const login = loginOf(user)
     if (login === undefined) return undefined
     let trust: KnownForgeTrust = "unvouched"
     if (user.accountId === access.accountId) trust = "engineer"
     else if (user.accountType === "atlassian" && (yield* assignableIn(project, user.accountId)))
       trust = "vouched"
-    return { login, trust }
+    return { login, trust, accountId: user.accountId }
   })
 
   /**

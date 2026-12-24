@@ -101,6 +101,14 @@ Recorded as the epic goes, for the operator's review at the end:
   which of the two secrets is proven, and what is kept for each change log.
 - **Transcript upload and reads** (0022): 64 KiB per update, 16 per batch,
   cursors per session and log, and bounded replay and follow for members.
+- **Members by their forge accounts** (0023): each machine reports the ids of
+  its write tokens' accounts, whole; trust and the member are settled as an
+  event is recorded; a library version has its member.
+- **Workflow subscriptions and events, restated** (0024): an enablement is its
+  machine's; one machine at a time has a workflow enabled for a workstream, and
+  an orphan gives way. Supersedes workflows 0009.
+- **The Agent Manager's runs, restated again** (0025): only the enabler's own
+  comments start no run. Supersedes 0019.
 
 ## Steps
 
@@ -150,11 +158,20 @@ Each service's version is raised once for the epic: the Agent Manager from
 
 ## Backlog
 
-- **An orphaned enablement** (0017): when an Agent Manager's database is
-  replaced, its old enablements stay subscribed at the Coordinator; each later
-  event in that workstream is streamed and settled `workflow_disabled`, for
-  good. Only `EndWorkflowSubscription` ends one. End them when the machine's
-  Agent Manager reports which enablements it has, or let an admin end them.
+- **An orphaned enablement** (0017, 0024): when an Agent Manager's database is
+  replaced, its old enablements stay subscribed at the Coordinator until that
+  machine enables the workflow again, or is revoked and another does. Till then
+  each later event in that workstream is streamed and settled
+  `workflow_disabled`, and a teammate is refused with the name of someone whose
+  app does not show it. End them when the machine's Agent Manager reports which
+  enablements it has, or let an admin end them.
+- **Members' workflows answering each other** (0025): two members' workflows
+  that each run on comments and post one start each other for good. Runs that a
+  workflow's own comment caused could be counted along the chain and stopped at
+  a cap, or a comment with any workflow's marker left out.
+- **A refused enablement tried again** (0024): once the holder disables the
+  workflow, the refused engineer has to disable and enable it by hand. The Agent
+  Manager could try again when the holder's subscription ends.
 - **A first subscription taken for a restore** (0021): a subscription confirmed
   between a reader's `Health` and its `resume`, on its first connection to a
   log, looks like a cursor past the head; both readers start again from 0 with a

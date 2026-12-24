@@ -1,5 +1,5 @@
 import { Schema } from "effect"
-import { ChangeLogId } from "./Ids.ts"
+import { ChangeLogId, MemberId } from "./Ids.ts"
 import { Timestamp } from "./Session.ts"
 
 /**
@@ -27,13 +27,16 @@ export type CoordinatorHealth = typeof CoordinatorHealth.Type
 /**
  * What an Agent Manager is told besides (team-coordinator 0004): where the
  * log ends, since a cursor past it was read from another log, as when a
- * backup was restored; and the Coordinator's clock, for what the Agent
- * Manager compares with the times of its events. Coordinators before 0.9.0
- * leave both out, and so does one that cannot read its log's end.
+ * backup was restored; the Coordinator's clock, for what the Agent Manager
+ * compares with the times of its events; and whose machine the connection's
+ * is, to tell that member's own comments from a teammate's (0007).
+ * Coordinators before 0.9.0 leave them out. One that cannot read its log's end
+ * or the member leaves out both.
  */
 export const ManagerCoordinatorHealth = Schema.Struct({
   ...CoordinatorHealth.fields,
   headCursor: Schema.optionalKey(Schema.Natural),
-  time: Schema.optionalKey(Timestamp)
+  time: Schema.optionalKey(Timestamp),
+  memberId: Schema.optionalKey(MemberId)
 })
 export type ManagerCoordinatorHealth = typeof ManagerCoordinatorHealth.Type

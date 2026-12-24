@@ -7,6 +7,7 @@ import {
   ManagerId,
   readWorkflowDefinition,
   savedDefinition,
+  type WorkflowAlreadyEnabled,
   WorkflowEnablement,
   WorkflowId,
   WorkflowRequestError,
@@ -42,6 +43,10 @@ const Row = Schema.Struct({
 export type EnablementRow = typeof Row.Type
 
 const pageRows = 100
+
+/** Whose enablement of the workflow stands in this one's way, for the engineer to read. */
+const heldBy = ({ holder: { member, machine } }: WorkflowAlreadyEnabled) =>
+  `${member.name} has it enabled for this workstream already, on ${machine === undefined ? "the machine that runs the Coordinator" : machine}. Once it is disabled there, disable it here and enable it again.`
 
 const problem = (message: string) => new WorkflowRequestError({ message })
 
@@ -296,6 +301,13 @@ const make = Effect.gen(function* () {
           revision: confirmedRevision,
           followed
         })
+      // The Coordinator said no, and nothing changed there: the engineer is
+      // told why, unless they disabled it meanwhile.
+      const refused = (syncError: string) =>
+        (row.retiring
+          ? apply(revision, row.followed)
+          : save({ ...row, value: { ...value, syncing: false, syncError } })
+        ).pipe(Effect.as(Option.none()))
       const change = (client: ManagerClient) =>
         following
           ? client.SubscribeWorkflow({
@@ -330,18 +342,8 @@ const make = Effect.gen(function* () {
                 followed: 0,
                 retiring: 0
               }).pipe(Effect.as(Option.none())),
-            WorkstreamNotFound: () =>
-              (row.retiring
-                ? apply(revision, row.followed)
-                : save({
-                    ...row,
-                    value: {
-                      ...value,
-                      syncing: false,
-                      syncError: "The Coordinator could not find the workstream."
-                    }
-                  })
-              ).pipe(Effect.as(Option.none()))
+            WorkstreamNotFound: () => refused("The Coordinator could not find the workstream."),
+            WorkflowAlreadyEnabled: (error) => refused(heldBy(error))
           }),
           Effect.catchTag("EnablementRevisionConflict", (conflict) =>
             (row.retiring

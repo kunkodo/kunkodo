@@ -1,12 +1,18 @@
 // GitHub and a Gitea on one loopback listener, for the built services to reach
 // through `KUNKODO_FORGE_LOOPBACK_ORIGINS`. The desktop's end-to-end tests use
-// it too. It takes writes with the write token alone, keeps them, and answers
+// it too. It takes writes with a write token alone, keeps them, and answers
 // the next reading with them.
 import { Effect } from "effect"
 import { createServer } from "node:http"
 
 export const forgeToken = "e2e-forge-token"
 export const forgeWriteToken = "e2e-forge-write-token"
+/** A teammate's, for an account of their own. */
+export const teammateWriteToken = "e2e-teammate-write-token"
+
+/** The accounts that the write tokens are for. */
+export const writer = { id: 4, login: "writer" }
+export const teammate = { id: 5, login: "ghopper" }
 
 export const githubIssue = {
   provider: "github",
@@ -72,7 +78,6 @@ export const openFakeForge = Effect.acquireRelease(
     () =>
       new Promise<FakeForge>((resolve, reject) => {
         let changedAt: string | undefined
-        const writer = { id: 4, login: "writer" }
         const writes: Array<{ method: string; path: string; body: unknown }> = []
         let refusing = false
         const posted = new Map<string, Array<Comment>>()
@@ -101,7 +106,11 @@ export const openFakeForge = Effect.acquireRelease(
           const path = request.url?.split("?")[0]
           const scheme = path?.startsWith("/api/v1/") === true ? "token" : "Bearer"
           const token = request.headers.authorization
-          const canWrite = token === `${scheme} ${forgeWriteToken}`
+          const account = {
+            [`${scheme} ${forgeWriteToken}`]: writer,
+            [`${scheme} ${teammateWriteToken}`]: teammate
+          }[token ?? ""]
+          const canWrite = account !== undefined
           if (
             (!canWrite && (request.method !== "GET" || token !== `${scheme} ${forgeToken}`)) ||
             path === undefined
@@ -133,7 +142,7 @@ export const openFakeForge = Effect.acquireRelease(
               const method = request.method ?? ""
               let status: number
               if (method === "POST" && kind === "comments" && typeof body.body === "string") {
-                post(item, { user: writer, body: body.body })
+                post(item, { user: account ?? engineer, body: body.body })
                 status = 201
               } else if (
                 method === "PATCH" &&
@@ -167,8 +176,8 @@ export const openFakeForge = Effect.acquireRelease(
           }
           const closed = changedAt !== undefined
           const replies: Record<string, unknown> = {
-            "/user": canWrite ? writer : engineer,
-            "/api/v1/user": canWrite ? writer : engineer,
+            "/user": account ?? engineer,
+            "/api/v1/user": account ?? engineer,
             [githubItem]: {
               title: githubIssue.title,
               state: stateOf(githubItem),

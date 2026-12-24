@@ -1,5 +1,7 @@
 import { readPrivateFile, writePrivateFile } from "@kunkodo/data-directory"
 import {
+  type ForgeAccount,
+  ForgeAccountId,
   ForgeLogin,
   type ForgeTokenInput,
   ForgeTokenRejected,
@@ -14,20 +16,26 @@ import { Context, Effect, FileSystem, Layer, Redacted, Schema, Semaphore } from 
 import { join } from "node:path"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
 import { ForgeWriteHttp, type ForgeWriteRefused } from "./ForgeWriteHttp.ts"
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 
 export const forgeWriteTokensFile = "forge-write-tokens.json"
 
 const StoredSecret = Schema.RedactedFromValue(
   Schema.NonEmptyString.check(Schema.isMaxLength(1000), Schema.isPattern(/^[\x21-\x7e]+$/))
 )
+// The account's id, which a token saved before 0.11.0 is kept without.
+const accountFields = {
+  ...ForgeWriteAccount.fields,
+  accountId: Schema.optionalKey(ForgeAccountId)
+}
 const StoredToken = Schema.Union([
   Schema.Struct({
-    ...ForgeWriteAccount.fields,
+    ...accountFields,
     provider: Schema.Literals(["github", "gitea"]),
     token: StoredSecret
   }).check(providerFitsHost),
   Schema.Struct({
-    ...ForgeWriteAccount.fields,
+    ...accountFields,
     provider: Schema.Literal("jira"),
     token: StoredSecret,
     email: JiraEmail,
@@ -43,10 +51,10 @@ const TokenFile = Schema.fromJsonString(
 )
 export type StoredWriteToken = typeof StoredToken.Type
 
-const Account = Schema.Struct({ login: ForgeLogin })
+const Account = Schema.Struct({ login: ForgeLogin, id: Schema.Int })
 const JiraAccount = Schema.Struct({
   displayName: Schema.optionalKey(Schema.String),
-  accountId: ForgeLogin
+  accountId: ForgeAccountId
 })
 
 const publicAccount = ({
@@ -144,7 +152,8 @@ const identifyJira = Effect.fn("ForgeWriteTokens.identifyJira")(function* (
   return {
     provider: "jira",
     ...credentials,
-    login: Schema.is(ForgeLogin)(name) ? name : accountId
+    login: Schema.is(ForgeLogin)(name) ? name : accountId,
+    accountId
   } satisfies StoredWriteToken
 })
 
@@ -152,6 +161,7 @@ const make = Effect.gen(function* () {
   const { dataDir } = yield* AgentManagerConfig
   const fs = yield* FileSystem.FileSystem
   const http = yield* ForgeWriteHttp
+  const signals = yield* WorkflowSignals
   const lock = yield* Semaphore.make(1)
   const text = yield* readPrivateFile(join(dataDir, forgeWriteTokensFile)).pipe(
     Effect.catchTag("PrivateFileError", () =>
@@ -193,12 +203,16 @@ const make = Effect.gen(function* () {
     Effect.uninterruptible
   )
 
+  // The Coordinator is told of whatever was kept, though the caller is gone.
+  const changeAccounts = (apply: Parameters<typeof change>[0]) =>
+    Effect.uninterruptible(Effect.andThen(change(apply), signals.accounts.open))
+
   const identify = Effect.fn("ForgeWriteTokens.identify")(function* (input: ForgeTokenInput) {
     const { provider, host, token } = input
     if (provider === "jira") return yield* identifyJira(http, input)
     const credentials = { provider, host, token }
-    const { login } = yield* forgeWriteApi(http, credentials, false).get("/user", Account)
-    return { ...credentials, login } satisfies StoredWriteToken
+    const { login, id } = yield* forgeWriteApi(http, credentials, false).get("/user", Account)
+    return { ...credentials, login, accountId: String(id) } satisfies StoredWriteToken
   })
 
   const set = Effect.fn("ForgeWriteTokens.set")(function* (input: ForgeTokenInput) {
@@ -232,7 +246,7 @@ const make = Effect.gen(function* () {
             problem: "other_provider",
             message: `Remove the existing write token for ${host} before changing its provider.`
           })
-        yield* change((staged) => staged.set(host, token))
+        yield* changeAccounts((staged) => staged.set(host, token))
         return publicAccount(token)
       })
     )
@@ -243,14 +257,60 @@ const make = Effect.gen(function* () {
   }: IntegrationKey) {
     yield* lock.withPermits(1)(
       Effect.gen(function* () {
-        if (tokens.get(host)?.provider === provider) yield* change((staged) => staged.delete(host))
+        if (tokens.get(host)?.provider !== provider) return
+        yield* changeAccounts((staged) => staged.delete(host))
       })
     )
+  })
+
+  /**
+   * The account that a token is for, by its id. One saved without the id has
+   * it asked of the provider now, and kept, unless the token was removed or set
+   * again meanwhile.
+   */
+  const accountOf = Effect.fn("ForgeWriteTokens.accountOf")(function* (stored: StoredWriteToken) {
+    const { provider, host, login, accountId } = stored
+    if (accountId !== undefined) return { provider, host, login, accountId }
+    const found = yield* identify(stored)
+    const account = { login: found.login, accountId: found.accountId }
+    yield* lock.withPermits(1)(
+      Effect.suspend(() =>
+        tokens.get(host) === stored
+          ? change((staged) => staged.set(host, { ...stored, ...account }))
+          : Effect.void
+      )
+    )
+    return { provider, host, ...account }
+  })
+
+  /**
+   * The accounts that the tokens are for. `complete` is false when a provider
+   * could not be asked for one, and is to be again. A token that it refuses is
+   * left out: it writes as no one.
+   */
+  const accounts = Effect.fn("ForgeWriteTokens.accounts")(function* () {
+    let complete = true
+    const missing = (refused: boolean) =>
+      Effect.sync(() => {
+        if (!refused) complete = false
+        return []
+      })
+    const known = yield* Effect.forEach([...tokens.values()], (stored) =>
+      accountOf(stored).pipe(
+        Effect.map((account): ReadonlyArray<ForgeAccount> => [account]),
+        Effect.catchTags({
+          ForgeTokenRejected: ({ problem }) => missing(problem === "refused"),
+          ForgeWriteRefused: ({ status }) => missing(status === 401 || status === 403)
+        })
+      )
+    )
+    return { accounts: known.flat(), complete }
   })
 
   return {
     set,
     remove,
+    accounts,
     list: Effect.sync(() => [...tokens.values()].map(publicAccount)),
     find: (host: string) => Effect.sync(() => tokens.get(host))
   }

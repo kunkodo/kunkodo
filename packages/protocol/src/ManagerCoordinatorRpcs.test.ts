@@ -4,7 +4,7 @@ import { RpcSchema } from "effect/rpc"
 import { ManagerCoordinatorRpcs } from "./index.ts"
 
 describe("ManagerCoordinatorRpcs", () => {
-  it("acts for a named session or enablement on every call but Health and the open reads", () => {
+  it("acts for a named session or enablement on every call but its machine's and the open reads", () => {
     assert.deepStrictEqual([...ManagerCoordinatorRpcs.requests.keys()].toSorted(), [
       "AttachStartedSession",
       "CreateSessionWorkstream",
@@ -23,6 +23,7 @@ describe("ManagerCoordinatorRpcs", () => {
       "ListWorkflows",
       "ListWorkstreams",
       "ReportEventDelivery",
+      "ReportForgeAccounts",
       "ReportWorkflowEventDelivery",
       "Subscribe",
       "SubscribeWorkflow",
@@ -47,6 +48,7 @@ describe("ManagerCoordinatorRpcs", () => {
       if (
         [
           "Health",
+          "ReportForgeAccounts",
           "Events",
           "ListWorkflows",
           "GetWorkflow",

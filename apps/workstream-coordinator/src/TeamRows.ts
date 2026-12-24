@@ -1,6 +1,7 @@
 import {
   AccessNonce,
   AgentName,
+  ForgeAccount,
   Invitation,
   InvitationId,
   Machine,
@@ -8,10 +9,12 @@ import {
   ManagerId,
   Member,
   MemberId,
+  NamedMember,
   Timestamp
 } from "@kunkodo/protocol"
 import { Effect, Option, Schema } from "effect"
 import { type SqlClient, SqlSchema } from "effect/sql"
+import { OwningMachine } from "./SessionMachines.ts"
 
 const MemberRow = Schema.Struct({ ...Member.fields, revoked: Schema.NullOr(Timestamp) })
 const MachineRow = Schema.Struct({
@@ -219,7 +222,83 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     `
   })
 
+  const forgetForgeAccounts = SqlSchema.void({
+    Request: OwningMachine,
+    execute: (machine) => sql`
+      DELETE FROM forge_accounts
+      WHERE ${machine === null ? sql`machine_id IS NULL` : sql`machine_id = ${machine}`}
+    `
+  })
+
+  const keepForgeAccount = SqlSchema.void({
+    Request: Schema.Struct({
+      machine: OwningMachine,
+      memberId: MemberId,
+      ...ForgeAccount.fields
+    }),
+    execute: ({ machine, memberId, provider, host, accountId, login }) => sql`
+      INSERT INTO forge_accounts (machine_id, member_id, provider, host, account_id, login)
+      VALUES (${machine}, ${memberId}, ${provider}, ${host}, ${accountId}, ${login})
+    `
+  })
+
+  /**
+   * The members whose account this is, by what their machines last reported,
+   * the longest there first. A revoked machine's report counts no more, nor
+   * does a revoked member.
+   */
+  const membersOfAccount = SqlSchema.findAll({
+    Request: Schema.Struct({
+      provider: Schema.String,
+      host: Schema.String,
+      accountId: Schema.String
+    }),
+    Result: NamedMember,
+    execute: ({ provider, host, accountId }) => sql`
+      SELECT id, name FROM members
+      WHERE revoked IS NULL AND id IN (
+        SELECT accounts.member_id FROM forge_accounts AS accounts
+        LEFT JOIN machines ON machines.id = accounts.machine_id
+        WHERE accounts.provider = ${provider} AND accounts.host = ${host}
+          AND accounts.account_id = ${accountId} AND machines.revoked IS NULL
+      )
+      ORDER BY created, id
+    `
+  })
+
+  const ownerColumns = sql.literal("members.id, members.name")
+  /** Whose machine it is, with its label; none once it or its member is revoked. */
+  const ownerOf = SqlSchema.findOneOption({
+    Request: OwningMachine,
+    Result: Schema.Struct({ ...NamedMember.fields, label: Schema.NullOr(AgentName) }),
+    execute: (machine) =>
+      machine === null
+        ? sql`
+            SELECT ${ownerColumns}, NULL AS label FROM local_member
+            JOIN members ON members.id = local_member.member_id
+            WHERE members.revoked IS NULL
+          `
+        : sql`
+            SELECT ${ownerColumns}, machines.label FROM machines
+            JOIN members ON members.id = machines.member_id
+            WHERE machines.id = ${machine} AND machines.revoked IS NULL
+              AND members.revoked IS NULL
+          `
+  })
+
   return {
+    forgetForgeAccounts,
+    keepForgeAccount,
+    membersOfAccount,
+    ownerOf: (machine: OwningMachine) =>
+      ownerOf(machine).pipe(
+        Effect.map(
+          Option.map(({ label, ...member }) => ({
+            member,
+            ...(label === null ? {} : { machine: label })
+          }))
+        )
+      ),
     legacyRecord,
     members,
     localMember,

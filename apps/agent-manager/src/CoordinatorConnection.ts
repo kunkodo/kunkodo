@@ -3,6 +3,7 @@ import {
   type EventEnvelope,
   type FirstPrompt,
   type ManagerId,
+  type MemberId,
   type StoreError,
   ManagerCoordinatorRpcs,
   type SessionId,
@@ -52,19 +53,22 @@ export interface CoordinatorLog {
   readonly id: string
   /** Where it ends, which the same Coordinators do not say. */
   readonly headCursor: number | undefined
+  /** Whose machine this is there, which they do not say either. */
+  readonly memberId?: MemberId | undefined
 }
 
 const unconfirmed = () => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
 
 /** The log of the Coordinator at the other end of this connection. */
 export const coordinatorLogOf = Effect.fn("coordinatorLogOf")(function* (client: ManagerClient) {
-  const { changeLogId, headCursor } = yield* client
+  const { changeLogId, headCursor, memberId } = yield* client
     .Health()
     .pipe(Effect.timeoutOrElse({ duration: managerCallTime, orElse: unconfirmed }))
-  // It could not read its log's end now: whether a cursor is past it would
-  // stay unknown for as long as the connection holds.
+  // It could not read its log's end now, or whose machine this is: whether a
+  // cursor is past it, or a comment is that member's own, would stay unknown
+  // for as long as the connection holds.
   if (changeLogId !== undefined && headCursor === undefined) return yield* unconfirmed()
-  return { id: changeLogId ?? "", headCursor } satisfies CoordinatorLog
+  return { id: changeLogId ?? "", headCursor, memberId } satisfies CoordinatorLog
 })
 
 /**

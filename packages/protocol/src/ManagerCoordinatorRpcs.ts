@@ -1,4 +1,4 @@
-import { ForgeHost } from "./Integration.ts"
+import { ForgeAccount, ForgeHost, maxForgeAccounts } from "./Integration.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor } from "./Change.ts"
@@ -23,6 +23,7 @@ import {
   SubscriptionNotFound,
   TurnEvidenceExists,
   WorkflowActionNotOnItem,
+  WorkflowAlreadyEnabled,
   WorkflowFollowsNothing,
   WorkflowNameTaken,
   WorkflowNotFound,
@@ -174,6 +175,15 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   }),
   Rpc.make("ListJiraSites", {
     success: Schema.Struct({ hosts: Schema.Array(ForgeHost) })
+  }),
+  // The accounts that the write tokens of the connection's machine are for, in
+  // place of all that it reported before (team-coordinator 0007): whoever acts
+  // as one at a forge is that machine's member. Sent on each connection and as
+  // the tokens change. It takes no key: a repeat changes nothing.
+  Rpc.make("ReportForgeAccounts", {
+    payload: { accounts: Schema.Array(ForgeAccount).check(Schema.isMaxLength(maxForgeAccounts)) },
+    success: Schema.Struct({}),
+    error: StoreError
   }),
   // Only the connection's attached sessions, with their confirmed transcript heads.
   Rpc.make("ListTranscriptSessions", {
@@ -502,6 +512,11 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // For what it follows already, it answers with that subscription, its last
   // cursor and the revision as it is. An enablement keeps its machine and its
   // workflow for good; the Agent Manager's name is only recorded.
+  //
+  // One enablement of a workflow follows a workstream at a time. While another
+  // machine's does, it is refused with `WorkflowAlreadyEnabled`, which names
+  // who has it. One of the same machine's, or of a machine that was revoked,
+  // is disabled in its place (team-coordinator 0024).
   Rpc.make("SubscribeWorkflow", {
     payload: {
       ...enablementChangeFields,
@@ -515,6 +530,7 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
     }),
     error: Schema.Union([
       ...enablementErrors,
+      WorkflowAlreadyEnabled,
       WorkflowFollowsNothing,
       WorkflowNotFound,
       WorkstreamNotFound

@@ -1,5 +1,5 @@
 import { assert, layer } from "@effect/vitest"
-import { WorkflowId } from "@kunkodo/protocol"
+import { MemberId, WorkflowId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
@@ -24,8 +24,10 @@ for (const [name, client] of dialects) {
         const session = { id: newSessionId(), turn: 2, unvouchedEvent: true }
         yield* TestClock.adjust(5)
         const saved = key()
+        const member = { id: MemberId.make("01a27717-87aa-7000-8003-000000000001"), name: "Grace" }
         const input = {
           session,
+          member: Effect.succeed(member),
           agent: "Claude",
           definition: workflowDefinition("Answer comments")
         }
@@ -41,6 +43,7 @@ for (const [name, client] of dialects) {
           workflowId: first.workflow.id,
           version: 1,
           author: { type: "agent", name: "Claude" },
+          member,
           session,
           createdAt: 5,
           body: { type: "data", definition: input.definition }

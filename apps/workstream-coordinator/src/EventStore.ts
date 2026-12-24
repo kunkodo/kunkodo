@@ -21,8 +21,10 @@ import {
   ForgeItemNotRecognised,
   forgeItemRefOf,
   type IdempotencyKeyReused,
+  integrationKeyOf,
   type InvalidDecisionReference,
   type ManagerId,
+  type NamedMember,
   NotSessionWorkstream,
   SessionId,
   SessionClosed,
@@ -34,6 +36,7 @@ import {
   SubscriptionNotFound,
   subscriberSession,
   type SubscriptionTargetInput,
+  WorkflowAlreadyEnabled,
   type WorkflowDeliveryOutcome,
   WorkflowFollowsNothing,
   type WorkflowId,
@@ -59,6 +62,7 @@ import {
 } from "./Keyed.ts"
 import { makeSessionMachines, type OwningMachine } from "./SessionMachines.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
+import { makeTeamRows } from "./TeamRows.ts"
 import { type Enablement, makeWorkflowRows } from "./WorkflowRows.ts"
 
 /** A subscription as written, and the cursor of its last change. */
@@ -200,6 +204,9 @@ export class EventStore extends Context.Service<
      * start the version in the library. The enablement's live subscription
      * becomes the version's; one of another workstream ends as moved. Only
      * from the revision expected: a change that comes late changes nothing.
+     * Refused while another machine has the workflow enabled for the
+     * workstream; one of the same machine's, or of a revoked one, is disabled
+     * in its place (team-coordinator 0024).
      */
     subscribeWorkflow(
       from: ManagerWrite,
@@ -210,7 +217,11 @@ export class EventStore extends Context.Service<
       }
     ): Effect.Effect<
       WrittenWorkflowSubscription,
-      EnablementChangeError | WorkflowFollowsNothing | WorkflowNotFound | WorkstreamNotFound
+      | EnablementChangeError
+      | WorkflowAlreadyEnabled
+      | WorkflowFollowsNothing
+      | WorkflowNotFound
+      | WorkstreamNotFound
     >
     /**
      * Ends what the enabled workflow follows, from the revision expected; for
@@ -311,6 +322,7 @@ export class EventStore extends Context.Service<
       const rows = makeEventRows(sql, makeAppendChange(sql), ids)
       const { requireVersion, findEnablement, requireEnablement, saveEnablement } =
         makeWorkflowRows(sql)
+      const team = makeTeamRows(sql)
 
       const findAttachment = SqlSchema.findOneOption({
         Request: SessionId,
@@ -464,6 +476,42 @@ export class EventStore extends Context.Service<
         return enablement
       })
 
+      /**
+       * Makes room for the machine's enablement of the workflow in the
+       * workstream: one at a time follows it, so that an event runs the
+       * workflow once (team-coordinator 0007, 0024). Another machine's has it,
+       * for as long as that machine is enrolled. Its own machine enables a
+       * workflow for a workstream once, so one of the same machine's is what an
+       * Agent Manager left whose database was made anew, or is disabled already
+       * and not yet said to be.
+       */
+      const takeWorkflow = Effect.fnUntraced(function* (
+        machine: OwningMachine,
+        workflowId: WorkflowId,
+        workstreamId: WorkstreamId,
+        now: number
+      ) {
+        for (const { row, enablementId } of yield* rows.findLiveOfWorkflow(
+          workstreamId,
+          workflowId
+        )) {
+          const found = yield* findEnablement(enablementId)
+          if (Option.isNone(found))
+            return yield* Effect.die(new Error("An enablement that follows is not kept"))
+          const held = found.value
+          const holder = Option.getOrUndefined(yield* team.ownerOf(held.machine))
+          if (held.machine !== machine && holder !== undefined)
+            return yield* new WorkflowAlreadyEnabled({ workflowId, workstreamId, holder })
+          yield* saveEnablement({
+            ...held,
+            revision: held.revision + 1,
+            kinds: [],
+            disabledAt: now
+          })
+          yield* rows.end(row, "workflow_disabled", now)
+        }
+      })
+
       const subscribeWorkflow = (
         from: ManagerWrite,
         input: EnablementChange & {
@@ -504,6 +552,7 @@ export class EventStore extends Context.Service<
               return { ...live, revision: enablement.revision }
             }
             const now = yield* Clock.currentTimeMillis
+            if (!stays) yield* takeWorkflow(from.machine, workflowId, workstreamId, now)
             const revision = enablement.revision + 1
             // A kind it goes on following is followed since it was; any other,
             // and every kind in another workstream, since now.
@@ -692,22 +741,42 @@ export class EventStore extends Context.Service<
         before: ForgeItemMetadata | undefined
       ) {
         const provider = item.forge.provider
-        const author = (actor: ForgeActor | undefined): ForgeAuthor =>
-          actor === undefined
-            ? { provider, login: null, trust: "unvouched" }
-            : { provider, ...actor }
+        const host = integrationKeyOf(item.url, yield* jiraSites.current)?.host
+        // A member by any account that one of their machines reported, found
+        // in this transaction (team-coordinator 0023).
+        const authorship = Effect.fnUntraced(function* (actor: ForgeActor | undefined) {
+          if (actor === undefined) {
+            const author: ForgeAuthor = { provider, login: null, trust: "unvouched" }
+            return { author, members: [] }
+          }
+          const { login, trust, accountId } = actor
+          const members =
+            accountId === undefined || host === undefined
+              ? []
+              : yield* team.membersOfAccount({ provider, host, accountId })
+          const author: ForgeAuthor = {
+            provider,
+            login,
+            trust: members.length > 0 ? "engineer" : trust
+          }
+          return { author, members }
+        })
         const changes: Array<{
           readonly change: DistributiveOmit<ForgeEvent, "workstreamId">
+          /** Whose account the author's is: several can write as one. */
+          readonly members: ReadonlyArray<NamedMember>
           readonly madeAt?: number
         }> = []
         for (const comment of reading.comments) {
           if (!(yield* rows.firstSeenComment(item.url, comment.id))) continue
+          const { author, members } = yield* authorship(comment.author)
           changes.push({
             madeAt: comment.createdAt,
+            members,
             change: {
               type: "forge_comment_added",
               item,
-              author: author(comment.author),
+              author,
               commentId: comment.id,
               ...(comment.url === undefined ? {} : { commentUrl: comment.url }),
               body: comment.body
@@ -722,22 +791,26 @@ export class EventStore extends Context.Service<
           (state.value !== before.state ||
             (state.status !== undefined && state.status !== before.status))
         ) {
+          const { author, members } = yield* authorship(state.by)
           changes.push({
+            members,
             change: {
               type: "forge_state_changed",
               item,
-              author: author(state.by),
+              author,
               state: state.value,
               ...(state.status === undefined ? {} : { status: state.status })
             }
           })
         }
         if (head !== undefined && head.sha !== before.headSha) {
+          const { author, members } = yield* authorship(head.by)
           changes.push({
+            members,
             change: {
               type: "forge_commits_pushed",
               item,
-              author: author(head.by),
+              author,
               headSha: head.sha
             }
           })
@@ -746,11 +819,13 @@ export class EventStore extends Context.Service<
           checks !== undefined &&
           (checks.state !== before.checks || head?.sha !== before.headSha)
         ) {
+          const { author, members } = yield* authorship(checks.by)
           changes.push({
+            members,
             change: {
               type: "forge_checks_changed",
               item,
-              author: author(checks.by),
+              author,
               ...(head === undefined ? {} : { headSha: head.sha }),
               checks: checks.state
             }
@@ -775,6 +850,24 @@ export class EventStore extends Context.Service<
         return known === undefined
           ? yield* Effect.die(new Error("An enablement does not keep what it follows"))
           : known.since
+      })
+
+      // Which of the members who write as an account an event names: the one
+      // whose machine the workflow told is enabled on, since the comment can be
+      // theirs; else the first. One account is nearly always one member's.
+      const memberFor = Effect.fnUntraced(function* (
+        { subscriber }: Subscription,
+        members: ReadonlyArray<NamedMember>
+      ) {
+        const [first] = members
+        if (members.length < 2 || subscriber.type !== "workflow") return first
+        const enablement = yield* findEnablement(subscriber.enablementId)
+        const owner = Option.isNone(enablement)
+          ? Option.none()
+          : yield* team.ownerOf(enablement.value.machine)
+        return Option.isNone(owner)
+          ? first
+          : (members.find(({ id }) => id === owner.value.member.id) ?? first)
       })
 
       const refreshForgeItem = (input: ForgeReading) =>
@@ -813,7 +906,7 @@ export class EventStore extends Context.Service<
             }
             const followers = yield* rows.findLiveOfItem(item.url)
             const places = yield* rows.findLinkingWorkstreams(item.url)
-            for (const { change, madeAt } of changes) {
+            for (const { change, members, madeAt } of changes) {
               const told = followers.map(({ subscription }) => ({
                 subscription,
                 since: subscription.createdAt
@@ -833,7 +926,12 @@ export class EventStore extends Context.Service<
                 if (subscriber.type === "unknown" || target.type === "unknown") continue
                 // A comment made before that is not its news.
                 if (madeAt !== undefined && madeAt < since) continue
-                const event: ForgeEvent = { ...change, workstreamId: target.workstreamId }
+                const member = yield* memberFor(subscription, members)
+                const event: ForgeEvent = {
+                  ...change,
+                  author: { ...change.author, ...(member === undefined ? {} : { member }) },
+                  workstreamId: target.workstreamId
+                }
                 const recorded = yield* rows.recordEvent({ subscriber, subscriptionId, event }, now)
                 cursor = recorded.cursor
               }

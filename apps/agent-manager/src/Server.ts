@@ -1,4 +1,5 @@
 import { ForgeWriteHttp, ForgeWriteFetch } from "./ForgeWriteHttp.ts"
+import { ForgeAccountReports } from "./ForgeAccountReports.ts"
 import { ForgeWriteTokens } from "./ForgeWriteTokens.ts"
 import { WorkflowManager } from "./WorkflowManager.ts"
 import { NodeServices } from "@effect/platform-node"
@@ -64,6 +65,7 @@ const ServicesLive = Checker.layer.pipe(
   Layer.merge(EvidenceLive),
   Layer.merge(PointersLive),
   Layer.merge(TranscriptUploadLive),
+  Layer.merge(ForgeAccountReports),
   Layer.provideMerge(Snapshots.layerNoDeps),
   Layer.provide([SessionCheckouts.layerNoDeps, SessionSettings.layer]),
   Layer.provide(Worktrees.layerNoDeps),

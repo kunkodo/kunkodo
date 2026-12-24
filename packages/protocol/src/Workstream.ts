@@ -273,6 +273,10 @@ export const Author = Schema.Struct({
 })
 export type Author = typeof Author.Type
 
+/** A member, as a record names one besides its author: with their name as it was then. */
+export const NamedMember = Schema.Struct({ id: MemberId, name: AgentName })
+export type NamedMember = typeof NamedMember.Type
+
 /** The session, and its turn, that an entry was written in. */
 export const EntrySession = Schema.Struct({ id: SessionId, turn: Turn })
 export type EntrySession = typeof EntrySession.Type

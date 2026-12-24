@@ -57,6 +57,9 @@ const authorOf = (team: typeof TeamStore.Service, who: Principal) =>
     memberId: id
   }))
 
+const namedMemberOf = (team: typeof TeamStore.Service, who: Principal) =>
+  Effect.map(memberOf(team, who), ({ id, name }) => ({ id, name }))
+
 /**
  * How a record names the Agent Manager of an enabled workflow: as its machine
  * was enrolled with it. Only the local token's, and a machine enrolled with
@@ -259,6 +262,11 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
         Effect.flatMap(connection, (who) =>
           transcripts.upload(machineOf(who), Effect.asVoid(memberOf(team, who)), input)
         ),
+      ReportForgeAccounts: ({ accounts }) =>
+        Effect.flatMap(connection, (who) => team.reportForgeAccounts(who, accounts)).pipe(
+          Effect.as({}),
+          Effect.catchTag("TeamAccessDenied", () => Effect.fail(memberRefused()))
+        ),
       IsWorkflowItemLinked: ({ workstreamId, address }) =>
         events.isWorkflowItemLinked(workstreamId, address),
       ListJiraSites: () =>
@@ -266,8 +274,14 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       Health: () =>
         Effect.gen(function* () {
           const time = yield* Clock.currentTimeMillis
-          return yield* log.readHead.pipe(
-            Effect.map((headCursor) => ({ ...health, headCursor, time })),
+          return yield* Effect.all({
+            headCursor: log.readHead,
+            memberId: Effect.map(
+              Effect.flatMap(connection, (who) => memberOf(team, who)),
+              ({ id }) => id
+            )
+          }).pipe(
+            Effect.map((known) => ({ ...health, ...known, time })),
             // The store logged why. The service itself is up.
             Effect.catchTag("StoreError", () => Effect.succeed({ ...health, time }))
           )
@@ -334,7 +348,9 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       ListWorkflows: () => Effect.map(workflows.listWorkflows, (found) => ({ workflows: found })),
       GetWorkflow: ({ workflowId, version }) => workflows.getWorkflow(workflowId, version),
       WriteWorkflowVersion: ({ idempotencyKey, ...input }) =>
-        asMachine(idempotencyKey, (from) => workflows.writeVersion(from, input)),
+        asMachine(idempotencyKey, (from, who) =>
+          workflows.writeVersion(from, { ...input, member: namedMemberOf(team, who) })
+        ),
       SubscribeWorkflow: ({ idempotencyKey, managerId, ...input }) =>
         asMachine(idempotencyKey, (from, who) =>
           events.subscribeWorkflow(from, {

@@ -19,6 +19,7 @@ import {
 } from "./CoordinatorConnection.ts"
 import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { SessionStore } from "./SessionStore.ts"
+import { WorkflowSignals } from "./WorkflowSignals.ts"
 
 const firstDelay = 1000
 const maxDelay = 30_000
@@ -41,6 +42,7 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
   const coordinator = yield* CoordinatorConnection
   const store = yield* CoordinatorEventStore
   const sessions = yield* SessionStore
+  const signals = yield* WorkflowSignals
   const closures = yield* FiberMap.make<SessionId>()
   const closureCalls = yield* Semaphore.make(4)
 
@@ -97,6 +99,8 @@ export const startCoordinatorEvents = Effect.fn("CoordinatorEvents.start")(funct
     delay = firstDelay
     failuresSinceConnect = 0
     log = current
+    // It can be another Coordinator, or one that lost what it was told.
+    yield* signals.accounts.open
     // First: a log that went back has its closures reported again too.
     position = yield* store.resume("sessions", log)
     for (const sessionId of yield* store.pendingClosures(log.id))

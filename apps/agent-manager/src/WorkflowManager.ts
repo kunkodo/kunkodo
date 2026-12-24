@@ -5,6 +5,8 @@ import {
   type EnablementId,
   type EventEnvelope,
   type IdempotencyKey,
+  type MemberId,
+  type NamedMember,
   type WorkflowDeliveryOutcome,
   type WorkflowFeedPosition,
   type WorkflowDefinitionInput,
@@ -28,6 +30,19 @@ import { shownRun, WorkflowStore } from "./WorkflowStore.ts"
 
 const retryDelay = 1000
 const maxRetryDelay = 30_000
+
+/**
+ * Whether a comment is the engineer's own, `self` being whose machine this is
+ * at the Coordinator (team-coordinator 0025). A teammate's is an outside
+ * comment. One with `engineer` trust and no member named can be anyone's, theirs
+ * among them, so it is taken for theirs: a run missed is seen and can be put
+ * right, and one that starts itself again is not.
+ */
+const isOwnComment = (
+  { trust, member }: { readonly trust: string; readonly member?: NamedMember },
+  self: MemberId | undefined
+) => trust === "engineer" && (member === undefined || self === undefined || member.id === self)
+
 const nextDelay = (delay: number) => Math.min(delay * 2, maxRetryDelay)
 
 const make = Effect.gen(function* () {
@@ -147,12 +162,10 @@ const make = Effect.gen(function* () {
     return shownRun((yield* store.byId(runId)).value)
   })
 
-  const outcomeOf = Effect.fn("WorkflowManager.outcomeOf")(function* ({
-    record
-  }: EventEnvelope): Effect.fn.Return<
-    WorkflowDeliveryOutcome | undefined,
-    WorkflowRequestError | StoreError
-  > {
+  const outcomeOf = Effect.fn("WorkflowManager.outcomeOf")(function* (
+    { record }: EventEnvelope,
+    self: MemberId | undefined
+  ): Effect.fn.Return<WorkflowDeliveryOutcome | undefined, WorkflowRequestError | StoreError> {
     const { subscriber, event, id } = record
     if (subscriber.type !== "workflow") return { type: "undelivered", reason: "workflow_disabled" }
     const runId = WorkflowRunId.make(`event:${subscriber.enablementId}:${id}`)
@@ -182,7 +195,7 @@ const make = Effect.gen(function* () {
       return { type: "undelivered", reason: "workflow_moved" }
     if (
       event.type === "forge_comment_added" &&
-      (event.author.trust === "engineer" || hasOwnWorkflowComment(event.body, value.workflowId))
+      (isOwnComment(event.author, self) || hasOwnWorkflowComment(event.body, value.workflowId))
     )
       return { type: "undelivered", reason: "own_write" }
     if (yield* origins.ownWrite(record, value.workflowId))
@@ -195,6 +208,7 @@ const make = Effect.gen(function* () {
 
   const deliver = Effect.fn("WorkflowManager.deliver")(function* (
     envelope: EventEnvelope,
+    self: MemberId | undefined,
     advance: Effect.Effect<void, StoreError>
   ) {
     const { subscriber, id } = envelope.record
@@ -204,7 +218,7 @@ const make = Effect.gen(function* () {
     if (subscriber.type !== "workflow") return yield* advance
     // Whatever becomes of the event, it says how the item is now.
     yield* origins.observe(envelope.record)
-    const outcome = yield* enablements.withLock(outcomeOf(envelope))
+    const outcome = yield* enablements.withLock(outcomeOf(envelope, self))
     if (outcome === undefined) {
       yield* Effect.logWarning(
         `Workflow event ${id} remains pending: its workflow's version is from a later Kunkodo.`
@@ -233,6 +247,7 @@ const make = Effect.gen(function* () {
     // Nothing to read until the first subscription is confirmed.
     if (!(yield* cursors.hasRead("workflows"))) return yield* Effect.never
     let logId = ""
+    let self: MemberId | undefined
     let position = 0
     let connectedAt: number | undefined
     yield* coordinator
@@ -241,6 +256,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             connectedAt = yield* Clock.currentTimeMillis
             logId = log.id
+            self = log.memberId
             position = yield* cursors.resume("workflows", log)
             return position
           }),
@@ -250,7 +266,7 @@ const make = Effect.gen(function* () {
         Stream.runForEach((envelope) =>
           Effect.gen(function* () {
             const { cursor } = envelope
-            yield* deliver(envelope, cursors.advance("workflows", logId, position, cursor))
+            yield* deliver(envelope, self, cursors.advance("workflows", logId, position, cursor))
             position = cursor
             yield* resetEventDelay
           })

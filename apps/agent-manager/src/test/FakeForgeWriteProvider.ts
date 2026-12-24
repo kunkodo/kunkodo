@@ -74,7 +74,7 @@ export const fakeForgeWriteProvider = () => {
         ? `Basic ${Buffer.from(`${jiraEmail}:${writeSecret}`).toString("base64")}`
         : `${provider === "github" ? "Bearer" : "token"} ${writeSecret}`
     if (provider === undefined || authorization !== expected) return json({}, 401)
-    if (pathname === "/user" || pathname === "/api/v1/user") return json({ login: "writer" })
+    if (pathname === "/user" || pathname === "/api/v1/user") return json({ login: "writer", id: 4 })
     if (pathname === `/ex/jira/${cloudId}/rest/api/3/myself`)
       return state.jiraAccountRefused
         ? json({}, 403)

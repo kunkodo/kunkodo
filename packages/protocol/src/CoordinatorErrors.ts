@@ -8,7 +8,7 @@ import {
   WorkflowId,
   WorkstreamId
 } from "./Ids.ts"
-import { EntrySession, WorkflowVersionNumber } from "./Workstream.ts"
+import { AgentName, EntrySession, NamedMember, WorkflowVersionNumber } from "./Workstream.ts"
 
 // The Workstream Coordinator's errors. A store failure is the shared
 // `StoreError` (`ManagerErrors.ts`): only the operation and the kind of
@@ -234,6 +234,21 @@ export class EnablementMismatch extends Schema.TaggedError<
 >()("EnablementMismatch", {
   enablementId: EnablementId,
   problem: Schema.Literals(["other_manager", "other_workflow"])
+}) {}
+
+/**
+ * The workflow is enabled for that workstream already, on another machine, and
+ * one event would run it on both (team-coordinator 0007). `holder` is the
+ * member who enabled it there and the machine's label, which the Coordinator's
+ * own machine has none of. Nothing was written.
+ */
+export class WorkflowAlreadyEnabled extends Schema.TaggedError<
+  WorkflowAlreadyEnabled,
+  { readonly brand: unique symbol }
+>()("WorkflowAlreadyEnabled", {
+  workflowId: WorkflowId,
+  workstreamId: WorkstreamId,
+  holder: Schema.Struct({ member: NamedMember, machine: Schema.optionalKey(AgentName) })
 }) {}
 
 /**

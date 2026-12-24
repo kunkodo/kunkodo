@@ -26,6 +26,14 @@ stop with `Shutdown`.
   after 24 hours and the store keeps them hashed. Membership and machine changes
   go into the change log in the authorizing transaction, and revocation closes
   machine sockets after commit.
+- **A member's forge accounts** (team-coordinator 0007, 0023; `forge_accounts`,
+  `src/TeamRows.ts`). `ReportForgeAccounts` on the manager group replaces what
+  the connection's machine reported before: the accounts its write tokens are
+  for, by their ids. `refreshForgeItem` finds the member by an author's account
+  id in the reading's transaction, gives them `engineer` trust and names them in
+  the event. A poller hands over `accountId` with each author it reads, and its
+  own `engineer` is only the account of the token it reads with. Match ids,
+  never logins.
 - **Whose a session is** (team-coordinator 0004, 0017; `src/SessionMachines.ts`,
   `src/Keyed.ts`). Each session and each enablement belongs for good to the
   machine of the connection that first wrote for it: an enrolled one's id, or
@@ -75,35 +83,40 @@ stop with `Shutdown`.
   `src/WorkflowRows.ts`, `src/EventStore.ts`). The library is in no workstream:
   `workflows`, unique by `name_key`, and `workflow_versions`, never changed, as
   entries are not. `WriteWorkflowVersion` reads the definition with the Jira
-  sites known then, refuses a checker, a name that is taken and a version based
-  on one that is no longer the latest, and logs one `workflow_version` change.
-  An enabled workflow (`workflow:<enablement id>`) has one live subscription, to
-  a workstream, for the kinds of its version's trigger; a new version changes it
-  in place. `workflow_enablements` keeps its machine (the Agent Manager's name
-  only recorded), workflow, revision and since when it follows each kind,
-  whether it follows anything or not; every move and end checks the revision in
-  its transaction, and one disabled follows nothing again. `notify` records a
-  decision's event for the sessions that follow it, when they are to be told,
-  and for each workflow that follows the workstream. `refreshForgeItem` tells a
-  workflow of an item in `workstream_items`: one that a decision not superseded
-  or the workstream itself links now, or that a session's pointer says it opened
-  (not one it commented on, pushed or merged), by its source in
-  `workstream_links`. Both name it by `canonicalItemUrl`, built from the item's
-  identity (provider host, repository, kind, number or sha), whatever address
-  links it: that address alone is polled for workflows, and its readings alone
-  are told to them. A commit's takes the full sha of each reading first
-  (`nameCommit`). `workstream_items` keeps since when it has been linked with no
-  break. Every write that adds, removes or supersedes a link ends with
-  `keepWorkstreamItems`. A comment is told only when made since both the item
-  was linked and the kind followed: never work either out from the log. An item
-  is polled for a workflow only while one follows its workstream for a forge's
-  events. A stored link is read as its stored provider's (`itemUrlsOf`),
-  whatever Jira sites are known now. Their events are `workflow_event` changes,
-  streamed only to their machine, when `Events` gives a `managerId`.
-  `WriteWorkflowPointer` writes a run's `workflow_pointer`, with the workflow's
-  name from the library. The Agent Manager makes a run's outside writes, with
-  its own tokens: it asks here which Jira sites are known (`ListJiraSites`) and
-  whether the workstream links an item now (`IsWorkflowItemLinked`).
+  sites known then, records the member whose machine the session is on, refuses
+  a checker, a name that is taken and a version based on one that is no longer
+  the latest, and logs one `workflow_version` change. An enabled workflow
+  (`workflow:<enablement id>`) has one live subscription, to a workstream, for
+  the kinds of its version's trigger; a new version changes it in place. One
+  enablement of a workflow follows a workstream at a time (team-coordinator
+  0024, `takeWorkflow`): another machine's is refused with
+  `WorkflowAlreadyEnabled`, which names the holder, and one of the same machine,
+  or of a revoked one, is disabled in its place. `workflow_enablements` keeps
+  its machine (the Agent Manager's name only recorded), workflow, revision and
+  since when it follows each kind, whether it follows anything or not; every
+  move and end checks the revision in its transaction, and one disabled follows
+  nothing again. `notify` records a decision's event for the sessions that
+  follow it, when they are to be told, and for each workflow that follows the
+  workstream. `refreshForgeItem` tells a workflow of an item in
+  `workstream_items`: one that a decision not superseded or the workstream
+  itself links now, or that a session's pointer says it opened (not one it
+  commented on, pushed or merged), by its source in `workstream_links`. Both
+  name it by `canonicalItemUrl`, built from the item's identity (provider host,
+  repository, kind, number or sha), whatever address links it: that address
+  alone is polled for workflows, and its readings alone are told to them. A
+  commit's takes the full sha of each reading first (`nameCommit`).
+  `workstream_items` keeps since when it has been linked with no break. Every
+  write that adds, removes or supersedes a link ends with `keepWorkstreamItems`.
+  A comment is told only when made since both the item was linked and the kind
+  followed: never work either out from the log. An item is polled for a workflow
+  only while one follows its workstream for a forge's events. A stored link is
+  read as its stored provider's (`itemUrlsOf`), whatever Jira sites are known
+  now. Their events are `workflow_event` changes, streamed only to their
+  machine, when `Events` gives a `managerId`. `WriteWorkflowPointer` writes a
+  run's `workflow_pointer`, with the workflow's name from the library. The Agent
+  Manager makes a run's outside writes, with its own tokens: it asks here which
+  Jira sites are known (`ListJiraSites`) and whether the workstream links an
+  item now (`IsWorkflowItemLinked`).
 - **Integrations** (events-integrations 0004, 0005, 0010; `src/Integrations.ts`,
   `src/ForgeProvider.ts`, `src/GitHub.ts`, `src/Gitea.ts`, `src/ForgeHttp.ts`,
   `src/ForgeTokens.ts`). A token per provider and host, checked with the
@@ -228,7 +241,9 @@ stop with `Shutdown`.
   team members and machines with their changes and RPCs, machine proofs, and the
   manager group for enrolled machines, each for its own sessions
   (`SessionNotOnMachine`, and `headCursor` and `time` on its `Health`), with
-  transcript uploads and member reads.
+  transcript uploads and member reads, `ReportForgeAccounts`, a `member` on
+  forge events' authors and on workflow versions, `memberId` on the manager
+  group's `Health`, and `WorkflowAlreadyEnabled` from `SubscribeWorkflow`.
 
 - **Access:** `@kunkodo/local-server` uses proofs specific to the Coordinator.
   `KUNKODO_COORDINATOR_LISTEN_HOST` defaults to `127.0.0.1`.

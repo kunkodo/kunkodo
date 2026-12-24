@@ -19,6 +19,7 @@ import {
   forgeItemRefOf,
   promptEvent,
   ManagerId,
+  MemberId,
   SessionId,
   StoreError,
   SubscriptionId,
@@ -26,6 +27,7 @@ import {
   type WorkflowDeliveryOutcome,
   WorkflowId,
   WorkstreamId,
+  WorkflowAlreadyEnabled,
   type WorkflowDefinitionInput,
   WorkflowRunId
 } from "@kunkodo/protocol"
@@ -47,6 +49,8 @@ const workstreamId = WorkstreamId.make("01a29e15-8a35-7399-a92d-bd877c493731")
 const authorId = SessionId.make("01a29e15-8a35-7399-a92d-bd877c493732")
 const subscriptionId = SubscriptionId.make("01a29e15-8a35-7399-a92d-bd877c493733")
 const decisionId = EntryId.make("01a29e15-8a35-7399-a92d-bd877c493734")
+const ada = { id: MemberId.make("01a29e15-8a35-7399-a92d-bd877c493735"), name: "Ada" }
+const grace = { id: MemberId.make("01a29e15-8a35-7399-a92d-bd877c493736"), name: "Grace" }
 const itemUrl = "https://github.com/example/project/issues/1"
 const item = forgeItemRefOf(itemUrl)!
 const write = {
@@ -433,7 +437,7 @@ it.live(
 )
 
 it.live(
-  "retries an unconfirmed subscription and starts only an outside event from its own cursor",
+  "retries an unconfirmed subscription and starts on others' comments from its own cursor",
   () =>
     Effect.gen(function* () {
       const dir = yield* tempDataDir
@@ -453,6 +457,8 @@ it.live(
           steps: [write]
         },
         {
+          Health: () =>
+            Effect.succeed({ status: "ok", version: "fake", time: 1, memberId: ada.id }),
           SubscribeWorkflow: (options) =>
             Effect.gen(function* () {
               yield* Queue.offer(requests, options)
@@ -525,7 +531,8 @@ it.live(
         const envelope = (
           eventCursor: number,
           body: string,
-          trust: "engineer" | "unvouched"
+          trust: "engineer" | "unvouched",
+          member?: typeof ada
         ): EventEnvelope => ({
           cursor: eventCursor,
           record: {
@@ -535,7 +542,12 @@ it.live(
               type: "forge_comment_added",
               workstreamId,
               item,
-              author: { provider: "github", login: "poster", trust },
+              author: {
+                provider: "github",
+                login: "poster",
+                trust,
+                ...(member === undefined ? {} : { member })
+              },
               commentId: String(eventCursor),
               body
             },
@@ -543,15 +555,22 @@ it.live(
             createdAt: 1
           }
         })
-        const own = envelope(43, "The engineer wrote this.", "engineer")
-        events.set(own.record.id, own)
-        yield* Queue.offer(incoming, own)
-        assert.strictEqual(yield* Queue.take(reports), "own_write")
+        const tell = Effect.fnUntraced(function* (told: EventEnvelope) {
+          events.set(told.record.id, told)
+          yield* Queue.offer(incoming, told)
+          return yield* Queue.take(reports)
+        })
+        const own = envelope(43, "The engineer wrote this.", "engineer", ada)
+        assert.strictEqual(yield* tell(own), "own_write")
+        // The Coordinator's own account, which nobody reported: it can be theirs.
+        const unnamed = envelope(44, "Somebody wrote this.", "engineer")
+        assert.strictEqual(yield* tell(unnamed), "own_write")
         assert.strictEqual((yield* workflows.list()).runs.length, 0)
-        const outside = envelope(44, "x".repeat(100_000), "unvouched")
-        events.set(outside.record.id, outside)
-        yield* Queue.offer(incoming, outside)
-        assert.strictEqual(yield* Queue.take(reports), "delivered")
+        const teammates = envelope(45, "Grace wrote this.", "engineer", grace)
+        assert.strictEqual(yield* tell(teammates), "delivered")
+        assert.strictEqual((yield* workflows.list()).runs.length, 1)
+        const outside = envelope(46, "x".repeat(100_000), "unvouched")
+        assert.strictEqual(yield* tell(outside), "delivered")
         const [run] = (yield* workflows.list()).runs
         assert.strictEqual(run?.run.trigger.type, "event")
         assert.isDefined(run)
@@ -565,6 +584,79 @@ it.live(
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer)),
   { timeout: 20_000 }
+)
+
+it.live("says who has a workflow enabled that the Coordinator refuses to enable again", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    let held = true
+    const ends = yield* Queue.unbounded<string>()
+    const coordinator = library(
+      {
+        name: "Example",
+        trigger: { type: "event", kinds: ["forge_comment_added"] },
+        steps: [write]
+      },
+      {
+        SubscribeWorkflow: ({ managerId, enablementId, version }) =>
+          held
+            ? Effect.fail(
+                new WorkflowAlreadyEnabled({
+                  workflowId,
+                  workstreamId,
+                  holder: { member: grace, machine: "Laptop" }
+                })
+              )
+            : Effect.succeed({
+                subscription: {
+                  id: subscriptionId,
+                  subscriber: { type: "workflow", managerId, enablementId, workflowId, version },
+                  target: { type: "workstream", workstreamId, kinds: ["forge_comment_added"] },
+                  createdBy: { type: "person", name: "Ada" },
+                  createdAt: 1
+                },
+                revision: 1,
+                cursor: 1
+              }),
+        EndWorkflowSubscription: ({ reason, expectedRevision }) =>
+          Effect.as(Queue.offer(ends, reason), {
+            revision: expectedRevision + 1,
+            subscription: null,
+            cursor: null
+          })
+      }
+    )
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const { id: projectId } = yield* seedProject()
+      const enable = (idempotencyKey: string) =>
+        workflows.enable({ projectId, workstreamId, workflowId, version: 1, idempotencyKey })
+      /** The enablement as it is once the Coordinator has answered. */
+      const settled = (id: EnablementId) =>
+        workflows.updates().pipe(
+          Stream.map(({ change }) =>
+            change.type === "enablement" && change.enablement.id === id
+              ? change.enablement
+              : undefined
+          ),
+          Stream.filter((found) => found !== undefined && !found.syncing),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow)
+        )
+      const { id } = yield* enable("first")
+      const refused = yield* settled(id)
+      assert.isTrue(refused?.enabled)
+      assert.match(refused?.syncError ?? "", /^Grace has it enabled .* on Laptop\./)
+
+      // The engineer disables it, and enables it again once Grace no longer has it.
+      yield* workflows.disable(id)
+      assert.strictEqual(yield* Queue.take(ends), "workflow_disabled")
+      held = false
+      const again = yield* settled((yield* enable("second")).id)
+      assert.isTrue(again?.enabled)
+      assert.isUndefined(again?.syncError)
+    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
 )
 
 /** As this build reads a version from the Coordinator, one that a later Kunkodo saved too. */

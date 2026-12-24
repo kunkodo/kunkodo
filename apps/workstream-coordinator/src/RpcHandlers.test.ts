@@ -12,6 +12,7 @@ import {
 } from "@kunkodo/protocol"
 import { Duration, Effect, FileSystem, Layer, Redacted, type Schema, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import packageJson from "../package.json" with { type: "json" }
 import { TeamStore } from "./TeamStore.ts"
@@ -85,6 +86,7 @@ describe("Coordinator RPC handlers", () => {
   it.effect("Health on both groups, and Shutdown requests a stop", () =>
     Effect.gen(function* () {
       const { client, manager } = yield* clients
+      const { id: memberId } = yield* (yield* TeamStore).actor({ type: "local" })
       const { id: changeLogId } = yield* ChangeLog
       assert.deepStrictEqual(yield* client.Health(), { ...expected, changeLogId })
       yield* TestClock.adjust(10)
@@ -93,6 +95,7 @@ describe("Coordinator RPC handlers", () => {
         ...expected,
         changeLogId,
         headCursor,
+        memberId,
         time: 10
       })
       assert.strictEqual((yield* client.ReadChanges({ limit: 1 })).changeLogId, changeLogId)
@@ -163,7 +166,7 @@ describe("Coordinator RPC handlers", () => {
       assert.deepStrictEqual(yield* manager.FindSessionWorkstream({ sessionId }), { workstream })
 
       // The connection's name for the Agent Manager, not the payload's.
-      const { workflow } = yield* laptop(
+      const { workflow, version } = yield* laptop(
         manager.WriteWorkflowVersion({
           session: { id: sessionId, turn: 1 },
           agent: "Codex",
@@ -171,6 +174,7 @@ describe("Coordinator RPC handlers", () => {
           idempotencyKey: "workflow"
         })
       )
+      assert.deepStrictEqual(version.member, { id: memberId, name: "Ada" })
       const claimed = ManagerId.make("0f".repeat(16))
       const { subscription } = yield* laptop(
         manager.SubscribeWorkflow({
@@ -184,6 +188,14 @@ describe("Coordinator RPC handlers", () => {
         })
       )
       assert.include(subscription.subscriber, { type: "workflow", managerId: enrolled })
+
+      // The accounts it reports are its member's.
+      const account = { provider: "github", host: "github.com", accountId: "7" } as const
+      yield* laptop(manager.ReportForgeAccounts({ accounts: [{ ...account, login: "ada" }] }))
+      const sql = yield* SqlClient.SqlClient
+      assert.deepStrictEqual(yield* sql`SELECT machine_id, member_id FROM forge_accounts`, [
+        { machine_id: machineId, member_id: memberId }
+      ])
 
       // Refused in the write's own transaction, whatever its socket does.
       yield* client.RevokeMachine({ machineId, idempotencyKey: "revoke" })

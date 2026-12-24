@@ -4,6 +4,7 @@ import {
   EntryId,
   forgeItemRefOf,
   maxTextLength,
+  MemberId,
   SessionId,
   type WorkflowTriggerInput,
   WorkstreamId
@@ -120,6 +121,22 @@ describe("An event's element", () => {
         status: "In Review"
       }),
       `<kunkodo-event kind="forge_state_changed" workstream="${workstreamId}" item="${jira.url}" author="Lead" author-trust="vouched" status="In Review">\n\nopen\n\n</kunkodo-event>`
+    )
+    // A teammate, by the account that their machine reported.
+    assert.include(
+      eventPrompt({
+        ...base,
+        type: "forge_comment_added",
+        body: "Looks right.",
+        commentId: "2",
+        author: {
+          provider: "github",
+          login: "ghopper",
+          trust: "engineer",
+          member: { id: MemberId.make("01a29e15-8a35-7399-a92d-bd877c493736"), name: "Grace <3" }
+        }
+      }),
+      'author="ghopper" author-trust="engineer" author-member="Grace &lt;3">'
     )
     const headSha = "a".repeat(40)
     assert.include(

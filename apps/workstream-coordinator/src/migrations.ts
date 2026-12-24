@@ -533,6 +533,22 @@ export const migrationSteps = {
         PRIMARY KEY (session_id, cursor)
       )
     `
+    // The accounts that each machine's write tokens are for, as it last
+    // reported them (`ReportForgeAccounts`): null is the Coordinator's own.
+    yield* sql`
+      CREATE TABLE forge_accounts (
+        machine_id TEXT REFERENCES machines(id),
+        member_id TEXT NOT NULL REFERENCES members(id),
+        provider TEXT NOT NULL,
+        host TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        login TEXT NOT NULL
+      )
+    `
+    yield* sql`
+      CREATE INDEX forge_accounts_by_account ON forge_accounts (provider, host, account_id)
+    `
+    yield* sql`CREATE INDEX forge_accounts_by_machine ON forge_accounts (machine_id)`
     yield* sql`ALTER TABLE workflow_enablements ADD COLUMN machine_id TEXT REFERENCES machines(id)`
     yield* sql`CREATE INDEX invitations_by_inviter ON invitations (invited_by)`
     yield* sql`CREATE INDEX invitations_by_machine ON invitations (invited_by_machine)`

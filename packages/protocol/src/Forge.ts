@@ -35,9 +35,10 @@ export const forgeItemRefOf = (address: string, sites?: JiraSites): ForgeItemRef
 }
 
 /**
- * How far the forge vouches for an author (0005): `engineer`, the token's own
- * user; `vouched`, an owner, member or collaborator of the repository;
- * `unvouched`, anyone else.
+ * How far an author at a forge is vouched for (team-coordinator 0007):
+ * `engineer`, a member of the Coordinator, by an account that one of their
+ * machines reported, or the account of the Coordinator's own token; `vouched`,
+ * an owner, member or collaborator of the repository; `unvouched`, anyone else.
  */
 export const knownForgeTrust = ["engineer", "vouched", "unvouched"] as const
 export const KnownForgeTrust = Schema.Literals(knownForgeTrust)
@@ -49,6 +50,15 @@ export type ForgeTrust = typeof ForgeTrust.Type
 
 /** A login at a forge: GitHub's are at most 39 characters, Gitea's 40. */
 export const ForgeLogin = Schema.NonEmptyString.check(wellFormed, Schema.isMaxLength(255))
+
+/**
+ * An account's id at its provider, which never becomes another account's as a
+ * login can: GitHub's and Gitea's number, or an Atlassian account id.
+ */
+export const ForgeAccountId = Schema.NonEmptyString.check(
+  Schema.isMaxLength(128),
+  Schema.isPattern(/^[\x21-\x7e]+$/)
+)
 
 /**
  * A pull request's or issue's state. Open when read. A Jira issue is open or

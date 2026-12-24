@@ -3,7 +3,13 @@ import { unknownTypeOrField } from "./Extensible.ts"
 import { WorkflowId } from "./Ids.ts"
 import { DisplayName, Timestamp } from "./Session.ts"
 import { WorkflowDefinition } from "./WorkflowDefinition.ts"
-import { Author, EntrySessionStamp, wellFormed, WorkflowVersionNumber } from "./Workstream.ts"
+import {
+  Author,
+  EntrySessionStamp,
+  NamedMember,
+  wellFormed,
+  WorkflowVersionNumber
+} from "./Workstream.ts"
 
 // The library of workflows, as the Coordinator keeps it (workflows 0002, 0008).
 
@@ -63,12 +69,15 @@ export const savedDefinition = (body: WorkflowBody) =>
  * wrote it and `session` its session and turn, both stamped by the Agent
  * Manager as on an entry: `session.unvouchedEvent` says that the turn held an
  * event from an author nobody vouches for, which the engineer should know
- * before enabling it.
+ * before enabling it. `member` is whose session it was: the member of the
+ * machine it is on (team-coordinator 0007), which a version from before 0.9.0
+ * does not say.
  */
 export const WorkflowVersion = Schema.Struct({
   workflowId: WorkflowId,
   version: WorkflowVersionNumber,
   author: Author,
+  member: Schema.optionalKey(NamedMember),
   session: EntrySessionStamp,
   createdAt: Timestamp,
   body: WorkflowBody

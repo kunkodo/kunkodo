@@ -11,7 +11,7 @@ import {
   type WorkflowTriggerInput
 } from "./AgentEvent.ts"
 import { forgeItemRefOf } from "./Forge.ts"
-import { EntryId, SessionId, UserMessageId, WorkflowRunId, WorkstreamId } from "./Ids.ts"
+import { EntryId, MemberId, SessionId, UserMessageId, WorkflowRunId, WorkstreamId } from "./Ids.ts"
 import { SessionUpdate } from "./SessionUpdate.ts"
 
 const workstreamId = WorkstreamId.make("01a27717-87aa-78f6-b04f-0728457e899e")
@@ -136,6 +136,8 @@ describe("Events for an agent", () => {
       const someone = { provider: "github", login: "someone", trust: "unvouched" } as const
       const nobody = { provider: "gitea", login: null, trust: "unvouched" } as const
       const app = { provider: "github", login: "ci-app", trust: "unvouched" } as const
+      const member = { id: MemberId.make("01a27717-87aa-71ce-9bc3-15f47b72d675"), name: "Grace" }
+      const teammate = { provider: "github", login: "grace", trust: "engineer", member } as const
       const events: ReadonlyArray<ForgeEvent> = [
         { type: "forge_state_changed", workstreamId, item, state: "merged", author: someone },
         { type: "forge_state_changed", workstreamId, item, state: "closed", author: nobody },
@@ -148,7 +150,7 @@ describe("Events for an agent", () => {
           commentUrl: "https://github.com/kunkodo/kunkodo/pull/8#issuecomment-1",
           body: "Looks good."
         },
-        { type: "forge_commits_pushed", workstreamId, item, headSha: "abc1234", author: someone },
+        { type: "forge_commits_pushed", workstreamId, item, headSha: "abc1234", author: teammate },
         {
           type: "forge_checks_changed",
           workstreamId,
@@ -169,6 +171,11 @@ describe("Events for an agent", () => {
         author: { ...someone, trust: "bot" }
       })
       yield* assertRejected(KnownAgentEvent, { ...events[0]!, state: "draft" })
+      // A member is trusted as the engineer, and never less.
+      yield* assertRejected(KnownAgentEvent, {
+        ...comment,
+        author: { ...teammate, trust: "vouched" }
+      })
       // Every outside event has an author (0005); one the forge does not name
       // is unvouched.
       for (const event of events) {

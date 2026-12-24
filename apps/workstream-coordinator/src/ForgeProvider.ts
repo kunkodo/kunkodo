@@ -13,8 +13,8 @@ import { atlassianGateway, connectJira, JiraCloudIdUnknown, jiraWhoAmI } from ".
 /**
  * What a poller needs to read a host: its token and the account it belongs
  * to. At GitHub or a Gitea, the token's own user's id: an author with that id
- * is the engineer (0005), and ids, unlike logins, are never given to another
- * account. At a Jira site, the account id, the email and the cloudId
+ * has `engineer` trust (team-coordinator 0007), and ids, unlike logins, are
+ * never given to another account. At a Jira site, the account id, the email and the cloudId
  * (evidence-pointers-jira 0013).
  */
 export type ForgeAccess = StoredForgeToken
@@ -66,7 +66,7 @@ export interface ForgeIdentity {
 /**
  * Who someone is to a repository, for an author's trust (0005, 0010), on
  * affirmative evidence only: the engineer, when their id is the token's own
- * user's; vouched for, when the repository says they have a role there
+ * user's (the store knows the members' other accounts); vouched for, when the repository says they have a role there
  * (GitHub's `author_association` OWNER, MEMBER or COLLABORATOR, the owner's
  * name, or a collaborator check that answers yes); anyone else, an app's
  * account included, is unvouched.
@@ -114,7 +114,11 @@ export const makeTrust = (options: {
     who: ForgeIdentity,
     association?: string
   ) {
-    return { login: who.login, trust: yield* trustOf(repo, who, association) } satisfies ForgeActor
+    return {
+      login: who.login,
+      trust: yield* trustOf(repo, who, association),
+      ...(who.id === undefined ? {} : { accountId: String(who.id) })
+    } satisfies ForgeActor
   })
 
   return { trustOf, actor, startRound: Effect.sync(() => known.clear()) }

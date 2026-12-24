@@ -5,6 +5,7 @@ import {
   type EntrySessionStamp,
   type IdempotencyKeyReused,
   type InvalidWorkflowDefinition,
+  type NamedMember,
   readWorkflowDefinition,
   type SessionNotOnMachine,
   type StoreError,
@@ -39,6 +40,8 @@ export type WrittenWorkflowVersion = typeof WrittenWorkflowVersion.Type
 export interface NewWorkflowVersion {
   readonly session: EntrySessionStamp
   readonly agent: typeof DisplayName.Type
+  /** Whose machine the session is on, read in the write's transaction. */
+  readonly member?: Effect.Effect<NamedMember, StoreError>
   /** The workflow it is a version of, and the version it is based on; none for a new one. */
   readonly versionOf?: { readonly workflowId: WorkflowId; readonly basedOn: number }
   /** As the agent gave it. */
@@ -203,6 +206,7 @@ export class WorkflowStore extends Context.Service<
                 workflowId: named.value.id
               })
             }
+            const member = input.member === undefined ? undefined : yield* input.member
             const now = yield* Clock.currentTimeMillis
             const workflow: Workflow = {
               id: current?.id ?? (yield* ids.workflowId),
@@ -219,6 +223,7 @@ export class WorkflowStore extends Context.Service<
                   workflowId: workflow.id,
                   version: workflow.latestVersion,
                   author: { type: "agent", name: agent },
+                  ...(member === undefined ? {} : { member }),
                   session,
                   createdAt: now,
                   body: { type: "data", definition }

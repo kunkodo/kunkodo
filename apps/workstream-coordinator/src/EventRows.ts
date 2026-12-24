@@ -19,6 +19,7 @@ import {
   Subscription,
   type SubscriptionId,
   type SubscriptionTarget,
+  type WorkflowId,
   type WorkflowSubscriptionEndReason,
   type EventId,
   anyJiraSite,
@@ -791,6 +792,19 @@ export const makeEventRows = (
       return row === undefined ? undefined : yield* Schema.decodeUnknownEffect(SubscriptionRow)(row)
     }),
     findWorkflowsFollowing,
+    /** What enablements of the workflow follow in the workstream: of one at most. */
+    findLiveOfWorkflow: Effect.fnUntraced(function* (
+      workstreamId: WorkstreamId,
+      workflowId: WorkflowId
+    ) {
+      const live = yield* findLiveOfTarget(workstreamTargetKey(workstreamId))
+      return live.flatMap((row) => {
+        const { subscriber } = row.subscription
+        return subscriber.type === "workflow" && subscriber.workflowId === workflowId
+          ? [{ row, enablementId: subscriber.enablementId }]
+          : []
+      })
+    }),
     /**
      * Has a commit linked by a short sha be the item of its full one, `sha`,
      * which its provider returned, wherever it is linked. Before a reading of

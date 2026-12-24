@@ -4,8 +4,14 @@
 // processes (team-coordinator 0004).
 import { assert, it } from "@effect/vitest"
 import { createClient } from "@kunkodo/client"
-import type { EntryId, SessionId, WorkstreamId } from "@kunkodo/protocol"
-import { Effect, type Scope, Stream } from "effect"
+import {
+  type EnablementId,
+  type EntryId,
+  makeLink,
+  type SessionId,
+  type WorkstreamId
+} from "@kunkodo/protocol"
+import { Effect, Redacted, type Scope, Stream } from "effect"
 import { readdirSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { text } from "../src/test/TestManager.ts"
@@ -23,6 +29,15 @@ import {
   until,
   urlOf
 } from "./support/BuiltServer.ts"
+import {
+  forgeToken,
+  forgeWriteToken,
+  githubIssue,
+  openFakeForge,
+  teammate,
+  teammateWriteToken,
+  writer
+} from "./support/FakeForge.ts"
 import { inPlace, type Place } from "./support/Place.ts"
 
 const e2e = <E>(name: string, test: (place: Place) => Effect.Effect<void, E, Scope.Scope>) =>
@@ -369,6 +384,180 @@ e2e("replays and follows a teammate's transcript through their Coordinator", (pl
     assert.deepStrictEqual(
       retained.updates.map(({ cut: _cut, ...update }) => update),
       offline
+    )
+  })
+)
+
+it.live("runs a workflow on a teammate's comment, and never on its enabler's own", () =>
+  Effect.gen(function* () {
+    const forge = yield* openFakeForge
+    yield* inPlace(
+      "teammates",
+      (place) =>
+        Effect.gen(function* () {
+          const running = yield* place.startCoordinator
+          const coordinator = yield* connectCoordinator(running)
+          const credential = yield* enrolMachine(running, coordinator, "Laptop", "Grace")
+          const { members } = yield* coordinator.ListMembers({})
+          const grace = members.find(({ name }) => name === "Grace")!
+          const enabler = members.find(({ id }) => id !== grace.id)!
+          const named = ({ id, name }: typeof grace) => ({ id, name })
+
+          const own = yield* connect(yield* place.start)
+          const laptop = yield* connect(yield* place.startOnMachine("laptop", credential))
+          const github = { provider: "github", host: "github.com" } as const
+          yield* coordinator.SetForgeToken({ ...github, token: Redacted.make(forgeToken) })
+          yield* own.SetForgeWriteToken({ ...github, token: Redacted.make(forgeWriteToken) })
+          yield* laptop.SetForgeWriteToken({ ...github, token: Redacted.make(teammateWriteToken) })
+
+          const { workstream } = yield* coordinator.CreateWorkstream({
+            title: "Answer the issue",
+            links: [makeLink({ target: githubIssue.url })],
+            idempotencyKey: "answer"
+          })
+          const project = { name: "project", path: place.repository.path }
+          const { id: projectId } = yield* own.RegisterProject(project)
+          const onLaptop = yield* laptop.RegisterProject(project)
+          const session = { projectId, agent: "codex", checkout: "shared" } as const
+          const follower = yield* own.CreateSession(session)
+          yield* coordinator.AttachSession({
+            sessionId: follower.id,
+            workstreamId: workstream.id,
+            idempotencyKey: "attach"
+          })
+          yield* coordinator.Subscribe({
+            sessionId: follower.id,
+            target: { type: "forge_item", workstreamId: workstream.id, url: githubIssue.url },
+            idempotencyKey: "follow"
+          })
+
+          /** The authors of the last `count` comments that were events of the type, once so many were. */
+          const authors = Effect.fnUntraced(function* (
+            type: "event" | "workflow_event",
+            count: number
+          ) {
+            while (true) {
+              const { changes } = yield* coordinator.ReadChanges({ limit: 1000 })
+              const records = new Map(
+                changes.flatMap(({ change }) =>
+                  change.type === type && change.record.event.type === "forge_comment_added"
+                    ? [[change.record.id, change.record] as const]
+                    : []
+                )
+              )
+              const settled = [...records.values()].filter(
+                ({ delivery }) => delivery.type !== "pending"
+              )
+              if (settled.length >= count)
+                return settled.slice(-count).map(({ event, delivery }) => {
+                  assert(event.type === "forge_comment_added")
+                  const { login, trust, member } = event.author
+                  return {
+                    login,
+                    trust,
+                    member,
+                    delivery: delivery.type === "undelivered" ? delivery.reason : delivery.type
+                  }
+                })
+              yield* Effect.sleep("100 millis")
+            }
+          })
+          const byLogin = (found: Effect.Success<ReturnType<typeof authors>>) =>
+            found.toSorted((a, b) => String(a.login).localeCompare(String(b.login)))
+          const bothComment = Effect.sync(() => {
+            for (const account of [teammate, writer])
+              forge.comment({ ...account, association: "NONE" }, `${account.login} was here.`)
+          })
+          const asMembers = [
+            { login: teammate.login, trust: "engineer", member: named(grace) },
+            { login: writer.login, trust: "engineer", member: named(enabler) }
+          ] as const
+
+          // Until both machines' accounts are known, which nothing else shows. The
+          // session is told of both, its own engineer's too.
+          for (let count = 2; ; count += 2) {
+            yield* bothComment
+            const heard = byLogin((yield* authors("event", count)).slice(-2))
+            if (heard.some(({ member }) => member === undefined)) continue
+            assert.deepStrictEqual<unknown>(
+              heard,
+              asMembers.map((author) => ({ ...author, delivery: "delivered" }))
+            )
+            break
+          }
+          // Not the workflow's news: it is enabled after them.
+          yield* bothComment
+
+          const author = yield* own.CreateSession({ ...session, mode: "full-access" })
+          const definition = {
+            trigger: { type: "event", kinds: ["forge_comment_added"] },
+            steps: [
+              {
+                id: "answer",
+                type: "agent",
+                agent: "codex",
+                mode: "workspace",
+                prompt: "say On it.",
+                session: "new"
+              }
+            ]
+          }
+          yield* own.PromptSession({
+            sessionId: author.id,
+            prompt: text(`mcp write_workflow ${JSON.stringify({ name: "Answer", definition })}`)
+          })
+          const said = textOf(yield* follow(own, author.id, 0, isEnd))
+          assert.notMatch(said, /^error:/)
+          const { workflowId, version } = JSON.parse(said)
+          const library = yield* coordinator.GetWorkflow({ workflowId })
+          assert.deepStrictEqual(library.version.member, named(enabler))
+
+          /** Has a machine enable the workflow, and waits for the Coordinator's word on it. */
+          const enable = Effect.fnUntraced(function* (client: Client, inProject: typeof projectId) {
+            const { enablement } = yield* client.EnableWorkflow({
+              workflowId,
+              version,
+              projectId: inProject,
+              workstreamId: workstream.id,
+              idempotencyKey: "enable"
+            })
+            const find = (id: EnablementId) =>
+              Effect.map(client.ListWorkflowEnablements({}), ({ enablements }) =>
+                enablements.find((found) => found.id === id && !found.syncing)
+              )
+            while (true) {
+              const settled = yield* find(enablement.id)
+              if (settled !== undefined) return settled
+              yield* Effect.sleep("50 millis")
+            }
+          })
+          assert.isUndefined((yield* enable(own, projectId)).syncError)
+          // One event would run it on both machines.
+          const refused = yield* enable(laptop, onLaptop.id)
+          assert.include(refused.syncError, `${enabler.name} has it enabled`)
+
+          yield* bothComment
+          assert.deepStrictEqual<unknown>(byLogin(yield* authors("workflow_event", 2)), [
+            { ...asMembers[0], delivery: "delivered" },
+            { ...asMembers[1], delivery: "own_write" }
+          ])
+          const { runs } = yield* own.ListWorkflowRuns({})
+          assert.deepStrictEqual(
+            runs.map(({ run: { trigger } }) =>
+              trigger.type === "event" && trigger.event.type === "forge_comment_added"
+                ? trigger.event.author.member
+                : undefined
+            ),
+            [named(grace)]
+          )
+          assert.deepStrictEqual((yield* laptop.ListWorkflowRuns({})).runs, [])
+        }),
+      {
+        environment: {
+          KUNKODO_FORGE_LOOPBACK_ORIGINS: JSON.stringify({ "github.com": forge.origin }),
+          KUNKODO_FORGE_POLL_INTERVAL: "10 seconds"
+        }
+      }
     )
   })
 )

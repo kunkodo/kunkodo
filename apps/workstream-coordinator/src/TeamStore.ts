@@ -4,6 +4,7 @@ import {
   type AgentName,
   ChangeCursor,
   type Enrollment,
+  type ForgeAccount,
   type IdempotencyKey,
   Invitation,
   type InvitationId,
@@ -413,7 +414,22 @@ const makeTeamStore = Effect.gen(function* () {
       })
     )
 
+  // Whole, so an account whose write token is gone goes with it. Nothing of it
+  // is in the change log: an event names the member it is of.
+  const reportForgeAccounts = (principal: Principal, accounts: ReadonlyArray<ForgeAccount>) =>
+    unkeyed(
+      "reportForgeAccounts",
+      Effect.gen(function* () {
+        const { id: memberId } = yield* findActor(principal)
+        const machine = machineOf(principal)
+        yield* rows.forgetForgeAccounts(machine)
+        for (const account of accounts)
+          yield* rows.keepForgeAccount({ ...account, machine, memberId })
+      })
+    ).pipe(Effect.catchTags(teamFailures("reportForgeAccounts")))
+
   return {
+    reportForgeAccounts,
     initialize,
     enroll,
     list,

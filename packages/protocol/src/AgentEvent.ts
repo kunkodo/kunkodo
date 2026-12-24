@@ -19,6 +19,7 @@ import {
   ForgeProvider,
   Markdown,
   maxLinkTargetLength,
+  NamedMember,
   NonEmptyMarkdown,
   wellFormed
 } from "./Workstream.ts"
@@ -76,17 +77,29 @@ export type DecisionEvent = typeof DecisionEvent.Type
  * forge vouches for them on that repository. Every outside event has one. A
  * login is null only when the forge names no one, and then the author is
  * `unvouched`.
+ *
+ * `member` is who that is among the Coordinator's members, whose trust is
+ * `engineer` (team-coordinator 0007). An `engineer` without one is the account
+ * of the Coordinator's own token, which no machine reported as its member's;
+ * Coordinators before 0.9.0 name no one.
  */
 const forgeAuthor = <Trust extends Schema.Top>(trust: Trust) =>
-  Schema.Struct({ provider: ForgeProvider, login: Schema.NullOr(ForgeLogin), trust })
+  Schema.Struct({
+    provider: ForgeProvider,
+    login: Schema.NullOr(ForgeLogin),
+    trust,
+    member: Schema.optionalKey(NamedMember)
+  })
 
 /** The author of an outside event, as the Coordinator records it. */
 export const ForgeAuthor = forgeAuthor(KnownForgeTrust).check(
-  Schema.makeFilter(({ login, trust }) =>
-    login !== null || trust === "unvouched"
-      ? undefined
-      : { path: ["trust"], issue: "An author the forge does not name is unvouched" }
-  )
+  Schema.makeFilter(({ login, trust, member }) => {
+    if (login === null && trust !== "unvouched")
+      return { path: ["trust"], issue: "An author the forge does not name is unvouched" }
+    return member !== undefined && trust !== "engineer"
+      ? { path: ["trust"], issue: "A member is trusted as the engineer" }
+      : undefined
+  })
 )
 export type ForgeAuthor = typeof ForgeAuthor.Type
 
