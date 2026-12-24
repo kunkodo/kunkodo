@@ -1,6 +1,7 @@
 import { Effect, Redacted, Result, Schema } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { Base64Url } from "effect/encoding"
+import type { MachineId } from "./Ids.ts"
 
 /**
  * How a client and the Agent Manager show each other that they may talk
@@ -42,6 +43,9 @@ export const rpcSubprotocol = "kunkodo.rpc"
 export const challengePath = "/access/challenge"
 export const challengeParameter = "client"
 export const accessServiceParameter = "service"
+export const machineParameter = "machine"
+/** Identifies the Coordinator’s refusal of an enrolled-machine challenge. */
+export const machineRefusedHeader = "kunkodo-machine-refused"
 
 export type AccessService = "agent-manager" | "workstream-coordinator"
 
@@ -94,7 +98,8 @@ export const authorityOf = (url: string): string => new URL(url).host
 export const challengeUrl = (
   service: AccessService,
   rpcUrl: string,
-  clientNonce: string
+  clientNonce: string,
+  machineId?: MachineId
 ): string => {
   const url = new URL(rpcUrl)
   const scheme = url.protocol === "wss:" ? "https:" : "http:"
@@ -102,6 +107,7 @@ export const challengeUrl = (
     [challengeParameter]: clientNonce,
     [accessServiceParameter]: service
   })
+  if (machineId !== undefined) query.set(machineParameter, machineId)
   return `${scheme}//${url.host}${challengePath}?${query}`
 }
 

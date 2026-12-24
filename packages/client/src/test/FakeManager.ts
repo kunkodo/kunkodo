@@ -68,6 +68,7 @@ export const fakeLayer = Effect.fn("fakeLayer")(function* (
     DisableWorkflow: unused,
     ChooseWorkflowVersion: unused,
     ListWorkflowEnablements: unused,
+    ListSoloWorkflowExportPins: unused,
     StartWorkflowRun: unused,
     CancelWorkflowRun: unused,
     SetForgeWriteToken: unused,

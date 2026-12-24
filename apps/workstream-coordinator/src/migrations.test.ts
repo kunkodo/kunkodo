@@ -1,6 +1,8 @@
 import { assert, layer } from "@effect/vitest"
 import {
   Change,
+  ChangeCursor,
+  ChangeLogId,
   EnablementId,
   Entry,
   EntryId,
@@ -10,15 +12,15 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Layer, Schema, Stream } from "effect"
-import { Migrator, SqlClient, SqlSchema } from "effect/sql"
+import { SqlClient, SqlSchema } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
 import { EventStore } from "./EventStore.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { migrationSteps, runMigrations } from "./migrations.ts"
+import { runMigrations } from "./migrations.ts"
 import { StoresLive } from "./Stores.ts"
 import { dialects } from "./test/Dialects.ts"
-import { workflowDefinition } from "./test/TestStores.ts"
+import { managed, runMigrationsThrough, workflowDefinition } from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -33,6 +35,7 @@ const forgeLink = (target: string) => ({
   forge: { provider: "github", repo: "a/b", number: 1 }
 })
 
+const sessionAt = (n: number) => SessionId.make(`01a28d6d-51b4-7691-9683-4d6a4c07cf5${n}`)
 const pullAt = (n: number) => `https://github.com/a/b/pull/${n}`
 const issueUrl = (n: number) => `https://github.com/a/b/issues/${n}`
 const issueLink = (target: string, forge: object) => ({ kind: "issue", target, forge })
@@ -44,10 +47,7 @@ for (const [name, client] of dialects) {
   layer(client, { buildPerTest: true })(name, (it) => {
     it.effect("upgrades a Coordinator on migration 0001 and applies each migration once", () =>
       Effect.gen(function* () {
-        const runV1 = Migrator.make({})({
-          loader: Migrator.fromRecord({ "0001_workstreams": migrationSteps["0001_workstreams"] })
-        })
-        assert.deepStrictEqual(yield* runV1, [[1, "workstreams"]])
+        assert.deepStrictEqual(yield* runMigrationsThrough(1), [[1, "workstreams"]])
         const sql = yield* SqlClient.SqlClient
         yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
         assert.deepStrictEqual(yield* runMigrations, [
@@ -55,7 +55,8 @@ for (const [name, client] of dialects) {
           [3, "checker_sessions"],
           [4, "events"],
           [5, "entry_indexes"],
-          [6, "workflows"]
+          [6, "workflows"],
+          [7, "team_coordinator"]
         ])
         const applied = SqlSchema.findAll({
           Request: Schema.Void,
@@ -69,7 +70,8 @@ for (const [name, client] of dialects) {
           { migration_id: 3, name: "checker_sessions" },
           { migration_id: 4, name: "events" },
           { migration_id: 5, name: "entry_indexes" },
-          { migration_id: 6, name: "workflows" }
+          { migration_id: 6, name: "workflows" },
+          { migration_id: 7, name: "team_coordinator" }
         ])
         const cursors = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -84,10 +86,7 @@ for (const [name, client] of dialects) {
 
     it.effect("fills in each session's last detach from the change log", () =>
       Effect.gen(function* () {
-        const first = Migrator.make({})({
-          loader: Migrator.fromRecord({ "0001_workstreams": migrationSteps["0001_workstreams"] })
-        })
-        yield* first
+        yield* runMigrationsThrough(1)
         const sql = yield* SqlClient.SqlClient
         const change = (cursor: number, json: object) =>
           sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${cursor}, ${cursor * 10}, ${JSON.stringify(json)})`
@@ -106,7 +105,8 @@ for (const [name, client] of dialects) {
           [3, "checker_sessions"],
           [4, "events"],
           [5, "entry_indexes"],
-          [6, "workflows"]
+          [6, "workflows"],
+          [7, "team_coordinator"]
         ])
         const rows = yield* SqlSchema.findAll({
           Request: Schema.Void,
@@ -123,14 +123,7 @@ for (const [name, client] of dialects) {
 
     it.effect("has each agent session follow its decisions from before subscriptions", () =>
       Effect.gen(function* () {
-        const upTo3 = Migrator.make({})({
-          loader: Migrator.fromRecord({
-            "0001_workstreams": migrationSteps["0001_workstreams"],
-            "0002_session_detachments": migrationSteps["0002_session_detachments"],
-            "0003_checker_sessions": migrationSteps["0003_checker_sessions"]
-          })
-        })
-        yield* upTo3
+        yield* runMigrationsThrough(3)
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
         const sessionId = SessionId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf35")
@@ -230,7 +223,7 @@ for (const [name, client] of dialects) {
           })
           const store = yield* WorkstreamStore
           const disputed = yield* store.writeEntry(
-            { scope: { client: true }, key: "dispute" },
+            { scope: { client: true }, machine: null, key: "dispute" },
             {
               workstreamId,
               author: { type: "person", name: "Ada" },
@@ -250,8 +243,7 @@ for (const [name, client] of dialects) {
 
     it.effect("keeps the items each earlier decision links, and polls no superseded one", () =>
       Effect.gen(function* () {
-        const { "0005_entry_indexes": _5, "0006_workflows": _6, ...before } = migrationSteps
-        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        yield* runMigrationsThrough(4)
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
         yield* sql`
@@ -310,7 +302,8 @@ for (const [name, client] of dialects) {
         `
         assert.deepStrictEqual(yield* runMigrations, [
           [5, "entry_indexes"],
-          [6, "workflows"]
+          [6, "workflows"],
+          [7, "team_coordinator"]
         ])
 
         const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
@@ -327,8 +320,7 @@ for (const [name, client] of dialects) {
 
     it.effect("keeps the events of before workflows, each its session's, and what is linked", () =>
       Effect.gen(function* () {
-        const { "0006_workflows": _, ...before } = migrationSteps
-        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        yield* runMigrationsThrough(5)
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
         const sessionId = SessionId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf35")
@@ -365,7 +357,10 @@ for (const [name, client] of dialects) {
           INSERT INTO events (id, session_id, delivery, record_json, created_cursor, cursor)
           VALUES (${eventId}, ${sessionId}, 'pending', ${JSON.stringify(record)}, 1, 1)
         `
-        assert.deepStrictEqual(yield* runMigrations, [[6, "workflows"]])
+        assert.deepStrictEqual(yield* runMigrations, [
+          [6, "workflows"],
+          [7, "team_coordinator"]
+        ])
 
         const rows = SqlSchema.findAll({
           Request: Schema.Void,
@@ -380,9 +375,11 @@ for (const [name, client] of dialects) {
         const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
         yield* Effect.gen(function* () {
           const events = yield* EventStore
-          const [pending] = yield* events.pendingEvents().pipe(Stream.take(1), Stream.runCollect)
+          const [pending] = yield* events
+            .pendingEvents({ machine: null })
+            .pipe(Stream.take(1), Stream.runCollect)
           assert.deepStrictEqual(pending?.record.subscriber, { type: "session", sessionId })
-          const reported = yield* events.reportDelivery("report", {
+          const reported = yield* events.reportDelivery(managed("report"), {
             sessionId,
             eventId,
             outcome: { type: "delivered" }
@@ -392,12 +389,82 @@ for (const [name, client] of dialects) {
       })
     )
 
+    it.effect(
+      "keeps every session and enablement known before for the Coordinator's own machine",
+      () =>
+        Effect.gen(function* () {
+          yield* runMigrationsThrough(6)
+          const sql = yield* SqlClient.SqlClient
+          const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
+          yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES (${workstreamId}, 'Before', '', 'active', '[]', 1, 1)
+        `
+          yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
+          // One known by each of the records that name a session, and one by all.
+          yield* sql`
+          INSERT INTO session_attachments (session_id, workstream_id, attached_at, cursor)
+          VALUES (${sessionAt(0)}, ${workstreamId}, 1, 1), (${sessionAt(1)}, ${workstreamId}, 1, 1)
+        `
+          yield* sql`
+          INSERT INTO session_detachments (session_id, detached_at, cursor)
+          VALUES (${sessionAt(0)}, 1, 1), (${sessionAt(2)}, 1, 1)
+        `
+          yield* sql`
+          INSERT INTO session_closures (session_id, closed_at)
+          VALUES (${sessionAt(0)}, 1), (${sessionAt(3)}, 1)
+        `
+          yield* sql`
+          INSERT INTO checker_sessions (session_id) VALUES (${sessionAt(0)}), (${sessionAt(4)})
+        `
+          for (const n of [0, 5]) {
+            yield* sql`
+            INSERT INTO subscriptions (id, subscriber_key, target_key, subscription_json, cursor)
+            VALUES (${`subscription-${n}`}, ${`session:${sessionAt(n)}`}, 'decision:x', '{}', 1)
+          `
+          }
+          yield* sql`
+          INSERT INTO events (id, subscriber_key, delivery, record_json, created_cursor, cursor)
+          VALUES ('event', ${`session:${sessionAt(6)}`}, 'delivered', '{}', 1, 1)
+        `
+          for (const scope of [`session:${sessionAt(0)}`, `session:${sessionAt(7)}`, "client"]) {
+            yield* sql`
+            INSERT INTO idempotency_keys (scope, idempotency_key, operation, response_json)
+            VALUES (${scope}, 'key', 'WriteSessionEntry', '{}')
+          `
+          }
+          yield* sql`
+          INSERT INTO workflow_enablements
+            (enablement_id, manager_id, workflow_id, revision, kinds_json)
+          VALUES ('enablement', 'manager', 'workflow', 1, '[]')
+        `
+          yield* runMigrations
+          const Owned = Schema.Struct({ id: Schema.String, machine: Schema.Null })
+          const owned = SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Owned,
+            execute: () =>
+              sql`SELECT session_id AS id, machine_id AS machine FROM session_machines ORDER BY session_id`
+          })
+          assert.deepStrictEqual(
+            (yield* owned(undefined)).map(({ id }) => id),
+            Array.from({ length: 8 }, (_, n) => sessionAt(n))
+          )
+          const enabled = SqlSchema.findAll({
+            Request: Schema.Void,
+            Result: Owned,
+            execute: () =>
+              sql`SELECT enablement_id AS id, machine_id AS machine FROM workflow_enablements`
+          })
+          assert.deepStrictEqual(yield* enabled(undefined), [{ id: "enablement", machine: null }])
+        })
+    )
+
     // A custom Jira site is known only from its token, which the migration does
     // not have: what each link was read as is stored with it.
     it.effect("keeps each item linked before as the provider it was read as", () =>
       Effect.gen(function* () {
-        const { "0006_workflows": _, ...before } = migrationSteps
-        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        yield* runMigrationsThrough(5)
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
         const jira = { provider: "jira", repo: "OPS", number: 4 }
@@ -428,12 +495,12 @@ for (const [name, client] of dialects) {
         const stores = yield* Layer.build(StoresLive.pipe(Layer.provide(JiraSites.layer)))
         yield* Effect.gen(function* () {
           const events = yield* EventStore
-          const { workflow } = yield* (yield* WorkflowStore).writeVersion("write", {
+          const { workflow } = yield* (yield* WorkflowStore).writeVersion(managed("write"), {
             session: { id: SessionId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf35"), turn: 1 },
             agent: "Claude",
             definition: workflowDefinition("Answer")
           })
-          yield* events.subscribeWorkflow("follow", {
+          yield* events.subscribeWorkflow(managed("follow"), {
             managerId: ManagerId.make("manager"),
             enablementId: EnablementId.make("01a28d6d-51b4-7691-9683-4d6a4c07cf38"),
             workflowId: workflow.id,
@@ -449,8 +516,7 @@ for (const [name, client] of dialects) {
 
     it.effect("has what a standing decision links and a session opened be its workstream's", () =>
       Effect.gen(function* () {
-        const { "0006_workflows": _, ...before } = migrationSteps
-        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        yield* runMigrationsThrough(5)
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
         const turn = { id: "01a28d6d-51b4-7691-9683-4d6a4c07cf35", turn: 1 }
@@ -514,8 +580,7 @@ for (const [name, client] of dialects) {
 
     it.effect("keeps an item linked by several addresses as one", () =>
       Effect.gen(function* () {
-        const { "0006_workflows": _, ...before } = migrationSteps
-        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        yield* runMigrationsThrough(5)
         const sql = yield* SqlClient.SqlClient
         const links = [forgeLink("https://www.github.com/A/b/pull/1/files")]
         yield* sql`
@@ -544,8 +609,7 @@ for (const [name, client] of dialects) {
     // whichever links came first.
     it.effect("keeps a pull request and an issue of one number apart", () =>
       Effect.gen(function* () {
-        const { "0006_workflows": _, ...before } = migrationSteps
-        yield* Migrator.make({})({ loader: Migrator.fromRecord(before) })
+        yield* runMigrationsThrough(5)
         const sql = yield* SqlClient.SqlClient
         const workstreamId = WorkstreamId.make("01a28c92-e3d4-75c9-ad5b-5d05d75f3805")
         const turn = { id: "01a28d6d-51b4-7691-9683-4d6a4c07cf35", turn: 1 }
@@ -622,6 +686,96 @@ for (const [name, client] of dialects) {
         ]) {
           const error = yield* Effect.flip(statement)
           assert.match(String(error.reason.cause), /rows are never changed/)
+        }
+      })
+    )
+
+    it.effect("names its change log once, for good", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const ids = SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ id: ChangeLogId }),
+          execute: () => sql`SELECT id FROM change_log`
+        })
+        yield* runMigrations
+        const made = yield* ids(undefined)
+        assert.strictEqual(made.length, 1)
+        yield* runMigrations
+        assert.deepStrictEqual(yield* ids(undefined), made)
+        const { id } = yield* ChangeLog.pipe(Effect.provide(ChangeLog.layer))
+        assert.strictEqual(id, made[0]?.id)
+      })
+    )
+
+    it.effect("keeps every row while its cursors grow past 32 bits", () =>
+      Effect.gen(function* () {
+        yield* runMigrationsThrough(6)
+        const sql = yield* SqlClient.SqlClient
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (1, 1, '{}')`
+        yield* sql`
+          INSERT INTO workstreams (id, title, brief, stage, links_json, created_at, updated_at)
+          VALUES ('w', 't', '', 'active', '[]', 1, 1)
+        `
+        yield* sql`
+          INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+          VALUES ('e', 'w', 'note', 1, '{}')
+        `
+        assert.deepStrictEqual(yield* runMigrations, [[7, "team_coordinator"]])
+
+        // In every table whose rows name a change.
+        const large = 2 ** 40
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${large}, 1, '{}')`
+        yield* sql`
+          INSERT INTO entries (id, workstream_id, kind, cursor, entry_json)
+          VALUES ('f', 'w', 'note', ${large}, '{}')
+        `
+        yield* sql`
+          INSERT INTO session_attachments (session_id, workstream_id, attached_at, cursor)
+          VALUES ('s', 'w', 1, ${large})
+        `
+        yield* sql`
+          INSERT INTO session_detachments (session_id, detached_at, cursor) VALUES ('s', 1, ${large})
+        `
+        yield* sql`
+          INSERT INTO subscriptions (id, subscriber_key, target_key, subscription_json, cursor)
+          VALUES ('u', 'session:s', 'decision:e', '{}', ${large})
+        `
+        yield* sql`
+          INSERT INTO events (id, subscriber_key, delivery, record_json, created_cursor, cursor)
+          VALUES ('v', 'session:s', 'pending', '{}', ${large}, ${large})
+        `
+        yield* sql`
+          INSERT INTO forge_items (url, metadata_json, version, fetched_at, cursor)
+          VALUES ('i', '{}', 1, 1, ${large})
+        `
+        yield* sql`
+          INSERT INTO workflows (id, name, name_key, latest_version, created_at, updated_at)
+          VALUES ('l', 'N', 'n', 1, 1, 1)
+        `
+        yield* sql`
+          INSERT INTO workflow_versions (workflow_id, version, version_json, cursor)
+          VALUES ('l', 1, '{}', ${large})
+        `
+        const entries = yield* SqlSchema.findAll({
+          Request: Schema.Void,
+          Result: Schema.Struct({ id: Schema.String, cursor: ChangeCursor }),
+          execute: () => sql`SELECT id, cursor FROM entries ORDER BY cursor`
+        })(undefined)
+        assert.deepStrictEqual(entries, [
+          { id: "e", cursor: 1 },
+          { id: "f", cursor: large }
+        ])
+        // Still never changed, and still only a change's.
+        for (const statement of [
+          sql`UPDATE entries SET entry_json = '[]'`,
+          sql`UPDATE changes SET cursor = 2 WHERE cursor = 1`,
+          sql`
+            INSERT INTO session_detachments (session_id, detached_at, cursor)
+            VALUES ('t', 1, ${large + 1})
+          `
+        ]) {
+          assert.strictEqual((yield* Effect.flip(statement))._tag, "SqlError")
         }
       })
     )

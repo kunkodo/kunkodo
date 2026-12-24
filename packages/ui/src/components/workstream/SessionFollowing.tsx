@@ -13,6 +13,7 @@ import { type FormEvent, type ReactNode, useEffect, useId, useMemo, useRef, useS
 import { useDraft } from "../../AppMemory.tsx"
 import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
 import { useForgeItemRecogniser, useForgeItems } from "../../hooks/useForge.ts"
+import { useTeammate } from "../../hooks/useTeam.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import {
   useCoordinator,
@@ -134,6 +135,7 @@ function SubscriptionItem({
     shows: (answer) =>
       (coordinator.subscriptions.get(answer.subscription.id)?.cursor ?? 0) >= answer.cursor
   })
+  const teammate = useTeammate()(row.createdBy)
   const busy = removing || action.sending
   // Answered and not shown by the feed yet: sending it again would change nothing.
   const awaitingFeed = action.state?.status === "unconfirmed"
@@ -145,7 +147,11 @@ function SubscriptionItem({
           <span className="text-muted-foreground">in {elsewhere}</span>
         )}
         <span className="text-muted-foreground">
-          {row.createdBy.type === "person" ? "· followed on your word" : "· followed by the agent"}
+          {row.createdBy.type !== "person"
+            ? "· followed by the agent"
+            : teammate === undefined
+              ? "· followed on your word"
+              : `· followed on ${teammate}'s word`}
         </span>
         <span className="ml-auto">
           {/* One button throughout, so that the keyboard stays on it. */}

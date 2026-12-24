@@ -2,6 +2,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import {
   type AgentEvent,
+  ChangeLogId,
   type DeliveryOutcome,
   EnablementId,
   EntryId,
@@ -11,11 +12,12 @@ import {
   forgeItemRefOf,
   ManagerId,
   SessionId,
+  SessionNotOnMachine,
   StoreError,
   WorkflowId,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Fiber, Queue, Stream } from "effect"
+import { Effect, Fiber, Option, Queue, Stream } from "effect"
 import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import { eventTrustRule } from "./AgentMcp.ts"
@@ -39,6 +41,10 @@ const comment = {
   commentId: "1",
   body: "Consider the change."
 } as const
+
+/** Where the sessions' reader is in the log, by default the one with no identity of a fake. */
+const cursorIn = (store: typeof CoordinatorEventStore.Service, logId = "") =>
+  Effect.map(store.cursor("sessions", logId), Option.getOrUndefined)
 
 const event = (
   cursor: number,
@@ -101,7 +107,7 @@ it.effect(
           cursor: 2,
           outcome: { type: "delivered" }
         })
-        assert.strictEqual(yield* store.cursor, 1)
+        assert.strictEqual(yield* cursorIn(store), 1)
         assert.strictEqual(agent.turns.length, 1)
         assert.deepStrictEqual(yield* tokens.decisionTurn(id), { turn: 1, unvouchedEvent: false })
 
@@ -138,7 +144,7 @@ it.effect(
         yield* manager.prompt(id, text("plain"))
         yield* agent.nextTurn
         assert.deepStrictEqual(yield* tokens.decisionTurn(id), { turn: 4, unvouchedEvent: false })
-        assert.strictEqual(yield* store.cursor, 3)
+        assert.strictEqual(yield* cursorIn(store), 3)
       }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
 
       yield* Effect.gen(function* () {
@@ -195,7 +201,7 @@ it.effect(
         yield* TestClock.adjust("1 second")
         assert.strictEqual(yield* Queue.take(closeCalls), id)
         yield* quiet
-        assert.strictEqual(yield* (yield* CoordinatorEventStore).cursor, 1)
+        assert.strictEqual(yield* cursorIn(yield* CoordinatorEventStore), 1)
       }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer))
 )
@@ -313,7 +319,7 @@ it.effect(
         ])
         yield* quiet
         assert.deepStrictEqual(asked, [undefined])
-        assert.strictEqual(yield* store.cursor, 4)
+        assert.strictEqual(yield* cursorIn(store), 4)
         assert.strictEqual(yield* Queue.take(reported), final.record.id)
         assert.strictEqual(yield* Queue.size(reported), 0)
         const run = yield* driver.nextSession
@@ -388,7 +394,7 @@ it.effect("waits for a close to commit before reporting its event undelivered", 
       yield* Queue.offer(incoming, pending)
       yield* quiet
       assert.strictEqual(yield* Queue.size(reports), 0)
-      assert.strictEqual(yield* store.cursor, 0)
+      assert.strictEqual(yield* cursorIn(store), 0)
       agent.emit({ type: "turn_ended", stopReason: "cancelled" })
       assert.isDefined((yield* Fiber.join(closing)).closedAt)
       yield* TestClock.adjust("1 second")
@@ -439,6 +445,162 @@ it.effect("remembers which closures were confirmed across reconnects and restart
   }).pipe(Effect.provide(NodeServices.layer))
 )
 
+it.effect("reads each change log from its own cursor, and reports closures to each", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    const [first, second] = [
+      ChangeLogId.make("01a28d6d-51b4-7691-9683-00000000001a"),
+      ChangeLogId.make("01a28d6d-51b4-7691-9683-00000000001b")
+    ]
+    const disconnect = yield* Queue.unbounded<void>()
+    const reports: Array<readonly [ChangeLogId, SessionId]> = []
+    const asked: Array<readonly [ChangeLogId, number]> = []
+    const delivered: Array<EventId> = []
+    // What the Coordinator at the address has, which changes under the reader.
+    let log: { id: ChangeLogId; headCursor: number; events: ReadonlyArray<EventEnvelope> } = {
+      id: first,
+      headCursor: 50,
+      events: []
+    }
+    const coordinator = fakeCoordinator(undefined, {
+      Health: () =>
+        Effect.sync(() => ({
+          status: "ok",
+          version: "0.9.0",
+          changeLogId: log.id,
+          headCursor: log.headCursor,
+          time: 1
+        })),
+      Events: ({ afterCursor = 0 }) => {
+        asked.push([log.id, afterCursor])
+        return Stream.concat(
+          Stream.fromIterable(log.events.filter(({ cursor }) => cursor > afterCursor)),
+          Stream.unwrap(Effect.as(Queue.take(disconnect), Stream.empty))
+        )
+      },
+      EndSessionSubscriptions: ({ sessionId }) =>
+        Effect.sync(() => {
+          reports.push([log.id, sessionId])
+          return { subscriptions: [], cursor: null }
+        }),
+      ReportEventDelivery: ({ sessionId, eventId, outcome }) =>
+        Effect.sync(() => {
+          delivered.push(eventId)
+          return {
+            record: { ...event(1, sessionId).record, delivery: { ...outcome, at: 100 } },
+            cursor: log.headCursor
+          }
+        })
+    })
+    yield* Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const store = yield* CoordinatorEventStore
+      const { id: closed } = yield* newSession()
+      yield* manager.close(closed)
+      const { id } = yield* newSession()
+      const reconnected = Effect.gen(function* () {
+        yield* Queue.offer(disconnect, undefined)
+        yield* TestClock.adjust("1 second")
+        yield* quiet
+      })
+      log = { ...log, events: [event(40, id)] }
+      yield* reconnected
+      assert.strictEqual(yield* cursorIn(store, first), 40)
+
+      // Another Coordinator, or this one's database made anew: its log is short.
+      const other = event(3, id)
+      log = { id: second, headCursor: 5, events: [other] }
+      yield* reconnected
+      assert.deepStrictEqual(asked.at(-1), [second, 0])
+      assert.strictEqual(delivered.at(-1), other.record.id)
+      assert.strictEqual(yield* cursorIn(store, second), 3)
+      // The first again: nothing is read or reported twice.
+      log = { id: first, headCursor: 60, events: [] }
+      yield* reconnected
+      assert.deepStrictEqual(asked.at(-1), [first, 40])
+      assert.deepStrictEqual(reports, [
+        [first, closed],
+        [second, closed]
+      ])
+
+      // Restored from a backup, it is the same log by its name alone.
+      const later = event(12, id)
+      log = { id: first, headCursor: 12, events: [later] }
+      yield* reconnected
+      assert.deepStrictEqual(asked.at(-1), [first, 0])
+      assert.strictEqual(delivered.at(-1), later.record.id)
+      assert.deepStrictEqual(reports.at(-1), [first, closed])
+      assert.lengthOf(reports, 3)
+      assert.strictEqual(yield* cursorIn(store, second), 3)
+    }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect(
+  "reads again, and reports closures again, when the other reader finds the log went back",
+  () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const changeLogId = ChangeLogId.make("01a28d6d-51b4-7691-9683-00000000001a")
+      const asked: Array<number> = []
+      const reports: Array<SessionId> = []
+      const coordinator = fakeCoordinator(undefined, {
+        Health: () =>
+          Effect.succeed({ status: "ok", version: "0.9.0", changeLogId, headCursor: 70, time: 1 }),
+        // A stream that stays open: nothing but the other reader says it.
+        Events: ({ afterCursor = 0 }) => {
+          asked.push(afterCursor)
+          return Stream.never
+        },
+        EndSessionSubscriptions: ({ sessionId }) =>
+          Effect.sync(() => {
+            reports.push(sessionId)
+            return { subscriptions: [], cursor: null }
+          })
+      })
+      yield* Effect.gen(function* () {
+        const manager = yield* SessionManager
+        const store = yield* CoordinatorEventStore
+        const { id } = yield* newSession()
+        yield* manager.close(id)
+        yield* quiet
+        yield* store.advance("sessions", changeLogId, 0, 60)
+        yield* store.moveBack("workflows", changeLogId, 500)
+        yield* quiet
+        assert.deepStrictEqual([asked, reports], [[0], [id]])
+        yield* store.resume("workflows", { id: changeLogId, headCursor: 70 })
+        yield* quiet
+        assert.deepStrictEqual(asked, [0, 0])
+        assert.deepStrictEqual(reports, [id, id])
+      }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+    }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("lets go of the closure of a session that the Coordinator has on another machine", () =>
+  Effect.gen(function* () {
+    const dataDir = yield* tempDataDir
+    let reports = 0
+    const coordinator = fakeCoordinator(undefined, {
+      Events: () => Stream.never,
+      EndSessionSubscriptions: ({ sessionId }) =>
+        Effect.suspend(() => {
+          reports++
+          return Effect.fail(new SessionNotOnMachine({ sessionId }))
+        })
+    })
+    yield* Effect.gen(function* () {
+      const manager = yield* SessionManager
+      const store = yield* CoordinatorEventStore
+      const { id } = yield* newSession()
+      yield* manager.close(id)
+      yield* TestClock.adjust("5 minutes")
+      yield* quiet
+      assert.strictEqual(reports, 1)
+      assert.deepStrictEqual(yield* store.pendingClosures(""), [])
+    }).pipe(Effect.provide(managerAt(dataDir, undefined, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
 it.effect("retries a passing error at prompt acceptance before checkpointing the event", () =>
   Effect.gen(function* () {
     const dir = yield* tempDataDir
@@ -473,7 +635,7 @@ it.effect("retries a passing error at prompt acceptance before checkpointing the
       first = event(1, id)
       yield* Queue.offer(incoming, first)
       yield* quiet
-      assert.strictEqual(yield* store.cursor, 0)
+      assert.strictEqual(yield* cursorIn(store), 0)
       assert.strictEqual(yield* Queue.size(reports), 0)
       yield* allow
       yield* TestClock.adjust("1 second")

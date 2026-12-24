@@ -1,4 +1,10 @@
-export { AccessUnproven, type ClientToken, proveAccess } from "./AccessProof.ts"
+export {
+  type AccessSecret,
+  AccessUnproven,
+  type ClientToken,
+  type MachineAccess,
+  proveAccess
+} from "./AccessProof.ts"
 export {
   AgentManagerClient,
   type AgentManagerOptions,
@@ -8,6 +14,7 @@ export {
 export {
   CoordinatorClient,
   coordinatorRpcUrl,
+  type CoordinatorTarget,
   type CoordinatorOptions
 } from "./CoordinatorClient.ts"
 export { RetryNow } from "./RetryNow.ts"
@@ -57,6 +64,9 @@ export {
   type PointerRow,
   type StaleVerdict,
   type AttachmentRow,
+  type MemberRow,
+  type MachineRow,
+  type InvitationRow,
   type EntryRow,
   type EventRow,
   type ForgeItemRow,
@@ -68,9 +78,11 @@ export {
   inbox,
   decisionInbox,
   inboxItemKey,
+  inboxSessionIds,
   sessionInbox,
   sessionNeedsInput,
   type InboxDecision,
+  type InboxMembership,
   type DecisionInboxItem,
   type SessionInboxItem
 } from "./Inbox.ts"
@@ -112,3 +124,18 @@ export {
   type WorkflowActionState,
   type WorkflowReceipt
 } from "./WorkflowActions.ts"
+
+export { transferWorkstream, type WorkstreamImportResult } from "./WorkstreamTransfer.ts"
+
+export {
+  resolveAuthor,
+  type TeamSubmission,
+  type TeamActionState,
+  type TeamActionResult
+} from "./TeamClient.ts"
+export type {
+  CoordinatorMoveHost,
+  CoordinatorMoveOutcome,
+  CoordinatorMoveReason,
+  JoinCoordinatorInput
+} from "./CoordinatorMove.ts"

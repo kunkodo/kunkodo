@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  allowJoinedCoordinator,
   contentSecurityPolicy,
   devServerOrigin,
   fileFor,
@@ -173,4 +174,23 @@ describe("proxyApp", () => {
     )
     expect((await failing(new Request("kunkodo://app/moved"))).status).toBe(502)
   })
+})
+
+it("adds only the selected Coordinator to the header and meta policies", async () => {
+  const page = `<meta http-equiv="Content-Security-Policy" content="${pagePolicy}">`
+  const serve = async () =>
+    new Response(page, {
+      headers: { "Content-Type": "text/html", "Content-Security-Policy": contentSecurityPolicy }
+    })
+  let selected: string | undefined = "https://team.example:9443"
+  const respond = allowJoinedCoordinator(serve, () => selected)
+  const request = new Request("https://test.example/")
+  const joined = await respond(request)
+  const addresses = "https://team.example:9443 wss://team.example:9443"
+  expect(joined.headers.get("Content-Security-Policy")).toContain(addresses)
+  expect(await joined.text()).toContain(addresses)
+  selected = undefined
+  const solo = await respond(request)
+  expect(solo.headers.get("Content-Security-Policy")).toBe(contentSecurityPolicy)
+  expect(await solo.text()).toBe(page)
 })

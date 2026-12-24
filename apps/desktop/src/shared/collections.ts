@@ -4,7 +4,7 @@
  * when either changes shape: each collection then starts again from empty and
  * replays from the service.
  */
-export const cacheSchemaVersion = 8
+export const cacheSchemaVersion = 11
 
 /**
  * The ids of `@kunkodo/client`'s collections, which name the cache's tables:
@@ -18,6 +18,9 @@ export const isCollectionId = (id: unknown): boolean =>
     id === "workstreams" ||
     id === "workstream-entries" ||
     id === "session-attachments" ||
+    id === "team-members" ||
+    id === "team-machines" ||
+    id === "team-invitations" ||
     id === "subscriptions" ||
     id === "events" ||
     id === "forge-items" ||

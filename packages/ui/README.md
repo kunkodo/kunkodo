@@ -39,6 +39,9 @@ need not be installed. Update it when the pinned CLI version changes.
   that takes plain props, with its stories, and the route's component, which
   reads the data and passes it in.
 - `components/shell/`: the resizable layout and the sidebar.
+- `components/team/`: the Coordinator, members and import sections of Settings,
+  an author's name, and the note that teammates will read a transcript. A
+  one-time code is only ever a form's own state.
 - `components/session/`: the session header, virtual transcript, request cards,
   and composer. Streamdown keeps open and oversized fences plain. Closed fences
   and Pierre's unified diff rows share the renderer's on-demand Shiki

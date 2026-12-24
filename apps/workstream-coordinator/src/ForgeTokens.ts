@@ -1,5 +1,6 @@
 import { readPrivateFile, writePrivateFile } from "@kunkodo/data-directory"
 import {
+  ForgeAccountId,
   ForgeHost,
   ForgeLogin,
   type IntegrationKey,
@@ -43,12 +44,6 @@ export interface JiraSiteToken {
 /** A host's token, and the account it belongs to. */
 export type StoredForgeToken = ForgeHostToken | JiraSiteToken
 
-/** An Atlassian account id, as Jira gives it. */
-export const JiraAccountId = Schema.NonEmptyString.check(
-  Schema.isMaxLength(128),
-  Schema.isPattern(/^[\x21-\x7e]+$/)
-)
-
 const TokenFile = Schema.fromJsonString(
   Schema.Struct({
     version: Schema.Literal(1),
@@ -65,7 +60,7 @@ const TokenFile = Schema.fromJsonString(
           provider: Schema.Literal("jira"),
           host: ForgeHost,
           login: ForgeLogin,
-          accountId: JiraAccountId,
+          accountId: ForgeAccountId,
           email: JiraEmail,
           cloudId: JiraCloudId,
           token: Schema.RedactedFromValue(Schema.NonEmptyString)
@@ -113,7 +108,8 @@ const keyOf = ({ provider, host }: IntegrationKey) => `${provider} ${host}`
  * what it holds, and the Coordinator starts with no token. A change is
  * written first and seen after: `list` never shows one that is not on disk.
  * Each runs whole, once started, even if interrupted. The hosts of its Jira
- * tokens are published to `JiraSites` as each change is seen.
+ * tokens are published to `JiraSites` as each change is seen. The file is read
+ * once, so only one process may change it (`SingleProcess`).
  */
 export class ForgeTokens extends Context.Service<
   ForgeTokens,

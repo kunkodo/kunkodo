@@ -14,7 +14,7 @@ import {
   type SessionUpdateEnvelope,
   UserMessageId
 } from "@kunkodo/protocol"
-import { Effect, Layer, ManagedRuntime, Queue, Schema, Stream } from "effect"
+import { Effect, Layer, ManagedRuntime, Option, Queue, Schema, Stream } from "effect"
 import {
   AgentManagerClient,
   type AgentManagerOptions,
@@ -99,6 +99,7 @@ interface Position {
   readonly cursor: number
   readonly status: TranscriptStatus
   readonly inFlight: readonly TranscriptEntry[]
+  readonly remote?: true
 }
 
 /** The transcript confirmation wait and the checker settings save limit. */
@@ -107,15 +108,17 @@ const actionTimeout = "15 seconds"
 // The cache holds decoded values, including the protocol's open unions.
 // Version 2 folds event-origin prompts into event rows. Replay earlier
 // checkpoints to recover the origin the old fold did not keep.
-const transcriptProjection = 2
+const transcriptProjection = 3
 const sessionListProjection = 2
 const isCheckpoint = Schema.is(
   Schema.Struct({
     projection: Schema.Literal(transcriptProjection),
     storeId: Schema.NonEmptyString,
+    remote: Schema.optionalKey(Schema.Literal(true)),
     cursor: Schema.Natural,
     head: Schema.Natural,
     status: Schema.Struct({
+      cuts: Schema.optionalKey(Schema.Record(Schema.String, Schema.Natural)),
       state: Schema.optionalKey(SessionState),
       config: Schema.optionalKey(SessionConfig),
       title: Schema.optionalKey(Schema.String),
@@ -147,6 +150,7 @@ function transcript(
 ) {
   let log: Transcript | undefined
   let storeId: string | undefined
+  let remoteSource = false
   return (rpc: Manager) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -177,13 +181,43 @@ function transcript(
         // The session stream has no caught_up. Sample its target once, before
         // subscribing, so new output can't keep moving the finish line.
         const getHead = rpc.GetSession({ sessionId })
-        const { headCursor } = yield* listLost ? Effect.raceFirst(getHead, listLost) : getHead
+        const source = yield* (listLost ? Effect.raceFirst(getHead, listLost) : getHead).pipe(
+          Effect.map(({ headCursor }) => ({
+            headCursor,
+            id: currentStore,
+            remote: false,
+            updates: (afterCursor: number) => rpc.SessionUpdates({ sessionId, afterCursor })
+          })),
+          Effect.catchTag(
+            "SessionNotFound",
+            Effect.fnUntraced(function* (missing) {
+              // A failed connection cannot establish which machine owns a session.
+              const found = yield* Effect.serviceOption(CoordinatorClient)
+              if (Option.isNone(found)) return yield* missing
+              const coordinator = found.value
+              const { headCursor, changeLogId } = yield* coordinator.ReadTranscript({
+                sessionId,
+                limit: 0
+              })
+              return {
+                headCursor,
+                id: changeLogId,
+                remote: true,
+                updates: (afterCursor: number) =>
+                  coordinator.TranscriptUpdates({ sessionId, afterCursor })
+              }
+            })
+          )
+        )
+        const { headCursor, remote } = source
         let snapshot = false
-        if (!log || currentStore !== storeId || log.cursor > headCursor) {
-          storeId = currentStore
+        if (!log || remote !== remoteSource || source.id !== storeId || log.cursor > headCursor) {
+          storeId = source.id
+          remoteSource = remote
           const resume =
             !log &&
             isCheckpoint(seed) &&
+            seed.remote === (remote ? true : undefined) &&
             seed.storeId === storeId &&
             seed.cursor <= seed.head &&
             seed.head <= headCursor
@@ -194,12 +228,14 @@ function transcript(
         const checkpoint = () => ({
           ...active.checkpoint(),
           storeId,
+          ...(remote ? { remote: true as const } : {}),
           projection: transcriptProjection
         })
         const position = () => ({
           cursor: active.cursor,
           status: active.status,
-          inFlight: active.inFlight
+          inFlight: active.inFlight,
+          ...(remote ? { remote: true as const } : {})
         })
         const start: Batch<TranscriptEntry, Position> = {
           rows: [],
@@ -211,12 +247,14 @@ function transcript(
         }
         // Stop the RPC before folding events, so a discarded batch cannot
         // move the fold ahead of the last applied cursor.
-        const updates = rpc.SessionUpdates({ sessionId, afterCursor: active.cursor })
+        const updates = source.updates(active.cursor)
         return Stream.concat(
           Stream.succeed(start),
-          (listLost ? updates.pipe(Stream.interruptWhen(listLost)) : updates).pipe(
+          (!remote && listLost ? updates.pipe(Stream.interruptWhen(listLost)) : updates).pipe(
             Stream.mapArrayEffect(
-              Effect.fnUntraced(function* (events: readonly SessionUpdateEnvelope[]) {
+              Effect.fnUntraced(function* (
+                events: readonly (SessionUpdateEnvelope & { readonly cut?: number | null })[]
+              ) {
                 const writes = new Map<string, TranscriptEntry>()
                 // Check the entire batch before mutating the fold so a gap
                 // can't leave the in-memory transcript ahead of the adapter.
@@ -357,13 +395,19 @@ function sessionView(
   })
   const state = store({
     status: progress.getSnapshot().status,
-    transcript: progress.getSnapshot().position.status
+    transcript: progress.getSnapshot().position.status,
+    readOnly: progress.getSnapshot().position.remote === true
   })
   progress.subscribe(() => {
     const { status, position } = progress.getSnapshot()
     const before = state.view.getSnapshot()
-    if (before.status !== status || before.transcript !== position.status)
-      state.set({ status, transcript: position.status })
+    const readOnly = position.remote === true
+    if (
+      before.status !== status ||
+      before.transcript !== position.status ||
+      before.readOnly !== readOnly
+    )
+      state.set({ status, transcript: position.status, readOnly })
   })
   const pending = store<readonly PendingAction[]>([])
   // The view can no longer show an action's update.
@@ -373,7 +417,8 @@ function sessionView(
     entries.status === "error" ||
     entries.status === "crashed" ||
     progress.getSnapshot().status === "failed" ||
-    progress.getSnapshot().status === "missing"
+    progress.getSnapshot().status === "missing" ||
+    progress.getSnapshot().position.remote === true
   async function optimistic<A, E>(
     action: PendingAction,
     send: (rpc: Manager) => Effect.Effect<A, E>,
@@ -629,7 +674,7 @@ function watchConnection<E>(options: AgentManagerOptions<E>) {
     },
     reconnect(): Promise<Connection> {
       const now = connection.view.getSnapshot()
-      if (closed || now.status === "live") return Promise.resolve(now)
+      if (closed || now.status === "live" || now.status === "revoked") return Promise.resolve(now)
       return new Promise((resolve) => {
         outcomes.add(resolve)
         retryNow.now()
@@ -684,11 +729,22 @@ export function createClient<E, CoError = never>(
   const link = watchConnection(coordinatorOptions)
   const runtime = ManagedRuntime.make(Layer.merge(managerLayer, coordinatorLayer(link.options)))
   const client = makeManager(runtime)
-  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch)
+  const target = coordinatorOptions.target ?? {
+    address: new URL(coordinatorOptions.url).origin.replace(/^ws/, "http")
+  }
+  const coordinator = workstreamClientFromRuntime(runtime, wrap, link.epoch, {
+    ...(target.machineId === undefined ? {} : { machineId: target.machineId }),
+    hasSession: (id) =>
+      client.listState.getSnapshot().status === "live" && client.sessions.base.has(id),
+    listState: client.listState,
+    verifySession: (sessionId, signal) => client.getSession({ sessionId }, signal)
+  })
   return {
     ...client,
     coordinator: {
       ...coordinator,
+      target,
+      canStart: target.machineId === undefined,
       connection: link.connection,
       reconnect: link.reconnect
     },

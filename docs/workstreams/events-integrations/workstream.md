@@ -53,7 +53,8 @@ Settled at the start, and approved in 0006:
   requests; a read-only token per host, kept by the Coordinator; nothing written
   back: 0004, superseded by 0011.
 - **Trust for outside authors.** `engineer`, `vouched` or `unvouched` on every
-  outside event; an unvouched event flags the decisions of its turn: 0005.
+  outside event; an unvouched event flags the decisions of its turn: 0005,
+  superseded by team-coordinator 0007.
 
 Recorded as the epic goes, for the operator's review at the end:
 
@@ -61,7 +62,7 @@ Recorded as the epic goes, for the operator's review at the end:
   the one change log; delivery pending, delivered, undelivered or dismissed; the
   Agent Manager's stream of pending events from its cursor; a closed session and
   a checker never subscribers; earlier decisions followed on upgrade;
-  `tellAgent` off unless sent: 0007.
+  `tellAgent` off unless sent: 0007, superseded by team-coordinator 0018.
 - **Forge items and their events.** An item named by its address and followed
   from a workstream; its metadata appended only when it changes; the four forge
   kinds, each with its author and trust; each change worked out by the store
@@ -100,7 +101,7 @@ Settled with the operator during the epic:
 
 - **GitHub and Gitea, restated.** 0004 as it was, with `read:user` added to the
   Gitea token so that Gitea names the token's own account. Supersedes 0004;
-  approved in 0012: 0011.
+  approved in 0012: 0011, superseded by team-coordinator 0007.
 - **Events through the Coordinator, restated.** 0003 as it was, with "Tell the
   agent" telling every session that follows a decision, including one the
   engineer wrote. Supersedes 0003; approved in 0018: 0017.
@@ -145,8 +146,8 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
 ## Backlog
 
 - Tie the Agent Manager's event cursor and closure acknowledgements to the
-  Coordinator's log. A Coordinator reset can restart the log below the saved
-  cursor and lose its closure records.
+  Coordinator's log (taken by team-coordinator 0004). A Coordinator reset can
+  restart the log below the saved cursor and lose its closure records.
 - A close drops queued events even after the Coordinator records them as
   delivered. The notification records acceptance into the queue, and there is no
   record of whether the agent received it before close.
@@ -192,6 +193,8 @@ to 0.8.0, the Coordinator from 0.5.0 to 0.6.0.
   with an event and writes to outside systems; an enabled workflow as a
   subscriber, superseding 0002 (workflows 0004). A workflow run as a subscriber
   and gates satisfied by a vouched reply moved to its backlog (workflows 0001).
-- **Epic 7:** webhooks, once a Coordinator can be reached from outside; routing
-  events to an Agent Manager on another machine (0003, 0004).
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): events
+  routed only to the machine whose session or workflow they are for
+  (team-coordinator 0004). Webhooks moved to its backlog: every provider needs
+  an administrator to register one (team-coordinator 0001, 0007).
 - **GitLab's merge requests,** recognised and read (0001).

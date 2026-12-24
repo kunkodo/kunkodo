@@ -1,7 +1,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { SqliteClient } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
-import { HideDefects, Shutdown } from "@kunkodo/local-server"
+import { ConnectionPrincipal, HideDefects, Shutdown } from "@kunkodo/local-server"
 import {
   EnablementId,
   makeLink,
@@ -12,8 +12,11 @@ import {
 } from "@kunkodo/protocol"
 import { Duration, Effect, FileSystem, Layer, Redacted, type Schema, Stream } from "effect"
 import { RpcTest } from "effect/rpc"
+import { SqlClient } from "effect/sql"
 import { TestClock } from "effect/testing"
 import packageJson from "../package.json" with { type: "json" }
+import { TeamStore } from "./TeamStore.ts"
+import { ChangeLog } from "./ChangeLog.ts"
 import { CoordinatorConfig } from "./CoordinatorConfig.ts"
 import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens } from "./ForgeTokens.ts"
@@ -25,9 +28,9 @@ import {
   ManagerServerRpcs
 } from "./RpcHandlers.ts"
 import { fakeForge } from "./test/FakeForge.ts"
-import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { enrolledMachine, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 
-const expected = { status: "ok", version: packageJson.version }
+const expected = { status: "ok", version: packageJson.version } as const
 const defects = HideDefects.layer("Workstream Coordinator")
 const forge = fakeForge()
 forge.tokens.set("the-engineers-token", { login: "ada", id: 1 })
@@ -40,8 +43,11 @@ const config = Layer.unwrap(
       CoordinatorConfig,
       CoordinatorConfig.of({
         port: 0,
+        listenHost: "127.0.0.1",
+        publicAddresses: [],
         allowedOrigins: [],
         dataDir,
+        databaseUrl: undefined,
         engineerName: "Ada",
         forgePollInterval: Duration.seconds(60),
         forgeLoopbackOrigins: {}
@@ -57,12 +63,15 @@ const handlers = Shutdown.layer("Workstream Coordinator").pipe(
   ),
   Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" }))),
   Layer.provideMerge(Layer.mergeAll(defects, config)),
-  Layer.provideMerge(NodeServices.layer)
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(Layer.succeed(ConnectionPrincipal, { type: "local" }))
 )
 
 // Each group with its own handlers, as the server has them: both groups have
 // calls of the same name, which one context would hold only once.
 const clients = Effect.gen(function* () {
+  const team = yield* TeamStore
+  yield* team.initialize("Ada")
   const clientHandlers = yield* Layer.build(ClientRpcHandlersLive)
   const managerHandlers = yield* Layer.build(ManagerRpcHandlersLive)
   return {
@@ -77,11 +86,146 @@ describe("Coordinator RPC handlers", () => {
   it.effect("Health on both groups, and Shutdown requests a stop", () =>
     Effect.gen(function* () {
       const { client, manager } = yield* clients
-      assert.deepStrictEqual(yield* client.Health(), expected)
-      assert.deepStrictEqual(yield* manager.Health(), expected)
+      const { id: memberId } = yield* (yield* TeamStore).actor({ type: "local" })
+      const { id: changeLogId } = yield* ChangeLog
+      assert.deepStrictEqual(yield* client.Health(), { ...expected, changeLogId })
+      yield* TestClock.adjust(10)
+      const { headCursor } = yield* client.ReadChanges({ limit: 1 })
+      assert.deepStrictEqual(yield* manager.Health(), {
+        ...expected,
+        changeLogId,
+        headCursor,
+        memberId,
+        time: 10,
+        workflowExportPins: true
+      })
+      assert.strictEqual((yield* client.ReadChanges({ limit: 1 })).changeLogId, changeLogId)
       const shutdown = yield* Shutdown
       assert.deepStrictEqual(yield* client.Shutdown(), {})
       yield* shutdown.requested
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("replays transcript attachments only for the connection's machine", () =>
+    Effect.gen(function* () {
+      const { client, manager } = yield* clients
+      const team = yield* TeamStore
+      const machineId = yield* enrolledMachine("Laptop")
+      const credential = yield* team.credential(machineId)
+      assert(credential !== undefined)
+      const laptop = ConnectionPrincipal.of({
+        type: "machine",
+        machineId,
+        memberId: credential.memberId
+      })
+      const afterCursor = yield* (yield* ChangeLog).readHead
+      const otherSession = newSessionId()
+      const ownSession = newSessionId()
+      yield* manager.CreateSessionWorkstream({
+        sessionId: otherSession,
+        title: "Other machine",
+        idempotencyKey: "other"
+      })
+      const own = yield* manager
+        .CreateSessionWorkstream({
+          sessionId: ownSession,
+          title: "Own machine",
+          idempotencyKey: "own"
+        })
+        .pipe(Effect.provideService(ConnectionPrincipal, laptop))
+
+      assert.strictEqual(own.attachment.machineId, machineId)
+      assert.deepStrictEqual(
+        (yield* client.GetWorkstream({ workstreamId: own.workstream.id })).sessions,
+        [own.attachment]
+      )
+      const listing = yield* client
+        .ListMembers({})
+        .pipe(Effect.provideService(ConnectionPrincipal, laptop))
+      assert.deepInclude(listing.self!, { machineId, memberId: credential.memberId, role: "admin" })
+      assert.isDefined(listing.localMemberId)
+      const feed = yield* client.ReadChanges({ afterCursor: own.cursor - 1, limit: 1 })
+      assert.deepStrictEqual(feed.changes[0]?.change, {
+        type: "session_attached",
+        attachment: own.attachment
+      })
+
+      const attachments = yield* manager
+        .TranscriptAttachments({ afterCursor })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.provideService(ConnectionPrincipal, laptop))
+      assert.deepStrictEqual(attachments, [{ sessionId: ownSession, headCursor: 0 }])
+    }).pipe(Effect.provide(handlers))
+  )
+
+  it.effect("binds the manager group to the machine that the connection proved", () =>
+    Effect.gen(function* () {
+      const { client, manager } = yield* clients
+      const team = yield* TeamStore
+      const enrolled = ManagerId.make("as-enrolled")
+      const machineId = yield* enrolledMachine("Laptop", enrolled)
+      const credential = yield* team.credential(machineId)
+      assert(credential !== undefined)
+      const { memberId } = credential
+      const laptop = <A, E, R>(call: Effect.Effect<A, E, R>) =>
+        Effect.provideService(call, ConnectionPrincipal, {
+          type: "machine",
+          machineId,
+          memberId,
+          managerId: enrolled
+        })
+      const sessionId = newSessionId()
+      const { workstream } = yield* laptop(
+        manager.CreateSessionWorkstream({ sessionId, title: "T", idempotencyKey: "start" })
+      )
+      const close = manager.EndSessionSubscriptions({ sessionId, idempotencyKey: "close" })
+      assert.strictEqual((yield* Effect.flip(close))._tag, "SessionNotOnMachine")
+      // Reads are open: it is in a workstream that every member reads.
+      assert.deepStrictEqual(yield* manager.FindSessionWorkstream({ sessionId }), { workstream })
+
+      // The connection's name for the Agent Manager, not the payload's.
+      const { workflow, version } = yield* laptop(
+        manager.WriteWorkflowVersion({
+          session: { id: sessionId, turn: 1 },
+          agent: "Codex",
+          definition: workflowDefinition("Answer"),
+          idempotencyKey: "workflow"
+        })
+      )
+      assert.deepStrictEqual(version.member, { id: memberId, name: "Ada" })
+      const claimed = ManagerId.make("0f".repeat(16))
+      const { subscription } = yield* laptop(
+        manager.SubscribeWorkflow({
+          managerId: claimed,
+          enablementId: EnablementId.make("01a27717-87aa-7000-8001-000000000099"),
+          workflowId: workflow.id,
+          version: 1,
+          workstreamId: workstream.id,
+          expectedRevision: 0,
+          idempotencyKey: "enable"
+        })
+      )
+      assert.include(subscription.subscriber, { type: "workflow", managerId: enrolled })
+
+      // The accounts it reports are its member's.
+      const account = { provider: "github", host: "github.com", accountId: "7" } as const
+      yield* laptop(
+        manager.ReportForgeAccounts({
+          expectedRevision: 0,
+          accounts: [{ ...account, login: "ada" }]
+        })
+      )
+      const sql = yield* SqlClient.SqlClient
+      assert.deepStrictEqual(yield* sql`SELECT machine_id, member_id FROM forge_accounts`, [
+        { machine_id: machineId, member_id: memberId }
+      ])
+
+      // Refused in the write's own transaction, whatever its socket does.
+      yield* client.RevokeMachine({ machineId, idempotencyKey: "revoke" })
+      const revoked = yield* Effect.flip(laptop(close))
+      assert.include(revoked, {
+        _tag: "StoreError",
+        message: "An active Coordinator member is required."
+      })
     }).pipe(Effect.provide(handlers))
   )
 
@@ -130,7 +274,15 @@ describe("Coordinator RPC handlers", () => {
         entry: { type: "review", verdict: "approve", targets: [decision.entry.id], text: "" },
         idempotencyKey: "k"
       })
-      assert.deepStrictEqual(approval.entry.author, { type: "person", name: "Ada" })
+      const {
+        members: [engineer]
+      } = yield* client.ListMembers({})
+      assert.isDefined(engineer)
+      assert.deepStrictEqual(approval.entry.author, {
+        type: "person",
+        name: "Ada",
+        memberId: engineer?.id
+      })
       assert.deepStrictEqual(decision.entry.author, { type: "agent", name: "claude" })
       const { entries } = yield* manager.ListEntries({ sessionId, workstreamId })
       assert.deepStrictEqual(entries, [decision.entry, approval.entry])
@@ -147,17 +299,19 @@ describe("Coordinator RPC handlers", () => {
         detachedAt: null
       })
 
-      const page = yield* client.ReadChanges({ afterCursor: 1, limit: 5000 })
+      const page = yield* client.ReadChanges({ afterCursor: started.cursor - 1, limit: 5000 })
       assert.strictEqual(page.headCursor, approval.cursor)
       assert.deepStrictEqual(
         page.changes.map(({ change }) => change.type),
         // The agent's decision subscribes its session to it (events-integrations 0002).
         ["session_attached", "entry", "subscription", "entry"]
       )
-      const live = yield* client.Changes({ afterCursor: 2 }).pipe(Stream.take(2), Stream.runCollect)
+      const live = yield* client
+        .Changes({ afterCursor: started.cursor })
+        .pipe(Stream.take(2), Stream.runCollect)
       assert.deepStrictEqual(
         [...live].map(({ cursor }) => cursor),
-        [3, 4]
+        [started.cursor + 1, started.cursor + 2]
       )
     }).pipe(Effect.provide(handlers))
   )
@@ -364,7 +518,8 @@ describe("Coordinator RPC handlers", () => {
         target: { type: "forge_item", workstreamId, url: "https://github.com/a/b/issues/3" },
         idempotencyKey: "follow"
       })
-      assert.deepInclude(byEngineer.subscription, { createdBy: { type: "person", name: "Ada" } })
+      assert.include(byEngineer.subscription.createdBy, { type: "person", name: "Ada" })
+      assert.isDefined(byEngineer.subscription.createdBy.memberId)
       yield* client.Unsubscribe({ subscriptionId: byEngineer.subscription.id, idempotencyKey: "u" })
       const left = yield* manager.Unsubscribe({
         sessionId,
@@ -397,7 +552,7 @@ describe("Coordinator RPC handlers", () => {
       const dismissed = yield* client.DismissEvent({ eventId, idempotencyKey: "dismiss" })
       assert.deepInclude(dismissed.record.delivery, {
         type: "dismissed",
-        by: { type: "person", name: "Ada" }
+        by: byEngineer.subscription.createdBy
       })
       const ended = yield* manager.EndSessionSubscriptions({ sessionId, idempotencyKey: "close" })
       assert.deepStrictEqual(
@@ -460,7 +615,8 @@ describe("Coordinator RPC handlers", () => {
           workstreamId,
           idempotencyKey: "follow"
         })
-        assert.deepStrictEqual(followed.subscription.createdBy, { type: "person", name: "Ada" })
+        assert.include(followed.subscription.createdBy, { type: "person", name: "Ada" })
+        assert.isDefined(followed.subscription.createdBy.memberId)
         const decision = yield* client.WriteEntry({
           workstreamId,
           entry: {

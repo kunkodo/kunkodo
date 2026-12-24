@@ -498,5 +498,75 @@ export const migrations = Migrator.fromRecord({
     yield* sql`
       CREATE INDEX workflow_pending_pointers ON workflow_outside_writes (key) WHERE phase = 'confirmed'
     `
+  }),
+
+  // What was handled of the Coordinator's change log, for each log apart by its
+  // identity (team-coordinator 0004): the cursors of the two readers of its
+  // events, and the closed sessions it has confirmed. What was kept so far is
+  // of a log that had none, under an empty text.
+  "0018_coordinator_logs": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    yield* sql`
+      CREATE TABLE coordinator_cursors (
+        log_id TEXT NOT NULL,
+        reader TEXT NOT NULL CHECK (reader IN ('sessions', 'workflows')),
+        cursor INTEGER NOT NULL CHECK (cursor >= 0),
+        PRIMARY KEY (log_id, reader)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      INSERT INTO coordinator_cursors (log_id, reader, cursor)
+      SELECT '', 'sessions', cursor FROM coordinator_events
+      UNION ALL SELECT '', 'workflows', cursor FROM workflow_event_cursor
+    `
+    yield* sql`DROP TABLE coordinator_events`
+    yield* sql`DROP TABLE workflow_event_cursor`
+    yield* sql`
+      CREATE TABLE coordinator_closures (
+        log_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions (id),
+        PRIMARY KEY (log_id, session_id)
+      ) STRICT, WITHOUT ROWID
+    `
+    yield* sql`
+      INSERT INTO coordinator_closures (log_id, session_id)
+      SELECT '', id FROM sessions WHERE closure_reported = 1
+    `
+    yield* sql`DROP INDEX sessions_pending_closure`
+    yield* sql`ALTER TABLE sessions DROP COLUMN closure_reported`
+    yield* sql`
+      CREATE TABLE workflow_enablements_scoped (
+        id TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        operation INTEGER NOT NULL DEFAULT 0,
+        followed INTEGER NOT NULL DEFAULT 0,
+        request_key TEXT NOT NULL,
+        request_version INTEGER NOT NULL,
+        retiring INTEGER NOT NULL DEFAULT 0,
+        coordinator_scope TEXT NOT NULL DEFAULT '',
+        exported INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (coordinator_scope, request_key)
+      ) STRICT
+    `
+    yield* sql`
+      INSERT INTO workflow_enablements_scoped
+        (rowid, id, value, definition, revision, operation, followed, request_key, request_version, retiring)
+      SELECT rowid, id, value, definition, revision, operation, followed, request_key, request_version, retiring
+      FROM workflow_enablements
+    `
+    yield* sql`DROP TABLE workflow_enablements`
+    yield* sql`ALTER TABLE workflow_enablements_scoped RENAME TO workflow_enablements`
+    yield* sql`ALTER TABLE workflow_run_updates ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+    yield* sql`ALTER TABLE workflow_runs ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+    yield* sql`ALTER TABLE workflow_outside_writes ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+    yield* sql`ALTER TABLE workflow_state_writes ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+
+    yield* sql`
+      CREATE UNIQUE INDEX workflow_live_enablements ON workflow_enablements (
+        coordinator_scope, json_extract(value, '$.workflowId'), json_extract(value, '$.workstreamId')
+      ) WHERE json_extract(value, '$.enabled') = 1
+    `
   })
 })

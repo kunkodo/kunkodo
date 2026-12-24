@@ -3,6 +3,7 @@ import { Effect, Redacted, Schema } from "effect"
 import { assertRejected, assertRoundTrip } from "./test/SchemaAssertions.ts"
 import {
   ClientCoordinatorRpcs,
+  ForgeAccount,
   ForgeTokenRejected,
   Integration,
   forgeItemRefOf,
@@ -96,6 +97,35 @@ describe("Integration", () => {
           Effect.flip
         )
         assert.strictEqual(refused._tag, "SchemaError")
+      }
+    })
+  )
+
+  it.effect("reads an account a machine reports only at its provider's host, by a plain id", () =>
+    Effect.gen(function* () {
+      const account = {
+        provider: "github",
+        host: "github.com",
+        login: "ada",
+        accountId: "77"
+      } as const
+      const jira = {
+        provider: "jira",
+        host: "team.atlassian.net",
+        login: "Ada L.",
+        accountId: "712020:0a1b-2c"
+      } as const
+      for (const right of [account, jira]) {
+        yield* assertRoundTrip(ForgeAccount, right)
+      }
+      for (const wrong of [
+        { ...account, host: "git.example.test" },
+        { ...jira, provider: "gitea" },
+        { ...account, accountId: "" },
+        { ...account, accountId: "7 7" },
+        { ...account, accountId: "7".repeat(129) }
+      ]) {
+        yield* assertRejected(ForgeAccount, wrong)
       }
     })
   )

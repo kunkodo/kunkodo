@@ -8,6 +8,7 @@ import {
   type ForgeItemRef,
   forgeItemRefOf,
   type Integration,
+  MemberId,
   SubscriptionId,
   type Subscription
 } from "@kunkodo/protocol"
@@ -74,6 +75,21 @@ export const engineerComment: AgentEvent = {
   author: { provider: "github", login: "engineer", trust: "engineer" },
   commentId: "9021",
   body: "Rebase on main before the next push."
+}
+
+/** A teammate's, by an account that their machine reported. */
+export const teammateComment: AgentEvent = {
+  type: "forge_comment_added",
+  ...fields,
+  item: pullRequest,
+  author: {
+    provider: "github",
+    login: "ghopper",
+    trust: "engineer",
+    member: { id: MemberId.make("01a2a399-c3c7-7787-936f-2593fcbeb201"), name: "Grace Hopper" }
+  },
+  commentId: "9022",
+  body: "The cursor should be 64 bits here."
 }
 
 export const pushed: AgentEvent = {

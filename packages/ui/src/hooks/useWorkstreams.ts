@@ -11,7 +11,7 @@ import {
 import type { SessionId, SessionWorkstreamStart, WorkstreamId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
-import { useApp, useStore } from "../AppContext.tsx"
+import { type AppClient, useApp, useStore } from "../AppContext.tsx"
 import { type CoordinatorUnavailable, coordinatorUnavailable } from "../lib/connection.ts"
 import {
   membershipsWithPending,
@@ -28,6 +28,13 @@ const none: ReadonlyArray<never> = []
 /** The page's client of the Workstream Coordinator: every host gives one (0027). */
 export const useCoordinator = () => useApp().client.coordinator
 
+/** The address of the team's Coordinator, where this machine has joined one. */
+export const teamAddress = ({
+  address,
+  machineId
+}: AppClient["coordinator"]["target"]): string | undefined =>
+  machineId === undefined ? undefined : address
+
 export const useEntryFeedStatus = (): FeedStatus => useStore(useCoordinator().entryState).status
 
 /** Why an action waits while the Coordinator's feeds catch up: they confirm every write. */
@@ -38,8 +45,10 @@ export const coordinatorCatchingUp = "Waiting for the Workstream Coordinator's r
  * `undefined` while the page is connected to the Coordinator: they show what
  * the cache last read meanwhile.
  */
-export const useCoordinatorUnavailable = (): CoordinatorUnavailable | undefined =>
-  coordinatorUnavailable(useStore(useCoordinator().connection))
+export const useCoordinatorUnavailable = (): CoordinatorUnavailable | undefined => {
+  const coordinator = useCoordinator()
+  return coordinatorUnavailable(useStore(coordinator.connection), teamAddress(coordinator.target))
+}
 
 /**
  * Why the Coordinator cannot be reached, or `undefined` while the page is

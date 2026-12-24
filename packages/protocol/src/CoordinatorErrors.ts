@@ -8,7 +8,7 @@ import {
   WorkflowId,
   WorkstreamId
 } from "./Ids.ts"
-import { EntrySession, WorkflowVersionNumber } from "./Workstream.ts"
+import { AgentName, EntrySession, NamedMember, WorkflowVersionNumber } from "./Workstream.ts"
 
 // The Workstream Coordinator's errors. A store failure is the shared
 // `StoreError` (`ManagerErrors.ts`): only the operation and the kind of
@@ -74,6 +74,16 @@ export class NotSessionTurn extends Schema.TaggedError<
   NotSessionTurn,
   { readonly brand: unique symbol }
 >()("NotSessionTurn", { sessionId: SessionId, turn: EntrySession }) {}
+
+/**
+ * The session is another machine's: a session belongs for good to the machine
+ * whose Agent Manager first told the Coordinator of it, and only that machine
+ * writes for it (team-coordinator 0004). Nothing was written.
+ */
+export class SessionNotOnMachine extends Schema.TaggedError<
+  SessionNotOnMachine,
+  { readonly brand: unique symbol }
+>()("SessionNotOnMachine", { sessionId: SessionId }) {}
 
 /** The Agent Manager has not declared this session a checker. */
 export class SessionNotChecker extends Schema.TaggedError<
@@ -214,8 +224,9 @@ export class EnablementDisabled extends Schema.TaggedError<
 >()("EnablementDisabled", { enablementId: EnablementId }) {}
 
 /**
- * The enablement is another Agent Manager's, or of another workflow: it keeps
- * both for good. Nothing was written.
+ * The enablement is another machine's (`other_manager`), whose Agent Manager
+ * alone writes for it, or of another workflow: it keeps both for good. Nothing
+ * was written.
  */
 export class EnablementMismatch extends Schema.TaggedError<
   EnablementMismatch,
@@ -224,6 +235,44 @@ export class EnablementMismatch extends Schema.TaggedError<
   enablementId: EnablementId,
   problem: Schema.Literals(["other_manager", "other_workflow"])
 }) {}
+
+/**
+ * An enablement that follows the workstream for the workflow already: the member
+ * who enabled it and the machine's label, which the Coordinator's own machine
+ * has none of. `replaceable` says that the caller may put its own in its place:
+ * it is of the caller's machine, or of one that was revoked.
+ */
+export const HeldWorkflow = Schema.Struct({
+  enablementId: EnablementId,
+  holder: Schema.Struct({ member: NamedMember, machine: Schema.optionalKey(AgentName) }),
+  replaceable: Schema.Boolean
+})
+export type HeldWorkflow = typeof HeldWorkflow.Type
+
+/**
+ * Other enablements of the workflow follow that workstream, and one event would
+ * run it more than once (team-coordinator 0007). They are all in `held`, nearly
+ * always one: the caller takes their place by naming them all (`replaces`), if
+ * each is replaceable. Nothing was written.
+ */
+export class WorkflowAlreadyEnabled extends Schema.TaggedError<
+  WorkflowAlreadyEnabled,
+  { readonly brand: unique symbol }
+>()("WorkflowAlreadyEnabled", {
+  workflowId: WorkflowId,
+  workstreamId: WorkstreamId,
+  held: Schema.NonEmptyArray(HeldWorkflow)
+}) {}
+
+/**
+ * Another report of the machine's forge accounts was kept meanwhile, or this one
+ * came late: `revision` is that of the report kept, 0 before the first. Nothing
+ * was written.
+ */
+export class ForgeAccountsRevisionConflict extends Schema.TaggedError<
+  ForgeAccountsRevisionConflict,
+  { readonly brand: unique symbol }
+>()("ForgeAccountsRevisionConflict", { revision: Schema.Natural }) {}
 
 /**
  * The enablement moved meanwhile, or the call came late: `revision` is where

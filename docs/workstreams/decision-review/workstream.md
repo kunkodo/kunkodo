@@ -217,5 +217,6 @@ Settled with the operator during the epic:
 - **Epic 6:** approval gating later work, through the workflow (0001). Epic 6's
   kickoff superseded 0001 and moved it to the backlog of
   [workflows](../workflows/workstream.md) (workflows 0001).
-- **Epic 7:** a reviewer's own agent checking on the reviewer's login, and
-  delegating requests to teammates (0001).
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): both
+  items, a reviewer's own agent checking on the reviewer's login and delegating
+  requests to teammates (0001), moved to its backlog (team-coordinator 0001).

@@ -16,6 +16,7 @@ import {
   type SessionAlreadyAttached,
   type SessionNotAttached,
   type SessionNotChecker,
+  type SessionNotOnMachine,
   type StoreError,
   type WorkflowNameTaken,
   type WorkflowNotFound,
@@ -624,6 +625,7 @@ type ToolFailure =
   | SessionClosed
   | SubscriptionNotFound
   | SessionNotChecker
+  | SessionNotOnMachine
   | WorkstreamNotFound
   | SessionNotAttached
   | NotSessionWorkstream
@@ -686,6 +688,10 @@ const explain =
       case "NotSessionWorkstream":
         return told(
           `This session is in the workstream ${error.current}, not ${error.workstreamId}. An agent writes only to its own session's workstream.`
+        )
+      case "SessionNotOnMachine":
+        return told(
+          "The Workstream Coordinator has this session on another machine, so nothing was written. The engineer has to sort that out."
         )
       case "SessionAlreadyAttached":
         return told(

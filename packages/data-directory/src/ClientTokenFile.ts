@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, Redacted, Schema } from "effect"
+import { Effect, FileSystem, Redacted, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import {
   chmodSync,
@@ -12,6 +12,9 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import { platform } from "node:process"
+import { DataDirectoryNotOurs, hasDirectory, isPrivate, readSecretFile } from "./SecretFile.ts"
+
+export { DataDirectoryNotOurs } from "./SecretFile.ts"
 
 /**
  * The file in which the Agent Manager keeps its client token (client decision
@@ -39,23 +42,8 @@ const tokenLength = 43
 const fileLength = tokenLength + 1
 const wellFormed = /^[A-Za-z0-9_-]{43}\n?$/
 
-/** For the owner alone: nothing for the group or for others. */
-const ownerOnly = 0o077
 const privateFile = 0o600
 const privateDirectory = 0o700
-
-/**
- * Windows has no such modes: Node reports every file there as open to all, and
- * cannot change that. A folder under `%APPDATA%` is the user's own by the
- * rights that it inherits, so nothing is checked or changed there.
- *
- * Elsewhere the mode is all that is looked at. It does not show an access
- * control list, which on macOS can give other users a file that its mode
- * denies them, and which a directory can pass on to what is made in it. The
- * default data directory, under the user's own `Library` or home, has none
- * that does. Who points `KUNKODO_DATA_DIR` elsewhere has to see to that.
- */
-const isPrivate = (mode: number) => platform === "win32" || (mode & ownerOnly) === 0
 
 export class ClientTokenError extends Schema.TaggedError<
   ClientTokenError,
@@ -79,16 +67,6 @@ export class ClientTokenError extends Schema.TaggedError<
       case "unwritable":
         return `The client token cannot be written to ${this.path}. Check that its folder is your own.`
     }
-  }
-}
-
-/** What is to hold Kunkodo's data is a link, or not a directory. */
-export class DataDirectoryNotOurs extends Schema.TaggedError<
-  DataDirectoryNotOurs,
-  { readonly brand: unique symbol }
->()("DataDirectoryNotOurs", { path: Schema.String }) {
-  override get message() {
-    return `${this.path} is a link, or not a directory. Kunkodo follows no link to its data, since it changes who may read what is there: set KUNKODO_DATA_DIR to the directory itself.`
   }
 }
 
@@ -191,47 +169,20 @@ export const openPrivateAppend = (path: string): number => {
   }
 }
 
+const unreadable = (path: string) => (cause?: unknown) =>
+  new ClientTokenError({ path, problem: "unreadable", cause })
+
 /**
- * Reads the file at a path, if it is the kind of file that a token is kept
- * in: a file itself, not a link to one, which is what both the Agent Manager
- * and a client take. It says whether other users could read it, and gives the
- * token only if the file holds one.
- *
- * The file is looked at once more when it is open, without following a link,
- * so that what is read is what was checked. It holds a token only if it holds
- * nothing else: no space around it, and nothing after the end of its line.
+ * The token in the file at a path, if it holds one, and whether other users
+ * could read it. It holds a token only if it holds nothing else: no space
+ * around it, and nothing after the end of its line.
  */
 const readTokenFile = Effect.fn("readTokenFile")(function* (path: string) {
-  const fs = yield* FileSystem.FileSystem
-  const unreadable = (cause?: unknown) =>
-    new ClientTokenError({ path, problem: "unreadable", cause })
-  // Before it is opened: opening a pipe would wait for its other end.
-  const found = yield* fs
-    .lstat(path)
-    .pipe(
-      Effect.catchTag("PlatformError", (cause) =>
-        cause.reason._tag === "NotFound" ? Effect.undefined : Effect.fail(unreadable(cause))
-      )
-    )
-  if (found === undefined) return undefined
-  if (found.type !== "File") return yield* unreadable()
-  return yield* Effect.gen(function* () {
-    const file = yield* fs.open(path, { flag: "r", noFollow: platform !== "win32" })
-    const opened = yield* file.stat
-    if (opened.type !== "File") return yield* unreadable()
-    // One byte more than it may hold, to see that it ends where it should,
-    // also when it has grown since its size was taken.
-    const bytes = Option.getOrElse(yield* file.readAlloc(fileLength + 1), () => new Uint8Array())
-    const text = new TextDecoder().decode(bytes)
-    const holdsToken = Number(opened.size) <= fileLength && wellFormed.test(text)
-    return {
-      exposed: !isPrivate(opened.mode),
-      token: holdsToken ? Redacted.make(text.slice(0, tokenLength)) : undefined
-    }
-  }).pipe(
-    Effect.scoped,
-    Effect.catchTag("PlatformError", (cause) => Effect.fail(unreadable(cause)))
-  )
+  const file = yield* readSecretFile(path, fileLength, unreadable(path))
+  if (file === undefined) return undefined
+  const { exposed, text } = file
+  const holdsToken = text !== undefined && wellFormed.test(text)
+  return { exposed, token: holdsToken ? Redacted.make(text.slice(0, tokenLength)) : undefined }
 })
 
 /**
@@ -244,20 +195,11 @@ const readTokenFile = Effect.fn("readTokenFile")(function* (path: string) {
  * connection is refused reads it again.
  */
 export const readClientToken = Effect.fn("readClientToken")(function* (directory: string) {
-  const fs = yield* FileSystem.FileSystem
   const path = clientTokenPath(directory)
   // As the Agent Manager does: a link may lead to a token of someone else's.
-  const folder = yield* fs
-    .lstat(directory)
-    .pipe(
-      Effect.catchTag("PlatformError", (cause) =>
-        cause.reason._tag === "NotFound"
-          ? Effect.undefined
-          : Effect.fail(new ClientTokenError({ path, problem: "unreadable", cause }))
-      )
-    )
-  if (folder === undefined) return yield* new ClientTokenError({ path, problem: "missing" })
-  if (folder.type !== "Directory") return yield* new DataDirectoryNotOurs({ path: directory })
+  if (!(yield* hasDirectory(directory, unreadable(path)))) {
+    return yield* new ClientTokenError({ path, problem: "missing" })
+  }
   const file = yield* readTokenFile(path)
   if (file === undefined) return yield* new ClientTokenError({ path, problem: "missing" })
   if (file.exposed) return yield* new ClientTokenError({ path, problem: "exposed" })

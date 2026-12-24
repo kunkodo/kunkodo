@@ -11,6 +11,20 @@ packages/ui/**/__screenshots__/
 # Effect source checkout, created by `pnpm setup:effect-reference`
 .reference/
 
+# Secrets: settings such as those of the Coordinator's Compose example, dumps of
+# its database, and what the services keep in their data directories
+.env
+.env.*
+*.dump
+*.dump.part
+client-token
+admin-code
+forge-tokens.json
+forge-write-tokens.json
+machine-credential.json
+# Each is first written beside itself.
+*.new
+
 # SQLite files, should a test or a KUNKODO_DATA_DIR point inside the repo
 *.sqlite
 *.sqlite-shm

@@ -8,7 +8,10 @@ export class ForgeWriteRefused extends Schema.TaggedError<
 >()("ForgeWriteRefused", {
   message: Schema.String,
   status: Schema.optionalKey(Schema.Int),
-  waitUntil: Schema.optionalKey(Schema.Finite)
+  /** A rate limit's end, when a step may wait for it. */
+  waitUntil: Schema.optionalKey(Schema.Finite),
+  /** A rate limit's end, however far, but a day at most: the credentials were not refused. */
+  limitedUntil: Schema.optionalKey(Schema.Finite)
 }) {}
 
 export class ForgeWritePending extends Schema.TaggedError<
@@ -133,7 +136,9 @@ const make = Effect.gen(function* () {
     until: { readonly retryAt?: number; readonly writeAt?: number }
   ) =>
     Effect.suspend(() => {
-      Object.assign(meter, until)
+      // Never sooner than was said: answers can overtake each other.
+      meter.retryAt = Math.max(meter.retryAt, until.retryAt ?? 0)
+      meter.writeAt = Math.max(meter.writeAt, until.writeAt ?? 0)
       return sql`INSERT INTO workflow_write_hosts (host, retry_at, write_at)
         VALUES (${meter.host}, ${meter.retryAt}, ${meter.writeAt})
         ON CONFLICT (host) DO UPDATE SET retry_at = excluded.retry_at, write_at = excluded.write_at`
@@ -328,6 +333,7 @@ const rateRefusal = (host: string, until: number, now: number, status?: number) 
   new ForgeWriteRefused({
     message: `${host} is limiting requests until ${new Date(Math.min(until, 8.64e15)).toISOString()}.`,
     ...(status === undefined ? {} : { status }),
+    limitedUntil: Math.min(until, now + maxDeadline),
     ...(until - now <= maxWait ? { waitUntil: until } : {})
   })
 

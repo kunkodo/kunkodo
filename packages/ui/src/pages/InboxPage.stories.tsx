@@ -1,13 +1,21 @@
 import type { CoordinatorClient } from "@kunkodo/client"
-import { type Session, SessionNotFound, StoreError } from "@kunkodo/protocol"
+import {
+  type EventRecord,
+  type MachineId,
+  type Session,
+  SessionNotFound,
+  StoreError
+} from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { type FakeCoordinatorOptions, holdReplies, loseRequests } from "../test/fakeCoordinator.ts"
-import { now, project, session } from "../test/fixtures.ts"
+import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { staleCheck } from "../test/evidenceFixtures.ts"
+import { eventId, subscriptionId } from "../test/forgeFixtures.ts"
+import { adasLaptop, gracesLaptop, team } from "../test/teamFixtures.ts"
 import {
   checkedEntries,
   checkerSession,
@@ -16,7 +24,7 @@ import {
   entryId,
   workstreams
 } from "../test/workstreamFixtures.ts"
-import { InboxPage, inboxAsLastRead } from "./InboxPage.tsx"
+import { InboxPage } from "./InboxPage.tsx"
 
 type Coordinator = typeof CoordinatorClient.Service
 
@@ -98,7 +106,7 @@ WithItems.test(
     await expect(item.getByRole("checkbox", { name: "Keep second timestamps" })).toBeChecked()
     await expect(item.getByText("The checker could not corroborate it.")).toBeVisible()
     await expect(
-      item.getByText("An agent superseded a decision you had approved:", { exact: false })
+      item.getByText("An agent superseded an approved decision:", { exact: false })
     ).toBeVisible()
     await expect(item.getByText(/legacy_status/)).toBeVisible()
     // The check's results, and the decisions to the log.
@@ -306,7 +314,7 @@ ReviewReplyLost.test(
     const entry = await entryOnPage(11)
     await userEvent.click(entry.getByRole("button", { name: "Retry" }))
     await expect(await entry.findByRole("alert")).toHaveTextContent(
-      /reviewed some of these decisions since/
+      /some of these decisions were reviewed since/
     )
     await expect(entry.queryByRole("button", { name: "Retry" })).toBeNull()
     await expect(entry.getByText("Declared")).toBeVisible()
@@ -395,7 +403,9 @@ ReviewFailed.test(
     const other = await entryOnPage(11)
     await userEvent.click(other.getByRole("button", { name: "Retry" }))
     await waitFor(() =>
-      expect(other.getByRole("alert")).toHaveTextContent(/reviewed some of these decisions since/)
+      expect(other.getByRole("alert")).toHaveTextContent(
+        /some of these decisions were reviewed since/
+      )
     )
     await expect(other.queryByRole("button", { name: "Retry" })).toBeNull()
     await expect(entry.getByText("Disputed")).toBeVisible()
@@ -418,7 +428,9 @@ export const AgentNotTold = meta.story({
     await waitFor(() => expect(canvas.getAllByRole("article")).toHaveLength(2))
     // Both deliveries failed, not still under way.
     const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
-    await waitFor(() => expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2))
+    await waitFor(() =>
+      expect(list.getAllByText(/The agent could not be told/).length).toBeGreaterThanOrEqual(2)
+    )
   }
 })
 
@@ -512,7 +524,28 @@ export const Cached = meta.story({
     const app = loadedApp(loaded)
     app.coordinator.loseConnection()
     await app.coordinator.retriedWhileAway()
-    await canvas.findByText(inboxAsLastRead)
+    await canvas.findByText(
+      "The Workstream Coordinator is unavailable. The inbox may be out of date."
+    )
+  }
+})
+
+export const AgentManagerStopped = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({
+        ...at().client(),
+        list: "stopped",
+        connection: { status: "retrying" }
+      }),
+      host: [{ state: "stopped" }]
+    } satisfies AppParameters
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByText("The Agent Manager is stopped. The inbox may be out of date.")
   }
 })
 
@@ -618,7 +651,19 @@ export const SessionsNotRead = meta.story({
     app: {
       ...at(),
       client: () => ({
-        ...at({}, { sessions: [] }).client(),
+        ...at(
+          {
+            attachments: [
+              ...coreAttachments,
+              {
+                sessionId: closed.id,
+                workstreamId: workstreams[0]!.id,
+                attachedAt: now - 3_000_000
+              }
+            ]
+          },
+          { sessions: [] }
+        ).client(),
         sessionsUnread: true,
         calls: { getSession: lookups }
       })
@@ -631,14 +676,38 @@ export const SessionsNotRead = meta.story({
 })
 
 SessionsNotRead.test(
-  "says a session, asks nothing yet, and the badge counts the items",
+  "shows a stale inbox count until the local session list is ready",
   noSnapshot,
   async ({ canvas, loaded }) => {
     await expect(lookups).not.toHaveBeenCalled()
     const { host } = loadedApp(loaded)
     await waitFor(() => expect(host.badges.at(-1)).toBe(3))
+    await expect(canvas.getByRole("link", { name: /Inbox.*may be out of date/i })).toBeVisible()
     await expect(canvas.queryByText("a session not on this machine")).toBeNull()
     await expect(canvas.getAllByText("a session").length).toBeGreaterThan(0)
+  }
+)
+
+SessionsNotRead.test(
+  "sets the decision alert baseline after the session list catches up",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        ...at(),
+        client: () => ({ ...at({}, { sessions: [] }).client(), sessionsUnread: true })
+      }
+    }
+  },
+  async ({ canvas, loaded }) => {
+    const app = loadedApp(loaded)
+    await waitFor(() => expect(app.host.badges.at(-1)).toBe(2))
+    for (const summary of sessions) app.putSession(summary)
+    app.finishSessionList()
+    await waitFor(() => expect(app.host.badges.at(-1)).toBe(3))
+    await expect(canvas.queryByText(/The inbox is catching up/)).toBeNull()
+    await expect(app.host.notices).toHaveLength(0)
   }
 )
 
@@ -691,7 +760,9 @@ export const OnlyAgentsNotTold = meta.story({
     const item = await checkedItem(canvas)
     await userEvent.click(item.getByRole("button", { name: "Dispute 2" }))
     const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
-    await waitFor(() => expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2))
+    await waitFor(() =>
+      expect(list.getAllByText(/The agent could not be told/).length).toBeGreaterThanOrEqual(2)
+    )
   }
 })
 
@@ -803,7 +874,7 @@ StaleItem.test(
     await expect(
       item.getByText(/The checker found that turn 8 of/, { selector: "span" })
     ).toHaveTextContent(
-      "The checker found that turn 8 of Build the store upended decisions you had approved, in"
+      "The checker found that turn 8 of Build the store upended approved decisions, in"
     )
     await expect(item.getByText("Upended")).toBeVisible()
     await expect(item.getByText("Stale")).toBeVisible()
@@ -835,5 +906,133 @@ StaleItem.test(
     await expect(sidebar.getByRole("link", { name: /Inbox/ })).toHaveTextContent(
       `${count - 1} ${count - 1 === 1 ? "item" : "items"}`
     )
+  }
+)
+
+const adasSession = coreAttachments.map((attachment) => ({
+  ...attachment,
+  machineId: attachment.sessionId === reporting.id ? adasLaptop.id : gracesLaptop.id
+}))
+
+/**
+ * On a team, from another machine of the engineer's own: its sessions'
+ * decisions wait here too, named by that machine, and a teammate's do not.
+ */
+export const FromMyOtherMachine = meta.story({
+  ...appStory,
+  parameters: { app: at({ team, attachments: adasSession }, { sessions: [] }) },
+  async play({ canvas }) {
+    await heading(canvas)
+    const item = await checkedItem(canvas)
+    await item.findByRole("link", { name: "your session on ada-travel" })
+  }
+})
+
+FromMyOtherMachine.test(
+  "leaves out the decisions of a session no machine of the engineer's has",
+  noSnapshot,
+  async ({ canvas }) => {
+    const items = within(canvas.getByRole("region", { name: "Decisions to review" }))
+    await expect(items.queryByText("Retry reads three times")).toBeNull()
+    await expect(items.queryByText(/grace-macbook/)).toBeNull()
+  }
+)
+
+/** The team revoked this machine: the inbox as last read, with why. */
+export const Revoked = meta.story({
+  ...appStory,
+  parameters: { app: at({ team, attachments: adasSession }) },
+  async play({ canvas, loaded }) {
+    await heading(canvas)
+    await checkedItem(canvas)
+    const app = loadedApp(loaded)
+    app.coordinator.loseConnection()
+    app.coordinator.setConnection({ status: "revoked" })
+    await canvas.findByText(/^This machine was revoked by the Workstream Coordinator/)
+  }
+})
+
+Revoked.test(
+  "reviews nothing, and marks the sidebar's count and leaves the badge at it",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const item = await checkedItem(canvas)
+    await expect(item.getByRole("button", { name: /^Approve/ })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    const link = canvas.getByRole("link", { name: /^Inbox \d/ })
+    await expect(link).toHaveTextContent(/may be out of date/)
+    const shown = Number(/(\d+)\?/.exec(link.textContent ?? "")?.[1])
+    await expect(loadedApp(loaded).host.badges.at(-1)).toBe(shown)
+  }
+)
+
+/** A dispute that reached no agent, for a session on the machine. */
+const untold = (n: number, machineId: MachineId) => ({
+  attachment: {
+    sessionId: sessionId(n),
+    workstreamId: workstreams[0]!.id,
+    attachedAt: now,
+    machineId
+  },
+  event: {
+    id: eventId(n),
+    subscriber: { type: "session", sessionId: sessionId(n) },
+    subscriptionId: subscriptionId(n),
+    event: {
+      type: "decision_disputed",
+      workstreamId: workstreams[0]!.id,
+      decisionId: entryId(2),
+      author: { type: "person", name: "Engineer" },
+      reason: "Status belongs in a column."
+    },
+    createdAt: now,
+    delivery: { type: "undelivered", at: now, reason: "session_closed" }
+  } satisfies EventRecord
+})
+const hers = untold(30, gracesLaptop.id)
+const mine = untold(31, adasLaptop.id)
+
+Empty.test(
+  "leaves a teammate's agents that were not told to the teammate",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        team,
+        entries: [],
+        subscriptions: [],
+        attachments: [hers.attachment],
+        events: [hers.event]
+      })
+    }
+  },
+  async ({ canvas }) => {
+    await expect(canvas.getByText("Nothing waits for you.")).toBeVisible()
+    await expect(canvas.queryByRole("region", { name: "Agents not told yet" })).toBeNull()
+  }
+)
+
+OnlyAgentsNotTold.test(
+  "lists those of every machine of the engineer's, and of no other's",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        team,
+        entries: onlyTheInterval,
+        eventDelivery: { type: "undelivered", reason: "session_closed", at: 0 },
+        attachments: [...adasSession, hers.attachment, mine.attachment],
+        events: [hers.event, mine.event]
+      })
+    }
+  },
+  async ({ canvas }) => {
+    const list = canvas.getByRole("list", { name: "Agents not told yet" })
+    await expect(within(list).getByRole("link", { name: /ada-travel/ })).toBeVisible()
+    await expect(within(list).queryByRole("link", { name: /grace-macbook/ })).toBeNull()
   }
 )

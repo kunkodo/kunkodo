@@ -1,9 +1,10 @@
 import { type AgentEvent, canonicalItemUrl, WorkflowId } from "@kunkodo/protocol"
-import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
-export { hasOwnWorkflowComment, workflowCommentMarker } from "@kunkodo/protocol"
+export { hasWorkflowComment, workflowCommentMarker } from "@kunkodo/protocol"
 
 /** Labels currently produce no event. State changes and transitions need a receipt. */
 export type WorkflowStateWrite = {
@@ -22,11 +23,14 @@ const stateItem = (url: string) => canonicalItemUrl(url).replace(/\/pulls?\/(\d+
  * a write mark a change of state, so a receipt says what the workflow set. It
  * holds in every workstream from the write until an event shows the item in
  * another state, which `ended_at` keeps: an event told late is still judged
- * by when it was recorded. The two services' clocks have to agree for that,
- * and do on one machine.
+ * by when it was recorded. Every time here is the Coordinator's: an event's is
+ * when it recorded it, and a write's or a reading's is what it answered then
+ * (`coordinatorTime`), so that this machine's clock decides nothing
+ * (team-coordinator 0019).
  */
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const scope = yield* workflowCoordinatorScope
   const receipt = SqlSchema.findOneOption({
     Request: Schema.Struct({
       workflowId: WorkflowId,
@@ -38,17 +42,18 @@ const make = Effect.gen(function* () {
     Result: Schema.Struct({ found: Schema.Literal(1) }),
     execute: ({ workflowId, item, state, status, at }) => sql`
       SELECT 1 AS found FROM workflow_state_writes
-      WHERE workflow_id = ${workflowId} AND item = ${item}
+      WHERE coordinator_scope = ${scope} AND workflow_id = ${workflowId} AND item = ${item}
         AND state = ${state} AND status IS ${status}
         AND at <= ${at} AND (ended_at IS NULL OR ${at} < ended_at)
       LIMIT 1
     `
   })
   const recordStateWrite = Effect.fn("WorkflowEventOrigin.recordStateWrite")(
-    function* (workflowId: WorkflowId, key: string, write: WorkflowStateWrite) {
-      const at = yield* Clock.currentTimeMillis
-      yield* sql`INSERT INTO workflow_state_writes (workflow_id, write_key, item, state, status, at)
-      VALUES (${workflowId}, ${key}, ${stateItem(write.itemUrl)}, ${write.state}, ${write.status ?? null}, ${at})
+    function* (workflowId: WorkflowId, key: string, write: WorkflowStateWrite, at: number) {
+      yield* sql`INSERT INTO workflow_state_writes
+        (workflow_id, write_key, item, state, status, at, coordinator_scope)
+      VALUES (${workflowId}, ${key}, ${stateItem(write.itemUrl)}, ${write.state},
+        ${write.status ?? null}, ${at}, ${scope})
       ON CONFLICT (write_key) DO UPDATE
         SET at = excluded.at, unmade_at = NULL, ended_at = NULL`
     },
@@ -63,13 +68,12 @@ const make = Effect.gen(function* () {
   )
 
   /**
-   * Notes that Kunkodo's own reading, after a write whose answer was lost,
+   * Notes at which time Kunkodo's own reading, after a write whose answer was lost,
    * found the item in another state. The write can still land, so the receipt
    * holds until `giveUp`.
    */
   const readUnmade = Effect.fn("WorkflowEventOrigin.readUnmade")(
-    function* (key: string) {
-      const at = yield* Clock.currentTimeMillis
+    function* (key: string, at: number) {
       yield* sql`UPDATE workflow_state_writes SET unmade_at = ${at} WHERE write_key = ${key}`
     },
     Effect.catchTag("SqlError", storeFailures("WorkflowEventOrigin.readUnmade").SqlError)
@@ -95,18 +99,18 @@ const make = Effect.gen(function* () {
       if (event.type !== "forge_state_changed") return
       const status = event.status ?? null
       yield* sql`UPDATE workflow_state_writes AS receipt SET ended_at = ${createdAt}
-        WHERE item = ${stateItem(event.item.url)} AND ended_at IS NULL AND at <= ${createdAt}
+        WHERE coordinator_scope = ${scope} AND item = ${stateItem(event.item.url)} AND ended_at IS NULL AND at <= ${createdAt}
           AND (state <> ${event.state} OR status IS NOT ${status})
           AND (
             NOT EXISTS (
               SELECT 1 FROM workflow_state_writes AS own
-              WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+              WHERE own.coordinator_scope = ${scope} AND own.workflow_id = receipt.workflow_id AND own.item = receipt.item
                 AND own.state = ${event.state} AND own.status IS ${status}
                 AND own.ended_at IS NULL AND own.at < receipt.at
             )
             OR EXISTS (
               SELECT 1 FROM workflow_state_writes AS own
-              WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+              WHERE own.coordinator_scope = ${scope} AND own.workflow_id = receipt.workflow_id AND own.item = receipt.item
                 AND own.state = ${event.state} AND own.status IS ${status}
                 AND own.at > receipt.at AND own.at <= ${createdAt}
             )

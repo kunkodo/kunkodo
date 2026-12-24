@@ -1,10 +1,13 @@
 import { WorkflowOutsideWrites, WorkflowWriteRuntime } from "./WorkflowOutsideWrites.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
   type EnablementId,
   type EventEnvelope,
   type IdempotencyKey,
+  type MemberId,
+  type NamedMember,
   type WorkflowDeliveryOutcome,
   type WorkflowFeedPosition,
   type WorkflowDefinitionInput,
@@ -19,14 +22,28 @@ import {
 import { DataWorkflow, DataWorkflowLayer, WorkflowEngine } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Layer, Option, Stream } from "effect"
 import { CoordinatorConnection } from "./CoordinatorConnection.ts"
+import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { laterDefinition } from "./PinnedDefinition.ts"
 import { WorkflowAgentSteps } from "./WorkflowAgentSteps.ts"
 import { WorkflowEnablements, type EnablementRow } from "./WorkflowEnablements.ts"
-import { hasOwnWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
+import { hasWorkflowComment, WorkflowEventOrigin } from "./WorkflowEventOrigin.ts"
 import { shownRun, WorkflowStore } from "./WorkflowStore.ts"
 
 const retryDelay = 1000
 const maxRetryDelay = 30_000
+
+/**
+ * Whether a comment is the engineer's own, `self` being whose machine this is
+ * at the Coordinator (team-coordinator 0025). What a teammate writes is an
+ * outside comment. One with `engineer` trust and no member named can be
+ * anyone's, theirs among them, so it is taken for theirs: a run missed is seen
+ * and can be put right, and one that starts itself again is not.
+ */
+const isOwnComment = (
+  { trust, member }: { readonly trust: string; readonly member?: NamedMember },
+  self: MemberId | undefined
+) => trust === "engineer" && (member === undefined || self === undefined || member.id === self)
+
 const nextDelay = (delay: number) => Math.min(delay * 2, maxRetryDelay)
 
 const make = Effect.gen(function* () {
@@ -36,9 +53,10 @@ const make = Effect.gen(function* () {
   const agents = yield* WorkflowAgentSteps
   const writes = yield* WorkflowWriteRuntime
   const coordinator = yield* CoordinatorConnection
+  const cursors = yield* CoordinatorEventStore
   const origins = yield* WorkflowEventOrigin
   const signals = yield* WorkflowSignals
-  const storeId = enablements.managerId
+  const storeId = enablements.storeId
 
   const submit = Effect.fn("WorkflowManager.submit")(function* (id: WorkflowRunId) {
     const row = yield* store.byId(id)
@@ -145,12 +163,10 @@ const make = Effect.gen(function* () {
     return shownRun((yield* store.byId(runId)).value)
   })
 
-  const outcomeOf = Effect.fn("WorkflowManager.outcomeOf")(function* ({
-    record
-  }: EventEnvelope): Effect.fn.Return<
-    WorkflowDeliveryOutcome | undefined,
-    WorkflowRequestError | StoreError
-  > {
+  const outcomeOf = Effect.fn("WorkflowManager.outcomeOf")(function* (
+    { record }: EventEnvelope,
+    self: MemberId | undefined
+  ): Effect.fn.Return<WorkflowDeliveryOutcome | undefined, WorkflowRequestError | StoreError> {
     const { subscriber, event, id } = record
     if (subscriber.type !== "workflow") return { type: "undelivered", reason: "workflow_disabled" }
     const runId = WorkflowRunId.make(`event:${subscriber.enablementId}:${id}`)
@@ -180,7 +196,9 @@ const make = Effect.gen(function* () {
       return { type: "undelivered", reason: "workflow_moved" }
     if (
       event.type === "forge_comment_added" &&
-      (event.author.trust === "engineer" || hasOwnWorkflowComment(event.body, value.workflowId))
+      // Nor does what a run posted, whoever's: two workflows that each answer
+      // comments would go on answering each other.
+      (isOwnComment(event.author, self) || hasWorkflowComment(event.body))
     )
       return { type: "undelivered", reason: "own_write" }
     if (yield* origins.ownWrite(record, value.workflowId))
@@ -193,19 +211,22 @@ const make = Effect.gen(function* () {
 
   const deliver = Effect.fn("WorkflowManager.deliver")(function* (
     envelope: EventEnvelope,
-    from: number
+    self: MemberId | undefined,
+    advance: Effect.Effect<void, StoreError>
   ) {
     const { subscriber, id } = envelope.record
-    if (subscriber.type !== "workflow" || subscriber.managerId !== enablements.managerId)
-      return yield* enablements.advance(from, envelope.cursor)
+    // The other events of the stream, its sessions', have a reader of their
+    // own. Every workflow's is of one enabled on this machine: the Coordinator
+    // goes by the connection, and names the Agent Manager as it was enrolled.
+    if (subscriber.type !== "workflow") return yield* advance
     // Whatever becomes of the event, it says how the item is now.
     yield* origins.observe(envelope.record)
-    const outcome = yield* enablements.withLock(outcomeOf(envelope))
+    const outcome = yield* enablements.withLock(outcomeOf(envelope, self))
     if (outcome === undefined) {
       yield* Effect.logWarning(
         `Workflow event ${id} remains pending: its workflow's version is from a later Kunkodo.`
       )
-      return yield* enablements.advance(from, envelope.cursor)
+      return yield* advance
     }
     yield* coordinator
       .manager((client) =>
@@ -218,7 +239,7 @@ const make = Effect.gen(function* () {
         })
       )
       .pipe(Effect.catchTag("EventDeliveryConflict", () => Effect.void))
-    yield* enablements.advance(from, envelope.cursor)
+    yield* advance
   })
 
   let eventDelay = retryDelay
@@ -226,25 +247,30 @@ const make = Effect.gen(function* () {
     eventDelay = retryDelay
   })
   const consumeEvents = Effect.gen(function* () {
-    const after = yield* enablements.cursor
     // Nothing to read until the first subscription is confirmed.
-    if (Option.isNone(after)) return yield* Effect.never
-    let position = after.value.cursor
+    if (!(yield* cursors.hasRead("workflows"))) return yield* Effect.never
+    let logId = ""
+    let self: MemberId | undefined
+    let position = 0
     let connectedAt: number | undefined
     yield* coordinator
       .events(
-        position,
-        () =>
+        (log) =>
           Effect.gen(function* () {
             connectedAt = yield* Clock.currentTimeMillis
+            logId = log.id
+            self = log.memberId
+            position = yield* cursors.resume("workflows", log)
+            return position
           }),
         enablements.managerId
       )
       .pipe(
         Stream.runForEach((envelope) =>
           Effect.gen(function* () {
-            yield* deliver(envelope, position)
-            position = envelope.cursor
+            const { cursor } = envelope
+            yield* deliver(envelope, self, cursors.advance("workflows", logId, position, cursor))
+            position = cursor
             yield* resetEventDelay
           })
         ),
@@ -308,13 +334,14 @@ const make = Effect.gen(function* () {
     }
   }).pipe(Effect.forkScoped)
   yield* Effect.gen(function* () {
-    // A confirmed subscription opens the latch once it has set the cursor, or
-    // moved it back: the reader starts again from there.
+    // A confirmed subscription that has set the cursor or moved it back, or a
+    // log found to have gone back: the reader starts again from there.
+    const { workflows: rewound } = cursors.rewound
     while (true) {
-      yield* signals.eventsReady.close
+      yield* rewound.close
       const moved = yield* Effect.raceFirst(
         Effect.as(consumeEvents, false),
-        Effect.as(signals.eventsReady.await, true)
+        Effect.as(rewound.await, true)
       )
       if (moved) continue
       yield* Effect.sleep(eventDelay)
@@ -342,6 +369,7 @@ const make = Effect.gen(function* () {
     disable: enablements.disable,
     chooseVersion: enablements.chooseVersion,
     enablements: enablements.list,
+    listSoloPins: enablements.listSoloPins,
     enablementAnswer: enablements.answer
   }
 })
@@ -378,6 +406,14 @@ export class WorkflowManager extends Context.Service<
     Layer.provide([WorkflowStore.projection, WorkflowAgentSteps.steps, WorkflowOutsideWrites]),
     Layer.provide([WorkflowAgentSteps.layer, WorkflowEnablements.layer, WorkflowEventOrigin.layer]),
     Layer.provide(WorkflowStore.layer),
-    Layer.provide(WorkflowEngine.layer)
+    Layer.provide(
+      Layer.unwrap(
+        Effect.map(workflowCoordinatorScope, (scope) =>
+          scope === ""
+            ? WorkflowEngine.layer
+            : WorkflowEngine.layerWithPrefix(`kunkodo_workflow_${scope}`)
+        )
+      )
+    )
   )
 }

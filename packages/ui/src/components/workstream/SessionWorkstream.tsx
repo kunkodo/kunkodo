@@ -6,6 +6,7 @@ import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { stageLabel } from "../../lib/workstreams.ts"
 import { Button } from "../ui/button.tsx"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.tsx"
+import { SharingNote } from "../team/SharingNote.tsx"
 import { ActionFeedback } from "./ActionFeedback.tsx"
 
 /** Where a session is, as far as the Coordinator's feed and the engineer's pending choice say. */
@@ -45,6 +46,12 @@ export interface SessionWorkstreamProps {
   readonly unavailable?: string | undefined
   /** Why nothing can be changed now: unreachable, or its feeds catching up. */
   readonly blocked?: string | undefined
+  /**
+   * Whether adding it, the session's first time in a workstream, lets
+   * teammates read its transcript (team-coordinator 0005): said before it is
+   * added, which waits while that is not known.
+   */
+  readonly sharing?: boolean | "unknown" | undefined
 }
 
 /**
@@ -61,7 +68,8 @@ export function SessionWorkstream({
   onChange,
   shows,
   unavailable,
-  blocked: waitingFor = unavailable
+  blocked: waitingFor = unavailable,
+  sharing = false
 }: SessionWorkstreamProps) {
   const id = useId()
   const [choosing, setChoosing] = useState(false)
@@ -80,9 +88,16 @@ export function SessionWorkstream({
   const reason =
     waitingFor ??
     (membership.state === "unknown" ? "Waiting for the Workstream Coordinator." : undefined)
+  // Asked again, an attach shares what it would have shared the first time.
+  const attachLost = retry !== undefined && state?.input.type === "attach"
+  const retryBlocked =
+    waitingFor ??
+    (attachLost && sharing === "unknown"
+      ? "Waiting for the Workstream Coordinator's record of the team."
+      : undefined)
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (target === null || blocked) return
+    if (target === null || blocked || sharing === "unknown") return
     setChoosing(false)
     setTarget(null)
     void run({ type: "attach", workstreamId: target, idempotencyKey: crypto.randomUUID() })
@@ -193,7 +208,7 @@ export function SessionWorkstream({
           <Button
             type="submit"
             size="xs"
-            disabled={target === null || blocked}
+            disabled={target === null || blocked || sharing === "unknown"}
             focusableWhenDisabled
           >
             {membership.state === "in" ? "Move" : "Add"}
@@ -201,12 +216,20 @@ export function SessionWorkstream({
           <Button type="button" size="xs" variant="ghost" onClick={() => setChoosing(false)}>
             Cancel
           </Button>
+          {sharing === false ? null : <SharingNote sharing={sharing} className="basis-full" />}
         </form>
       ) : null}
+      {attachLost && !choosing && sharing !== false ? <SharingNote sharing={sharing} /> : null}
       <ActionFeedback
         state={state}
-        unavailable={waitingFor}
-        onRetry={retry === undefined ? undefined : () => void retry()}
+        unavailable={retryBlocked}
+        onRetry={
+          retry === undefined
+            ? undefined
+            : () => {
+                if (retryBlocked === undefined) void retry()
+              }
+        }
         unconfirmed="Sent. The Workstream Coordinator's feed has not shown it yet."
       />
     </div>

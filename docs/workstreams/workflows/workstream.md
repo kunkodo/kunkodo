@@ -60,16 +60,17 @@ Recorded as the epic goes, for the operator's review at the end:
   and its bounds, checked over every way a run can go, with problems in words; a
   new version names the one it is based on; names are unique; versions carry the
   session's stamp.
-- **Workflow subscriptions and events** (0009): the kinds read from the version,
-  one subscription per enablement, each change of it expecting a revision, told
-  of a dispute or a supersede whether the agent is or not, and of the items
-  decisions and the workstream itself link and its sessions opened, comments
-  only since the item was linked and the kind followed; events kept from readers
-  from before workflows.
+- **Workflow subscriptions and events** (0009, superseded by team-coordinator
+  0024): the kinds read from the version, one subscription per enablement, each
+  change of it expecting a revision, told of a dispute or a supersede whether
+  the agent is or not, and of the items decisions and the workstream itself link
+  and its sessions opened, comments only since the item was linked and the kind
+  followed; events kept from readers from before workflows.
 - **Run pointers** (0010): a `workflow_pointer` entry, authored by the workflow.
-- **Run delivery and recovery** (0011): pin the definition at reservation,
-  settle an agent step by its prompt's turn, and serialize subscription changes.
-  A comment the engineer writes never starts a workflow run, narrowing 0004.
+- **Run delivery and recovery** (0011, superseded by team-coordinator 0019 and
+  then 0025): pin the definition at reservation, settle an agent step by its
+  prompt's turn, and serialize subscription changes. A comment the engineer
+  writes never starts a workflow run, narrowing 0004.
 - **Authoring by chat** (0014): the whole format in `write_workflow`'s
   description, with no other call for it; the reader's problems as the answer; a
   step's mode checked by the Agent Manager; every answer small enough for Codex
@@ -191,7 +192,8 @@ of this epic touches it.
   has, with the steps, which a long history makes slow to read again.
 - **A Coordinator on another machine** (0011, epic 7): a workflow's receipt for
   a state it set compares the Agent Manager's clock with the Coordinator's, and
-  allows for no difference between them.
+  allows for no difference between them. Taken by team-coordinator 0004: only
+  the Coordinator's times are compared.
 - **State writes across Agent Managers** (0011): carry state-change provenance
   across machines before routing the same workflow to multiple managers.
 - **Outside writes that land after cancellation's read-back** (0016): record a
@@ -226,8 +228,11 @@ of this epic touches it.
 
 ## Left to later epics
 
-- **Epic 7:** runs caused by a teammate's event; writes attributed on a shared
-  team Agent Manager; the library shared by a team; webhooks; routing events to
-  another machine's Agent Manager.
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): runs
+  caused by a teammate's event, which belong to the member who enabled the
+  workflow; one enablement per workflow per workstream; the library shared by a
+  team (team-coordinator 0007); routing events to another machine's Agent
+  Manager (team-coordinator 0004). Writes attributed on a shared team Agent
+  Manager and webhooks moved to its backlog (team-coordinator 0001).
 - **Epic 8:** reading workflows and their runs on the phone; building them there
   is ruled out.

@@ -1,9 +1,10 @@
 import { SqliteClient } from "@effect/sql-sqlite-node"
-import { HideDefects } from "@kunkodo/local-server"
+import { ConnectionPrincipal, HideDefects } from "@kunkodo/local-server"
 import { ManagerCoordinatorRpcs } from "@kunkodo/protocol"
-import { Duration, Effect, Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { RpcTest } from "effect/rpc"
-import { CoordinatorConfig } from "../../../workstream-coordinator/src/CoordinatorConfig.ts"
+import { SqlClient } from "effect/sql"
+import { TeamStore } from "../../../workstream-coordinator/src/TeamStore.ts"
 import {
   ManagerRpcHandlersLive,
   ManagerServerRpcs
@@ -12,22 +13,11 @@ import { storesOn } from "../../../workstream-coordinator/src/test/TestStores.ts
 import { WorkstreamStore } from "../../../workstream-coordinator/src/WorkstreamStore.ts"
 import type { ManagerHandlers } from "./FakeCoordinator.ts"
 
-const config = Layer.succeed(
-  CoordinatorConfig,
-  CoordinatorConfig.of({
-    port: 0,
-    allowedOrigins: [],
-    dataDir: "",
-    engineerName: "Ada",
-    forgePollInterval: Duration.seconds(60),
-    forgeLoopbackOrigins: {}
-  })
-)
-
 /**
  * The Coordinator itself in this process, on a SQLite database of its own in
  * memory: a client of its manager group and the same as handlers, for
- * `fakeCoordinator`, and its store, for what a test does there as the engineer. For what depends on how the two services'
+ * `fakeCoordinator`, its store, for what a test does there as the engineer, and
+ * its database. For what depends on how the two services'
  * records meet. A test replaces a handler to lose its reply.
  */
 export const realCoordinator = Effect.gen(function* () {
@@ -35,10 +25,12 @@ export const realCoordinator = Effect.gen(function* () {
   const services = yield* Layer.build(
     ManagerRpcHandlersLive.pipe(
       Layer.provideMerge(HideDefects.layer("Workstream Coordinator")),
-      Layer.provide(config),
+      Layer.provideMerge(Layer.succeed(ConnectionPrincipal, { type: "local" })),
       Layer.provideMerge(storesOn(SqliteClient.layer({ filename: ":memory:" })))
     )
   )
+  const team = yield* Effect.provideContext(TeamStore, services)
+  yield* team.initialize("Ada")
   const client = yield* RpcTest.makeClient(ManagerServerRpcs).pipe(Effect.provideContext(services))
   const calls = client as unknown as Record<string, (payload: unknown) => unknown>
   const handlers = Object.fromEntries(
@@ -47,5 +39,10 @@ export const realCoordinator = Effect.gen(function* () {
       (payload: unknown) => calls[tag]!(payload)
     ])
   ) as ManagerHandlers
-  return { client, handlers, store: yield* Effect.provideContext(WorkstreamStore, services) }
+  return {
+    client,
+    handlers,
+    store: yield* Effect.provideContext(WorkstreamStore, services),
+    sql: yield* Effect.provideContext(SqlClient.SqlClient, services)
+  }
 })

@@ -1,11 +1,7 @@
 import type { AgentManagerStatus } from "@kunkodo/ui"
 import { contextBridge, ipcRenderer } from "electron"
 import { channels } from "../shared/channels.ts"
-import {
-  agentManagerUrlArgument,
-  coordinatorUrlArgument,
-  type PreloadApi
-} from "../shared/PreloadApi.ts"
+import { agentManagerUrlArgument, type PreloadApi } from "../shared/PreloadApi.ts"
 
 // The page's only way to the main process (client decision 0002). The page
 // runs sandboxed and isolated; it gets these functions and nothing else.
@@ -43,8 +39,18 @@ function serviceStatus(read: string, changed: string) {
 
 const api: PreloadApi = {
   agentManagerUrl: serviceUrl(agentManagerUrlArgument),
-  coordinatorUrl: serviceUrl(coordinatorUrlArgument),
-  coordinatorToken: () => ipcRenderer.invoke(channels.coordinatorToken),
+  coordinatorToken: (url) => ipcRenderer.invoke(channels.coordinatorToken, url),
+  coordinatorAddress: () => ipcRenderer.invoke(channels.coordinatorAddress),
+  joinCoordinator: (input) => ipcRenderer.invoke(channels.joinCoordinator, input),
+  leaveCoordinator: () => ipcRenderer.invoke(channels.leaveCoordinator),
+  localWorkstreams: () => ipcRenderer.invoke(channels.localWorkstreams),
+  importWorkstream: (id, transferId) =>
+    ipcRenderer.invoke(channels.importWorkstream, id, transferId),
+  onCoordinatorChanged: (reload) => {
+    const listener = () => reload()
+    ipcRenderer.on(channels.coordinatorChanged, listener)
+    return () => ipcRenderer.removeListener(channels.coordinatorChanged, listener)
+  },
   coordinatorStatus: serviceStatus(channels.coordinatorStatus, channels.coordinatorStatusChanged),
   clientToken: () => ipcRenderer.invoke(channels.clientToken),
   // Always to the store's own channel, whatever the page names.

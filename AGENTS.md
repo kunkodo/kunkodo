@@ -12,9 +12,8 @@ A pnpm workspace (decision 0025):
 
 - `apps/agent-manager`: the per-machine service. Clients prove that they have
   its token to connect. It serves a browser one page, which says that it runs.
-- `apps/workstream-coordinator`: the shared service. Clients prove that they
-  have its own token, separate from the Agent Manager's. **FSL-1.1-ALv2**,
-  unlike the rest of the repository (Apache-2.0).
+- `apps/workstream-coordinator`: the shared service. Clients prove possession of
+  its local token or an enrolled machine's secret. Licensed **FSL-1.1-ALv2**.
 - `apps/desktop`: the Electron shell (electron-vite), with its own renderer
   bundle of `packages/ui`. Its main process starts the Agent Manager and
   Workstream Coordinator, hands the page each service's token and keeps the
@@ -23,9 +22,10 @@ A pnpm workspace (decision 0025):
 - `packages/protocol`: Effect Schemas and the RPC groups.
 - `packages/data-directory`: where the services keep their data (decision 0031),
   and the files with the local services' client tokens. Node-only.
-- `packages/local-server`: what both services share to listen on this machine
-  (workstream-coordinator-core 0009): the guard and its proofs, the loopback
-  listener, the exclusive SQLite lock and `Shutdown`. Node-only.
+- `packages/local-server`: the shared Node HTTP listener, request guard and
+  proofs, exclusive SQLite lock, and `Shutdown` (team-coordinator 0014). The
+  Agent Manager binds to IPv4 loopback. The Coordinator can configure its
+  listener and accepted public authorities.
 - `packages/client`: RPC clients, the TanStack DB collections and the
   transcript.
 - `packages/workflow`: the workflow engine wiring and interpreter.

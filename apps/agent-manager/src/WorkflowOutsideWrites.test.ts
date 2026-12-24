@@ -13,7 +13,7 @@ import {
   WorkstreamId,
   type IntegrationKey,
   maxWorkflowCommentLength,
-  hasOwnWorkflowComment
+  hasWorkflowComment
 } from "@kunkodo/protocol"
 import { OutsideWrites, type WriteStep } from "@kunkodo/workflow"
 import { Clock, Effect, Fiber, FileSystem, Layer, Redacted, type Scope } from "effect"
@@ -86,7 +86,12 @@ const fixture = (
 ) => {
   const forge = fakeForgeWriteProvider()
   const pointers = new Map<string, WorkflowPointerInput>()
-  const controls = { losePointer: false, linked: true }
+  const controls: {
+    losePointer: boolean
+    linked: boolean
+    /** The Coordinator's time as this machine's clock has another, or none while it is away. */
+    time: (now: number) => number | undefined
+  } = { losePointer: false, linked: true, time: (now) => now }
   const at = WorkflowOutsideWrites.pipe(
     Layer.provideMerge(WorkflowEventOrigin.layer),
     Layer.provideMerge(WorkflowStore.layer),
@@ -97,6 +102,11 @@ const fixture = (
     ),
     Layer.provide(
       fakeCoordinator(undefined, {
+        Health: () =>
+          Effect.map(Clock.currentTimeMillis, (now) => {
+            const time = controls.time(now)
+            return { status: "ok", version: "fake", ...(time === undefined ? {} : { time }) }
+          }),
         ListJiraSites: () => Effect.succeed({ hosts: [keys.jira.host] }),
         IsWorkflowItemLinked: () => Effect.succeed(controls.linked),
         WriteWorkflowPointer: ({ entry, idempotencyKey }) =>
@@ -176,7 +186,7 @@ for (const provider of ["github", "gitea"] as const) {
         assert.deepStrictEqual([...forge.labels[provider].keys()], ["keep", "new"])
         assert.lengthOf(forge.comments[provider], 1)
         const body = forge.comments[provider][0]!
-        assert.isTrue(hasOwnWorkflowComment(body.slice(0, 800), run.workflowId))
+        assert.isTrue(hasWorkflowComment(body.slice(0, 800)))
         assert.isAtMost(body.length, 30_000)
         assert.match(body, /Posted by the Kunkodo workflow on the engineer's behalf\.$/)
         assert.deepStrictEqual(
@@ -687,6 +697,41 @@ it.effect("takes a close for its own only while one that was never confirmed is 
     assert.isTrue(yield* closeTaken(30 * 60_000))
     yield* TestClock.adjust("31 minutes")
     assert.strictEqual((yield* Fiber.join(writing)).outcome, "failed")
+    assert.strictEqual(forge.state.github, "open")
+    assert.isFalse(yield* closeTaken(week))
+  }).pipe(Effect.provide(at))
+})
+
+for (const [name, skew] of [
+  ["ahead of", 2 * 60 * 60_000],
+  ["behind", -2 * 60 * 60_000]
+] as const)
+  it.effect(`goes by the Coordinator's times alone where its clock is ${name} this one's`, () => {
+    const { at, reserve, controls } = fixture()
+    controls.time = (now) => now + skew
+    const start = 10 * 60 * 60_000
+    return Effect.gen(function* () {
+      yield* reserve
+      yield* beginStep
+      yield* TestClock.adjust(start)
+      const landing = yield* Effect.forkChild(writeStep(close))
+      yield* TestClock.adjust("1 minute")
+      assert.deepStrictEqual(yield* Fiber.join(landing), { outcome: "done" })
+      // A close from before the write by the Coordinator's clock, and one since.
+      assert.isFalse(yield* closeTaken(start + skew - 1))
+      assert.isTrue(yield* closeTaken(start + skew))
+    }).pipe(Effect.provide(at))
+  })
+
+it.effect("changes no state that it could not time by the Coordinator's clock", () => {
+  const { forge, at, reserve, controls } = fixture()
+  controls.time = () => undefined
+  return Effect.gen(function* () {
+    yield* reserve
+    yield* beginStep
+    const result = yield* writeStep(close)
+    assert.strictEqual(result.outcome, "failed")
+    if (result.outcome === "failed") assert.include(result.reason, "so it was not made")
     assert.strictEqual(forge.state.github, "open")
     assert.isFalse(yield* closeTaken(week))
   }).pipe(Effect.provide(at))

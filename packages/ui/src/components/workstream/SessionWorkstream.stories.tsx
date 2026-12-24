@@ -1,13 +1,19 @@
 import { WorkstreamActionFailed } from "@kunkodo/client"
 import { StoreError } from "@kunkodo/protocol"
-import { expect, fn, within } from "storybook/test"
+import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
 import { sessionId } from "../../test/fixtures.ts"
+import { useStore } from "../../AppContext.tsx"
+import { settable } from "../../test/fakeClient.ts"
 import { held } from "../../test/held.ts"
 import { noSnapshot } from "../../test/storyTest.ts"
 import { loadRouter, withRouter } from "../../test/withRouter.tsx"
 import { coreWorkstream, workstreams } from "../../test/workstreamFixtures.ts"
-import { type MembershipInput, SessionWorkstream } from "./SessionWorkstream.tsx"
+import {
+  type MembershipInput,
+  SessionWorkstream,
+  type SessionWorkstreamProps
+} from "./SessionWorkstream.tsx"
 import { findOption } from "../../test/options.ts"
 
 const confirmed = async () => ({ cursor: 1, confirmation: "confirmed" })
@@ -241,3 +247,65 @@ export const Unconfirmed = meta.story({
     await canvas.findByText("Sent. The Workstream Coordinator's feed has not shown it yet.")
   }
 })
+
+/** Adding a session to its first workstream on a team's Coordinator: teammates will read it. */
+export const FirstOnATeam = meta.story({
+  args: { membership: { state: "none" }, sharing: true },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Add to a workstream…" }))
+    await canvas.findByText(/Your teammates will be able to read/)
+  }
+})
+
+/** Whether teammates would read it is not known yet: adding waits, and says why. */
+export const FirstSharingUnknown = meta.story({
+  args: { membership: { state: "none" }, sharing: "unknown" },
+  async play({ canvas, canvasElement, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Add to a workstream…" }))
+    await choose(canvasElement, userEvent, "Desktop packaging")
+  }
+})
+
+FirstSharingUnknown.test("adds nothing yet", noSnapshot, async ({ canvas, args, userEvent }) => {
+  const add = canvas.getByRole("button", { name: "Add" })
+  await expect(add).toHaveAttribute("aria-disabled", "true")
+  await userEvent.click(add)
+  await expect(args.onChange).not.toHaveBeenCalled()
+})
+
+const sharingNow = settable<boolean | "unknown">(true)
+function SharingLater(props: SessionWorkstreamProps) {
+  return <SessionWorkstream {...props} sharing={useStore(sharingNow.store)} />
+}
+
+/**
+ * Added to its first workstream without a reply, and the team's record gone
+ * since: sending it again waits as adding it does, under the same words.
+ */
+export const FirstReplyLost = meta.story({
+  args: { membership: { state: "none" }, onChange: failing("reply-unconfirmed") },
+  beforeEach: () => sharingNow.set(true),
+  render: (args) => <SharingLater {...args} />,
+  async play({ canvas, canvasElement, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Add to a workstream…" }))
+    await choose(canvasElement, userEvent, "Desktop packaging")
+    await userEvent.click(canvas.getByRole("button", { name: "Add" }))
+    await canvas.findByRole("button", { name: "Retry" })
+    sharingNow.set("unknown")
+  }
+})
+
+FirstReplyLost.test(
+  "sends it again only once it is known who reads it, and says so",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const retry = canvas.getByRole("button", { name: "Retry" })
+    await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"))
+    await userEvent.click(retry)
+    await expect(args.onChange).toHaveBeenCalledOnce()
+    sharingNow.set(true)
+    await expect(await canvas.findByText(/Your teammates will be able to read/)).toBeVisible()
+    await userEvent.click(retry)
+    await expect(args.onChange).toHaveBeenCalledTimes(2)
+  }
+)

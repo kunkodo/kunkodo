@@ -937,3 +937,37 @@ ExistingChosenWhenCoordinatorWent.test(
     await expect(start).not.toHaveAttribute("aria-disabled", "true")
   }
 )
+
+/** On a team's Coordinator: teammates will read the session's transcript, said by its workstream. */
+export const TeammatesWillRead = meta.story({
+  args: { workstreams: { ...connected, sharing: true } },
+  async play({ canvas }) {
+    const note = await canvas.findByText(/Your teammates will be able to read/)
+    note.scrollIntoView({ block: "center" })
+  }
+})
+
+TeammatesWillRead.test(
+  "says nothing of it for a session in no workstream",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    await userEvent.click(canvas.getByRole("radio", { name: /^None/ }))
+    await expect(canvas.queryByText(/teammates/)).toBeNull()
+  }
+)
+
+/** This machine's own Coordinator away: whether anyone else uses it is not known. */
+export const TeammatesNotKnown = meta.story({
+  args: {
+    workstreams: {
+      ...connected,
+      ready: false,
+      unavailable: "The Workstream Coordinator is unavailable.",
+      sharing: "unknown"
+    }
+  },
+  async play({ canvas }) {
+    const note = await canvas.findByText(/If teammates use this Workstream Coordinator/)
+    note.scrollIntoView({ block: "center" })
+  }
+})

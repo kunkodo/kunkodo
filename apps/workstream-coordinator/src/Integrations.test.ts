@@ -46,7 +46,7 @@ import {
   setGitHubChecks,
   setGitHubPull
 } from "./test/FakeForge.ts"
-import { newSessionId, storesOn } from "./test/TestStores.ts"
+import { managed, newSessionId, storesOn } from "./test/TestStores.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 const engineer = { type: "person", name: "Ada" } as const
@@ -66,8 +66,11 @@ const configAt = (dataDir: string) =>
     CoordinatorConfig,
     CoordinatorConfig.of({
       port: 0,
+      listenHost: "127.0.0.1",
+      publicAddresses: [],
       allowedOrigins: [],
       dataDir,
+      databaseUrl: undefined,
       engineerName: "Ada",
       forgePollInterval: interval,
       forgeLoopbackOrigins: {}
@@ -137,10 +140,12 @@ type Harness = Effect.Success<typeof harness>
 /** A workstream with a session in it, following each address. */
 const following = Effect.fnUntraced(function* (h: Harness, ...urls: ReadonlyArray<string>) {
   const sessionId = newSessionId()
-  const { workstream } = yield* h.store.createSessionWorkstream(key(), sessionId, { title: "W" })
+  const { workstream } = yield* h.store.createSessionWorkstream(managed(key()), sessionId, {
+    title: "W"
+  })
   for (const url of urls) {
     yield* h.events.subscribe(
-      { scope: { client: true }, key: key() },
+      { scope: { client: true }, machine: null, key: key() },
       {
         sessionId,
         target: { type: "forge_item", workstreamId: workstream.id, url },
@@ -369,7 +374,7 @@ describe("Integrations", () => {
       const { sessionId, workstreamId } = yield* following(h, followed)
       for (const number of [1, 2, 3, 4]) setGitHubPull(h.forge, pull({ number }))
       const decide = (target: string, supersedes: ReadonlyArray<EntryId> = []) =>
-        h.store.writeSessionEntry(key(), {
+        h.store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 1 },
           agent: "Claude",
           workstreamId,
@@ -439,7 +444,7 @@ describe("Integrations", () => {
         yield* nextRound(h)
         assert.isTrue(objects(from).every(({ conditional }) => conditional))
         // Followed no more: a round reads nothing, and forgets what it read.
-        yield* h.events.endSessionSubscriptions(key(), sessionId)
+        yield* h.events.endSessionSubscriptions(managed(key()), sessionId)
         from = h.forge.asked.length
         yield* nextRound(h)
         assert.deepStrictEqual(asked(h.forge, from), [])
@@ -1382,7 +1387,7 @@ describe("Integrations", () => {
         const h = yield* harness
         // Followed first, so it is read first; the other is linked.
         const { sessionId, workstreamId } = yield* following(h, pullUrl(repoName, 8))
-        yield* h.store.writeSessionEntry(key(), {
+        yield* h.store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 1 },
           agent: "Claude",
           workstreamId,
@@ -1493,7 +1498,7 @@ describe("Integrations", () => {
         kept,
         `https://${giteaHost}/team/app/pulls/3`
       )
-      yield* h.store.writeSessionEntry(key(), {
+      yield* h.store.writeSessionEntry(managed(key()), {
         session: { id: sessionId, turn: 1 },
         agent: "Claude",
         workstreamId,

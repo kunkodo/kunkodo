@@ -1,3 +1,4 @@
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   WorkflowEnablement,
@@ -89,11 +90,13 @@ const settling = "This workflow run has ended or is being cancelled."
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const scope = yield* workflowCoordinatorScope
   const signals = yield* WorkflowSignals
   const readRun = SqlSchema.findOneOption({
     Request: WorkflowRunId,
     Result: RunRow,
-    execute: (id) => sql`SELECT * FROM workflow_runs WHERE id = ${id}`
+    execute: (id) =>
+      sql`SELECT * FROM workflow_runs WHERE id = ${id} AND coordinator_scope = ${scope}`
   })
   const readSteps = SqlSchema.findAll({
     Request: Schema.Struct({ runId: WorkflowRunId, afterCursor: Schema.Natural }),
@@ -114,17 +117,23 @@ const make = Effect.gen(function* () {
     Request: Schema.Void,
     Result: RunRow,
     execute: () => sql`SELECT * FROM workflow_runs
-      WHERE cancelling = 1 OR (submitted = 0 AND json_extract(value, '$.endedAt') IS NULL)`
+      WHERE coordinator_scope = ${scope}
+        AND (cancelling = 1 OR (submitted = 0 AND json_extract(value, '$.endedAt') IS NULL))`
   })
   const waiting = SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ wait: WaitJson }),
-    execute: () => sql`SELECT wait FROM workflow_steps WHERE wait IS NOT NULL`
+    execute: () => sql`SELECT s.wait FROM workflow_steps s JOIN workflow_runs r ON r.id = s.run_id
+      WHERE s.wait IS NOT NULL AND r.coordinator_scope = ${scope}`
   })
   const page = SqlSchema.findAll({
     Request: Schema.Natural,
-    Result: Schema.Struct({ ...WorkflowRunUpdate.fields, change: ChangeJson }),
-    execute: (after) => sql`SELECT cursor, change FROM workflow_run_updates
+    Result: Schema.Struct({
+      ...WorkflowRunUpdate.fields,
+      change: ChangeJson,
+      coordinator_scope: Schema.String
+    }),
+    execute: (after) => sql`SELECT cursor, change, coordinator_scope FROM workflow_run_updates
       WHERE cursor > ${after} ORDER BY cursor LIMIT ${pageRows}`
   })
   const feedRange = SqlSchema.findOne({
@@ -145,7 +154,15 @@ const make = Effect.gen(function* () {
           if (cursor < first - 1 || cursor > last) {
             return [{ cursor: last, change: { type: "reset" } }] satisfies WorkflowRunUpdate[]
           }
-          return yield* page(cursor)
+          const rows = yield* page(cursor)
+          return rows.map(({ coordinator_scope: rowScope, ...row }): WorkflowRunUpdate =>
+            rowScope !== scope
+              ? {
+                  cursor: row.cursor,
+                  change: { type: "unknown", raw: { type: "other_coordinator" } }
+                }
+              : row
+          )
         })
       )
       .pipe(Effect.catchTag("NoSuchElementError", Effect.die))
@@ -153,7 +170,8 @@ const make = Effect.gen(function* () {
     Request: Schema.NullOr(WorkflowRunPageCursor),
     Result: Schema.Struct({ cursor: Schema.Natural, value: RunJson }),
     execute: (after) => sql`SELECT rowid AS cursor, value FROM workflow_runs
-      WHERE ${after?.run ?? null} IS NULL OR rowid <= ${after?.run ?? null}
+      WHERE coordinator_scope = ${scope}
+        AND (${after?.run ?? null} IS NULL OR rowid <= ${after?.run ?? null})
       ORDER BY rowid DESC LIMIT ${pageRows}`
   })
   const subscribers = new Set<Latch.Latch>()
@@ -162,7 +180,8 @@ const make = Effect.gen(function* () {
   )
   const publish = SqlSchema.void({
     Request: ChangeWriteJson,
-    execute: (change) => sql`INSERT INTO workflow_run_updates (change) VALUES (${change})`
+    execute: (change) =>
+      sql`INSERT INTO workflow_run_updates (change, coordinator_scope) VALUES (${change}, ${scope})`
   })
 
   const saveRun = Effect.fn("WorkflowStore.saveRun")(function* (run: WorkflowRunWrite) {
@@ -206,7 +225,8 @@ const make = Effect.gen(function* () {
       }
       const value = yield* Schema.encodeEffect(RunJson)(run)
       const pinned = yield* Schema.encodeEffect(PinnedDefinition)(definition)
-      yield* sql`INSERT INTO workflow_runs (id, value, definition) VALUES (${run.runId}, ${value}, ${pinned})`
+      yield* sql`INSERT INTO workflow_runs (id, value, definition, coordinator_scope)
+        VALUES (${run.runId}, ${value}, ${pinned}, ${scope})`
       yield* publish({ type: "run", run: shownRun(run) })
       return {
         id: run.runId,

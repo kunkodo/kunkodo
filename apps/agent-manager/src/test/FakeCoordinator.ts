@@ -1,7 +1,11 @@
 import { ManagerCoordinatorRpcs } from "@kunkodo/protocol"
-import { Effect, Layer, Stream } from "effect"
+import { Clock, Effect, Layer, Stream } from "effect"
 import { type RpcGroup, RpcTest } from "effect/rpc"
-import { CoordinatorConnection, CoordinatorConnectionError } from "../CoordinatorConnection.ts"
+import {
+  CoordinatorConnection,
+  CoordinatorConnectionError,
+  coordinatorLogOf
+} from "../CoordinatorConnection.ts"
 
 /** What a test fakes of the manager group. A call it leaves out is a defect. */
 export type ManagerHandlers = Partial<
@@ -14,7 +18,9 @@ const notFaked = (tag: string) => () => Effect.die(`The fake Coordinator has no 
  * A Coordinator for the tests. `start` answers as the test says, by default
  * as when there is none. With `handlers`, `manager` runs against them through
  * Effect's in-memory RPC client, as against the real group; without, it fails
- * as when nothing listens on the Coordinator's port.
+ * as when nothing listens on the Coordinator's port. Unless `Health` is among
+ * them, its log has no identity, as before they had one, and its clock is the
+ * test's.
  */
 export const fakeCoordinator = (
   start: typeof CoordinatorConnection.Service.start = () =>
@@ -37,11 +43,22 @@ export const fakeCoordinator = (
           (handlers as Record<string, unknown>)[tag] ??
             (tag === "EndSessionSubscriptions"
               ? () => Effect.succeed({ subscriptions: [], cursor: null })
-              : tag === "ListJiraSites"
-                ? () => Effect.succeed({ hosts: [] })
-                : tag === "IsWorkflowItemLinked"
-                  ? () => Effect.succeed(true)
-                  : notFaked(tag))
+              : tag === "ReportForgeAccounts"
+                ? () => Effect.succeed({ revision: 1 })
+                : tag === "Health"
+                  ? () =>
+                      Effect.map(Clock.currentTimeMillis, (time) => ({
+                        status: "ok",
+                        version: "fake",
+                        time
+                      }))
+                  : tag === "ListJiraSites"
+                    ? () => Effect.succeed({ hosts: [] })
+                    : tag === "IsWorkflowItemLinked"
+                      ? () => Effect.succeed(true)
+                      : tag === "TranscriptAttachments"
+                        ? () => Stream.never
+                        : notFaked(tag))
         ])
       ) as RpcGroup.HandlersFrom<RpcGroup.Rpcs<typeof ManagerCoordinatorRpcs>>
       // The handlers need nothing: the fakes are plain effects.
@@ -54,14 +71,17 @@ export const fakeCoordinator = (
       return CoordinatorConnection.of({
         start,
         manager: (use) => use(client) as never,
-        events: (afterCursor, connected, managerId) =>
+        events: (from, managerId) =>
           handlers.Events === undefined
             ? Stream.never
             : Stream.unwrap(
-                Effect.as(
-                  connected(client),
-                  client.Events({ afterCursor, ...(managerId === undefined ? {} : { managerId }) })
-                )
+                Effect.gen(function* () {
+                  const afterCursor = yield* from(yield* coordinatorLogOf(client), client)
+                  return client.Events({
+                    afterCursor,
+                    ...(managerId === undefined ? {} : { managerId })
+                  })
+                })
               )
       })
     })

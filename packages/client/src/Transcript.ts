@@ -82,6 +82,11 @@ interface Stamp {
   readonly timestamp: number
   /** When the update at `through` was logged. */
   readonly updatedAt: number
+  /**
+   * The bytes left out of its updates in the Coordinator's copy, which bounds
+   * each one (team-coordinator 0022). Absent where every update came whole.
+   */
+  readonly cut?: number
 }
 
 /** How a request ended. */
@@ -240,6 +245,8 @@ export interface CurrentPlan {
  * has the session's state and config from the start.
  */
 export interface TranscriptStatus {
+  /** Original omitted-content count for each cut update, keyed by its cursor. */
+  readonly cuts?: Readonly<Record<string, number>>
   readonly state?: SessionState
   readonly config?: SessionConfig
   readonly title?: string
@@ -369,6 +376,8 @@ export class Transcript {
   private changed: Array<TranscriptEntry> = []
   private moved = false
   private told = false
+  /** What was left out of the update being folded. */
+  private leftOut = 0
 
   /**
    * Goes on from a checkpoint, and the finished entries that were kept with
@@ -428,7 +437,12 @@ export class Transcript {
     return [...this.finished.values(), ...this.open.values()].toSorted(compareEntries)
   }
 
-  apply({ cursor, timestamp, update }: SessionUpdateEnvelope): TranscriptChange {
+  apply({
+    cursor,
+    timestamp,
+    update,
+    cut
+  }: SessionUpdateEnvelope & { readonly cut?: number | null }): TranscriptChange {
     if (cursor <= this.last) return unchanged
     this.last = cursor
     // An update from before the checkpoint's head is here a second time. What
@@ -439,6 +453,8 @@ export class Transcript {
     this.changed = []
     this.moved = false
     this.told = false
+    this.leftOut = cut ?? 0
+    if (!replayed && cut != null) this.say({ cuts: { ...this.current.cuts, [cursor]: cut } })
     const at = { cursor, timestamp }
 
     switch (update.sessionUpdate) {
@@ -551,8 +567,7 @@ export class Transcript {
         if (before?.type !== "permission" || before.through >= cursor) break
         this.keep({
           ...before,
-          through: cursor,
-          updatedAt: timestamp,
+          ...this.stamp(before, at),
           resolution: { outcome: update.outcome, timestamp, cursor }
         })
         break
@@ -563,8 +578,7 @@ export class Transcript {
         if (before?.type !== "question" || before.through >= cursor) break
         this.keep({
           ...before,
-          through: cursor,
-          updatedAt: timestamp,
+          ...this.stamp(before, at),
           resolution: { outcome: update.outcome, timestamp, cursor }
         })
         break
@@ -688,11 +702,13 @@ export class Transcript {
     before: Stamp | undefined,
     at: { cursor: number; timestamp: number }
   ): Omit<Stamp, "id"> {
+    const cut = (before?.cut ?? 0) + this.leftOut
     return {
       cursor: before?.cursor ?? at.cursor,
       through: at.cursor,
       timestamp: before?.timestamp ?? at.timestamp,
-      updatedAt: at.timestamp
+      updatedAt: at.timestamp,
+      ...(cut === 0 ? {} : { cut })
     }
   }
 

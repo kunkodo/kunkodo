@@ -11,7 +11,9 @@ const pageSize = 100
  * page by page, and at its end sleeps until it is woken to read on. `wake`
  * says only that there may be something new. So there is no seam between
  * replay and live changes, no gap or duplicate at it, and nothing queued for
- * a subscriber: one that is slow holds one page and delays nobody.
+ * a subscriber: one that is slow holds one page and delays nobody. The
+ * subscribers are in memory, so only writes made by this process wake them
+ * (`SingleProcess`).
  */
 export class ChangeFeed extends Context.Service<
   ChangeFeed,

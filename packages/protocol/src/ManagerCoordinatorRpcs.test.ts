@@ -4,7 +4,7 @@ import { RpcSchema } from "effect/rpc"
 import { ManagerCoordinatorRpcs } from "./index.ts"
 
 describe("ManagerCoordinatorRpcs", () => {
-  it("acts for a named session or enablement on every call but Health and the open reads", () => {
+  it("acts for a named session or enablement on every call but its machine's and the open reads", () => {
     assert.deepStrictEqual([...ManagerCoordinatorRpcs.requests.keys()].toSorted(), [
       "AttachStartedSession",
       "CreateSessionWorkstream",
@@ -19,13 +19,18 @@ describe("ManagerCoordinatorRpcs", () => {
       "ListEntries",
       "ListJiraSites",
       "ListSubscriptions",
+      "ListTranscriptSessions",
       "ListWorkflows",
       "ListWorkstreams",
       "ReportEventDelivery",
+      "ReportForgeAccounts",
       "ReportWorkflowEventDelivery",
+      "ReportWorkflowExportPin",
       "Subscribe",
       "SubscribeWorkflow",
+      "TranscriptAttachments",
       "Unsubscribe",
+      "UploadTranscript",
       "WriteSessionCheck",
       "WriteSessionEntry",
       "WriteSessionEvidence",
@@ -33,21 +38,24 @@ describe("ManagerCoordinatorRpcs", () => {
       "WriteWorkflowPointer",
       "WriteWorkflowVersion"
     ])
-    // The Agent Manager reads every session's events, and delivers its own.
+    // The Agent Manager reads and delivers its machine's events.
     assert.deepStrictEqual(
       [...ManagerCoordinatorRpcs.requests.values()]
         .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
         .map((rpc) => rpc._tag),
-      ["Events"]
+      ["TranscriptAttachments", "Events"]
     )
     for (const rpc of ManagerCoordinatorRpcs.requests.values()) {
       if (
         [
           "Health",
+          "ReportForgeAccounts",
           "Events",
           "ListWorkflows",
           "GetWorkflow",
           "ListJiraSites",
+          "ListTranscriptSessions",
+          "TranscriptAttachments",
           "IsWorkflowItemLinked"
         ].includes(rpc._tag)
       )

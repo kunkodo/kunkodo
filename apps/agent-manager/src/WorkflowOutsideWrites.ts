@@ -15,7 +15,7 @@ import {
 import { OutsideWrites, type WriteStep, WorkflowStepError } from "@kunkodo/workflow"
 import { Clock, Context, Effect, Fiber, FiberMap, Layer, Schema } from "effect"
 import { createHash } from "node:crypto"
-import { CoordinatorConnection } from "./CoordinatorConnection.ts"
+import { CoordinatorConnection, coordinatorTime } from "./CoordinatorConnection.ts"
 import { ForgeWriteHttp, ForgeWritePending, ForgeWriteRefused } from "./ForgeWriteHttp.ts"
 import { forgeWriteApi, ForgeWriteTokens, jiraWriteApi } from "./ForgeWriteTokens.ts"
 import { SessionStore } from "./SessionStore.ts"
@@ -91,9 +91,18 @@ const make = Effect.gen(function* () {
   const recordPointer = (key: string) =>
     pointers.awaitPointer(key).pipe(Effect.catchTag("ForgeWritePending", () => Effect.void))
 
-  // What a reading after a lost answer says of the write is kept for its receipt.
+  // What a reading after a lost answer says of the write is kept for its
+  // receipt, at the Coordinator's time. Without that time it says nothing: the
+  // receipt holds on, as with no reading at all.
   const readBack = <E>(idempotencyKey: string, verify: Effect.Effect<boolean, E>) =>
-    Effect.tap(verify, (landed) => (landed ? Effect.void : origins.readUnmade(idempotencyKey)))
+    Effect.tap(verify, (landed) =>
+      landed
+        ? Effect.void
+        : coordinatorTime(coordinator).pipe(
+            Effect.flatMap((at) => origins.readUnmade(idempotencyKey, at)),
+            Effect.catchTag("CoordinatorConnectionError", () => Effect.void)
+          )
+    )
   /** The write is no longer waited for: its receipt goes by the last reading of it. */
   const giveUp = Effect.fn("WorkflowOutsideWrites.giveUp")(function* (key: string) {
     const sent = yield* journal.pendingWrite(key)
@@ -157,12 +166,30 @@ const make = Effect.gen(function* () {
               error._tag === "StoreError" ? error : refused("This workflow run has stopped.")
             )
           )
+        // A receipt says from when the state is the workflow's own, by the
+        // clock that the item's events are recorded by. Asked first: the write
+        // can only land later.
+        const begin = Effect.gen(function* () {
+          const { state } = mutation
+          const receipt =
+            state === undefined
+              ? undefined
+              : {
+                  write: state,
+                  at: yield* coordinatorTime(coordinator).pipe(
+                    Effect.mapError(() =>
+                      refused(
+                        "Kunkodo could not ask the Coordinator for the time of the write, so it was not made."
+                      )
+                    )
+                  )
+                }
+          yield* beforeSend
+          yield* journal.begin(idempotencyKey, run, pointer, receipt)
+        })
         const discard = journal.discard(idempotencyKey)
         const result = yield* mutation.send({
-          beforeSend: Effect.andThen(
-            beforeSend,
-            journal.begin(idempotencyKey, run, pointer, mutation.state)
-          ),
+          beforeSend: begin,
           afterRefusal: discard
         })
         if (result === "absent") return

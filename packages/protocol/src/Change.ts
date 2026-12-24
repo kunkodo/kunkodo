@@ -1,8 +1,9 @@
 import { Schema } from "effect"
 import { unknownType } from "./Extensible.ts"
 import { ForgeItemMetadata } from "./Forge.ts"
-import { SessionId, WorkstreamId } from "./Ids.ts"
+import { ChangeLogId, MemberId, SessionId, WorkstreamId } from "./Ids.ts"
 import { Timestamp } from "./Session.ts"
+import { Invitation, Machine, Member } from "./Team.ts"
 import { EventRecord, Subscription } from "./Subscription.ts"
 import { Workflow, WorkflowVersion } from "./Workflow.ts"
 import { Attachment, Entry, Workstream } from "./Workstream.ts"
@@ -42,14 +43,29 @@ const KnownChange = Schema.Union([
     version: WorkflowVersion
   }),
   // A forge item was read anew: what the Coordinator now knows of it (0004).
-  Schema.Struct({ type: Schema.Literal("forge_item"), metadata: ForgeItemMetadata })
+  Schema.Struct({ type: Schema.Literal("forge_item"), metadata: ForgeItemMetadata }),
+  Schema.Struct({
+    type: Schema.Literal("member"),
+    member: Member,
+    actor: Schema.optionalKey(MemberId)
+  }),
+  Schema.Struct({
+    type: Schema.Literal("machine"),
+    machine: Machine,
+    actor: Schema.optionalKey(MemberId)
+  }),
+  Schema.Struct({
+    type: Schema.Literal("invitation"),
+    invitation: Invitation,
+    actor: Schema.optionalKey(MemberId)
+  })
 ])
 
 /**
  * One change to what the Coordinator holds. The log of them is the whole
  * record: a client that reads it from the start needs no other call to have
  * every workstream, entry, attachment, subscription, event, forge item's
- * metadata and workflow. Open, as `SessionUpdate` is.
+ * metadata, workflow, member, machine and invitation. Open, as `SessionUpdate` is.
  */
 export const Change = Schema.Union([
   KnownChange,
@@ -73,7 +89,13 @@ export const ChangeRange = Schema.Struct({
 })
 export type ChangeRange = typeof ChangeRange.Type
 
+/**
+ * `changeLogId` names the log that the page and its head are of, so that a
+ * cursor kept from another is not used on it (team-coordinator 0004).
+ * Coordinators before 0.9.0 leave it out.
+ */
 export const ChangePage = Schema.Struct({
+  changeLogId: Schema.optionalKey(ChangeLogId),
   changes: Schema.Array(ChangeEnvelope),
   headCursor: Schema.Natural
 })

@@ -1,3 +1,4 @@
+import { TranscriptSignals } from "./TranscriptSignals.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   droppedPromptsNotice,
@@ -27,6 +28,7 @@ import {
   promptWaits,
   StoredUpdate
 } from "./SessionLog.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 /**
@@ -280,7 +282,12 @@ export class UpdateLog extends Context.Service<
     UpdateLog,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
-      const log = makeSessionLog(sql, (yield* WorkflowSignals).changed.open)
+      const log = makeSessionLog(
+        sql,
+        (yield* TranscriptSignals).appended,
+        yield* workflowCoordinatorScope,
+        (yield* WorkflowSignals).changed.open
+      )
       const committed = ownTransaction(sql)
 
       const findRange = SqlSchema.findAll({

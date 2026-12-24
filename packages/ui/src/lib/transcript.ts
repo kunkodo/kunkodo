@@ -21,8 +21,14 @@ export function transcriptItems(
   const planTools = new Set<string>()
   const planRows = new Map<string, string>()
   const hiddenPlans = new Set<string>()
+  // The request shown for a call, by what stands for it: a cut is marked on
+  // what is shown, so a hidden entry's goes to the request in its place.
+  const requestOf = new Map<string, string>()
   for (const entry of ordered) {
-    if (entry.type === "question") questions.add(entry.request.id)
+    if (entry.type === "question") {
+      questions.add(entry.request.id)
+      requestOf.set(entry.request.id, entry.id)
+    }
     if (entry.type === "plan" && entry.plan.type === "markdown") {
       planRows.set(entry.plan.content, entry.id)
     }
@@ -30,20 +36,38 @@ export function transcriptItems(
       const { toolCall } = entry.request.subject
       if (toolCall.name !== "ExitPlanMode") continue
       planTools.add(toolCall.toolCallId)
+      requestOf.set(toolCall.toolCallId, entry.id)
       if (entry.resolution) continue
       for (const block of toolCall.content ?? []) {
         if (block.type !== "content" || block.content.type !== "text") continue
         const duplicate = planRows.get(block.content.text)
-        if (duplicate) hiddenPlans.add(duplicate)
+        if (duplicate) {
+          hiddenPlans.add(duplicate)
+          requestOf.set(duplicate, entry.id)
+        }
       }
     }
   }
-  return ordered.filter((entry) => {
-    if (entry.type === "plan") return !hiddenPlans.has(entry.id)
-    if (entry.type !== "tool_call") return true
-    return (
-      !(entry.questionId && questions.has(entry.questionId)) && !planTools.has(entry.toolCallId)
-    )
+  /** What hides the entry: the key of the request shown in its place. */
+  const hiddenBy = (entry: TranscriptEntry): string | undefined => {
+    if (entry.type === "plan") return hiddenPlans.has(entry.id) ? entry.id : undefined
+    if (entry.type !== "tool_call") return undefined
+    if (entry.questionId && questions.has(entry.questionId)) return entry.questionId
+    return planTools.has(entry.toolCallId) ? entry.toolCallId : undefined
+  }
+  const cuts = new Map<string, number>()
+  const shown = ordered.filter((entry) => {
+    const key = hiddenBy(entry)
+    if (key === undefined) return true
+    const request = requestOf.get(key)
+    if (entry.cut !== undefined && request !== undefined)
+      cuts.set(request, (cuts.get(request) ?? 0) + entry.cut)
+    return false
+  })
+  if (cuts.size === 0) return shown
+  return shown.map((entry) => {
+    const cut = cuts.get(entry.id)
+    return cut === undefined ? entry : { ...entry, cut: (entry.cut ?? 0) + cut }
   })
 }
 

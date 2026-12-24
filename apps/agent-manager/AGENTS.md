@@ -159,8 +159,12 @@ its client (client decision 0002). Settings come from `Config`
     MCP server, as its SHA-256 only, and the session's turn for the tools (how
     many of its prompts were dispatched). For a decision write it reads the turn
     and the trust of the dispatched prompt together.
-  - `CoordinatorEventStore`: the cursor of the last event handled from the
-    Coordinator, and closure acknowledgements for reconciling subscriptions.
+  - `CoordinatorEventStore`: for each change log of a Coordinator, by its
+    identity (team-coordinator 0004, 0021), the cursors of the last events the
+    sessions' and the workflows' readers handled, and the closed sessions the
+    Coordinator has confirmed. Never keep or use a cursor without the log it is
+    of (`coordinatorLogOf`, on the connection that it came from). `rewound`
+    starts a reader again whose place another moved back.
   - `CheckerStore`: the checker's settings (one row, none for the defaults:
     off), snapshots at ordinary session starts and turn boundaries, pending
     evidence writes, the boundaries that evidenced decisions with the files
@@ -246,6 +250,15 @@ its client (client decision 0002). Settings come from `Config`
   - `get_session_workstream` says why a session is in none (`noWorkstream`):
     from its start outcome (`McpTokens.startOf`, 0016) and the Coordinator's
     `detachedAt`, a detach winning over the start.
+  - The Coordinator is this machine's own, on `KUNKODO_COORDINATOR_PORT`, or the
+    one that `KUNKODO_COORDINATOR_URL` names, over TLS unless it is at a
+    loopback address (`src/CoordinatorAccess.ts`, team-coordinator 0021). To its
+    own the Agent Manager proves the local token, and to a joined one this
+    machine's secret, from `machine-credential.json` in its data directory
+    (`@kunkodo/data-directory`). A joined one at a loopback address takes the
+    token where there is no credential. The Coordinator refuses a write for a
+    session or an enablement of another machine's (`SessionNotOnMachine`,
+    `EnablementMismatch`), which is final.
   - Every call dials the Coordinator through `CoordinatorConnection.manager`,
     with 3 seconds to prove access and 10 for the calls, and retries nothing.
     Failures reach the model as tool errors with our own text (`explain`).
@@ -364,32 +377,41 @@ its client (client decision 0002). Settings come from `Config`
     a notice. Later checks in the same session and workstream wait for the
     preceding checker to close. A restart watches open checkers again.
 - **Events** (`src/CoordinatorEvents.ts`, events-integrations 0003, 0009): a
-  scoped reader connects to the Coordinator's `Events` stream and reconnects
-  from its SQLite cursor with capped exponential back-off that resets on
-  connect. It advances after the Coordinator confirms a delivery report, or past
-  an event it leaves pending because it cannot handle it here. The prompt is
-  accepted once per event id. A busy session queues it, an idle one resumes, and
-  a closed one is reported undelivered. A newer event kind or an unknown session
-  stays pending in the Coordinator. This reader asks for sessions' events alone:
-  it gives `Events` no `managerId`. An enabled workflow's come on a stream of
-  their own (see **Workflows**). Checkers receive no events. Closing a session
-  schedules subscription cleanup, and reconnecting retries unconfirmed closures
-  using the stream connection. Cleanup retries in the background. Cancel
-  preserves queued events, and close drops them.
+  scoped reader connects to the Coordinator's `Events` stream, which carries
+  this machine's events alone, and reconnects with capped exponential back-off
+  that resets on connect. On each connection it first asks which change log is
+  there, and goes on from its SQLite cursor in that log: from the start in one
+  it has not read, and in one that ends before the cursor, as after a restore.
+  It advances after the Coordinator confirms a delivery report, or past an event
+  it leaves pending because it cannot handle it here. The prompt is accepted
+  once per event id. A busy session queues it, an idle one resumes, and a closed
+  one is reported undelivered. A newer event kind or an unknown session stays
+  pending in the Coordinator. This reader asks for sessions' events alone: it
+  gives `Events` no `managerId`. An enabled workflow's come on a stream of their
+  own (see **Workflows**). Checkers receive no events. Closing a session
+  schedules subscription cleanup, and reconnecting retries the closures that the
+  log's Coordinator has not confirmed, using the stream connection. Cleanup
+  retries in the background. Cancel preserves queued events, and close drops
+  them.
   - `AgentEvents.ts` renders one escaped `<kunkodo-event>` element, keeping the
-    full body and showing the forge item's URL, author and trust. The prompt's
-    origin carries the event for the transcript. A decision written in a turn
-    prompted by an unvouched event gets the `unvouchedEvent` session stamp. Read
-    a prompt's event with `promptEvent`, which finds one that started a
-    workflow's run too.
+    full body and showing the forge item's URL, author, trust and, where the
+    author is one of the Coordinator's members, their name (`author-member`).
+    The prompt's origin carries the event for the transcript. A decision written
+    in a turn prompted by an unvouched event gets the `unvouchedEvent` session
+    stamp. Read a prompt's event with `promptEvent`, which finds one that
+    started a workflow's run too.
 - **Workflows** (`src/WorkflowManager.ts`, workflows 0011, 0012, 0015): runs on
   the engine of `@kunkodo/workflow`, in this service's SQLite. SQLite has every
   piece of pending work, and `WorkflowSignals` only wakes who does it.
   - `WorkflowEnablements`: what the engineer enabled, with the definition
     pinned, and its subscription at the Coordinator, one change at a time, each
-    retried under its own key. `save` puts every change in the clients' feed, in
-    the same transaction. A client works out itself whether a newer version is
-    on offer (workflows 0019).
+    retried under its own key. The Coordinator can refuse one, as while another
+    machine has the workflow enabled for the workstream (team-coordinator 0024):
+    its `syncError` says why, and it starts nothing. A disabled one only ends:
+    never have it subscribe. One of this machine that is in the way is replaced
+    by naming it (`replaces`), never otherwise. `save` puts every change in the
+    clients' feed, in the same transaction. A client works out itself whether a
+    newer version is on offer (workflows 0019).
   - `WorkflowManager`: starts runs and cancels them. A run is reserved in
     `workflow_runs` first and then handed to the engine under an id made from
     its trigger, so a trigger starts one run. It reads the workflows' events
@@ -408,16 +430,27 @@ its client (client decision 0002). Settings come from `Config`
     origin carries as `trigger`.
   - `WorkflowEventOrigin`: which events a run's own writes caused: a comment by
     its marker, a state or a Jira status by a receipt kept before the write,
-    which holds in every workstream until the item is seen in another state.
-    Neither they, nor the engineer's comments, nor a run's own sessions start a
-    run.
+    which holds in every workstream until the item is seen in another state. A
+    receipt has the Coordinator's times alone (`coordinatorTime`,
+    team-coordinator 0019): never compare this machine's clock with an event's.
+    Neither they, nor a comment with any workflow's marker
+    (`hasWorkflowComment`), nor the comments of the member whose machine this
+    is, nor a run's own sessions start a run. What a teammate writes does
+    (team-coordinator 0025, `isOwnComment`).
 - **Outside writes** (`src/WorkflowOutsideWrites.ts`, workflows 0016, 0021): a
   write step's comment, labels, state or Jira transition at GitHub, a Gitea or a
   Jira Cloud site, as the engineer.
   - `ForgeWriteTokens` keeps a write token per host in `forge-write-tokens.json`
     in the data directory (mode 0600), checked with the provider's account call.
-    They are apart from the Coordinator's, which only read. Never log one,
-    answer with one or hand one to an agent.
+    They are apart from the Coordinator's, which only read.
+    `ForgeAccountReports` tells the Coordinator the accounts they are for, by
+    their ids, on each connection and as they change, so that it knows this
+    machine's member by them (team-coordinator 0023). Each report names the
+    revision before it, so that a late one is refused. Report only what the
+    token file holds: an id that a token lacks is found out beside it
+    (`discover`) and kept first. A machine keeps tokens for at most
+    `maxForgeAccounts` hosts. Never log one, answer with one or hand one to an
+    agent.
   - `WorkflowWriteActions` reads the item before every write and leaves alone
     what is already so. A comment begins with the run's marker
     (`WorkflowComment.ts` in `@kunkodo/protocol`) and ends with the footer.
@@ -778,7 +811,15 @@ its client (client decision 0002). Settings come from `Config`
   the stale notice, and pointer entries for what an agent opened, pushed,
   commented on or merged. 0.10.0 is raised once for epic 6 (workflows): enabled
   workflows and their runs, the agents' tools for the library, and outside
-  writes with write tokens of its own.
+  writes with write tokens of its own. 0.11.0 is raised once for epic 7
+  (team-coordinator): agents and git no longer get the team database's URL, and
+  the Agent Manager can use a Coordinator on another machine
+  (`KUNKODO_COORDINATOR_URL`), as an enrolled machine, with its cursors kept for
+  each change log. It also uploads attached sessions' transcripts to the
+  Coordinator, resuming from the Coordinator’s confirmed heads (0022), reports
+  its write tokens' accounts there, and runs a workflow on a teammate's comment.
+  It reports pinned versions for export and stores workflow state for the active
+  Coordinator separately, so a local enablement stays local (0026).
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the
@@ -805,13 +846,16 @@ its client (client decision 0002). Settings come from `Config`
   unless a test gives them other subprotocols. Effect builds a layer once per
   reference, so a test that replaces a service under another must build both
   itself.
-- **End-to-end tests** (`e2e/Server.test.ts`, `e2e/Workflows.test.ts`):
-  `pnpm test:e2e` builds the server and runs it as a process of its own, with
-  the real client, git and database, in an environment made from scratch
-  (`e2e/support/Place.ts`). They are for what only shows between processes:
-  `kill -9`, signals, a second server, what an agent leaves running, a
-  provider's event that comes back to it as a write. What one process can show
-  belongs in `src/`. They run in CI.
+- **End-to-end tests** (`e2e/Server.test.ts`, `e2e/Workflows.test.ts`,
+  `e2e/Machines.test.ts`): `pnpm test:e2e` builds the server and runs it as a
+  process of its own, with the real client, git and database, in an environment
+  made from scratch (`e2e/support/Place.ts`). They are for what only shows
+  between processes: `kill -9`, signals, a second server, what an agent leaves
+  running, a provider's event that comes back to it as a write. What one process
+  can show belongs in `src/`. They run in CI.
+  - `startOnMachine` (`e2e/support/Place.ts`) starts a second Agent Manager on
+    the same Coordinator, with a data directory and a credential of its own, as
+    on another machine.
   - The providers are `e2e/support/FakeForge.ts` (GitHub and a Gitea) and the
     Coordinator's `e2e/support/FakeJiraServer.ts`, on loopback. Both keep what
     is written to them. The services run `offline`

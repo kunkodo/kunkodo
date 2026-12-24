@@ -37,7 +37,8 @@ Settled at the start, and approved in 0006:
 - **Agents.** Through the Agent Manager's MCP server, for Claude and Codex; they
   write only to their own session's workstream, and never reviews: 0003.
 - **Access.** The Agent Manager's guard, shared; its own token; proofs that name
-  their service; started by the desktop app: 0004.
+  their service; started by the desktop app: 0004, superseded by
+  team-coordinator 0002.
 - **First prompt.** Required when creating a session, and the title taken from
   it: 0005.
 
@@ -51,7 +52,9 @@ Recorded as the epic goes, for the operator's review at the end:
   dependencies; that item of 0001 is dropped: 0008.
 
 - **Shared local server.** One Node package owns the guard and startup. The
-  Agent Manager keeps its 0.1 proof exchange for older clients: 0009.
+  Agent Manager keeps its 0.1 proof exchange for older clients. 0009 is
+  superseded and restated by
+  [team-coordinator 0014](../team-coordinator/entries/0014-decision-coordinator-guard-and-lock.md).
 - **Records on the wire.** Workstreams, entries with a body per kind, links as
   structs, Markdown text; open values when read and closed when written; a
   change log that carries full states: 0010.
@@ -60,11 +63,13 @@ Recorded as the epic goes, for the operator's review at the end:
   final: 0011.
 - **The Coordinator's store.** Millisecond BIGINT timestamps, one gapless change
   log locked on Postgres, entries and changes refused updates by triggers,
-  idempotency keys scoped to the engineer or a session: 0012.
+  idempotency keys scoped to the engineer or a session: 0012, superseded by
+  team-coordinator 0011 and then 0015.
 - **Sessions and the agent's limits.** Only a session's start makes a workstream
   active; an agent writes only to the workstream its session is in now, and
   cannot move a session; references stay within a workstream: 0013.
-- **Who the engineer is.** `KUNKODO_ENGINEER_NAME`, or the OS user name: 0014.
+- **Who the engineer is.** `KUNKODO_ENGINEER_NAME`, or the OS user name: 0014,
+  superseded by team-coordinator 0003.
 - **First prompt on the wire.** The current client always sends it, while the
   Agent Manager still accepts the old request: 0015.
 - **Workstream at session start.** Commit the session and prompt first, then
@@ -84,7 +89,8 @@ Recorded as the epic goes, for the operator's review at the end:
   both services outlive the app, only the manager stops from its menu
   command: 0020.
 - **Coordinator cache projections.** Workstreams, ordered entries, and session
-  attachments each commit their applied cursor with their rows: 0021.
+  attachments each commit their applied cursor with their rows: 0021, superseded
+  by team-coordinator 0020.
 - **Desktop workstream actions.** Keyed pending edits and memberships,
   confirmation by the write's committed row, and workstream choice in the
   session creation input: 0022.
@@ -167,12 +173,14 @@ Recorded as the epic goes, for the operator's review at the end:
   the only copy of the record.
 - **A stored association between workstreams and projects,** once projects have
   an identity shared across machines (such as the repository's remote URL, which
-  agent-manager-core 0010 left to a later epic); likely with the team
-  Coordinator in epic 7. Until then it is derived in the page (0024).
+  agent-manager-core 0010 left to a later epic). Epic 7 left it to its backlog
+  (team-coordinator 0001). Until then it is derived in the page (0024).
 - **A done workstream made active again by a new prompt** to a session in it, if
   the engineer wants it: the Coordinator needs to hear of the prompt (0013).
 - **A stable change-log identity across restores**, with a projection resume
-  protocol for long or divergent histories (0021).
+  protocol for long or divergent histories (0021). The identity is taken by
+  team-coordinator 0004, and resuming by it by team-coordinator 0020, which
+  supersedes 0021.
 - **Paging `ListEntries`** for a workstream with thousands of entries; it
   returns them all. ~~Add paging to MCP's `get_workstream` alongside it.~~ Done
   in workflows 0024, over the whole list. The client's cache and the workstream
@@ -199,7 +207,8 @@ Recorded as the epic goes, for the operator's review at the end:
   field the engineer has not touched as it was when it opened; a change made
   elsewhere meanwhile is kept on Save, but not shown (0023).
 - **The engineer's name as a setting in the app,** stored by the Coordinator,
-  with a rule for entries written under an old name (0014).
+  with a rule for entries written under an old name (0014). Taken by
+  team-coordinator 0003: an entry keeps the name it was written under.
 - **Session titles written by a model,** as a setting, for Claude and Codex both
   (0005).
 - **Telling the agent's model why Kunkodo's tools are missing,** for both
@@ -218,8 +227,11 @@ Recorded as the epic goes, for the operator's review at the end:
   item's title and state fetched from its provider, and subscriptions to its
   changes, by the provider, repository and number or sha that 0026 reads from
   its address; more forges (GitLab's merge requests) recognised.
-- **Epic 7:** the team Coordinator on Postgres, transcripts saved to the
-  Coordinator, a Coordinator on another machine and how a remote Agent Manager
-  authenticates to it (0001, 0004). On `@effect/sql-pg`, `pg` must parse `int8`
-  as a number, and the change log's lock serializes every write (0012); the
-  engineer becomes a real identity (0014).
+- **Epic 7,** in [team-coordinator](../team-coordinator/workstream.md): the team
+  Coordinator on Postgres, reachable from other machines and deployed in Docker
+  (team-coordinator 0002, superseding 0004); members and enrolled machines
+  (team-coordinator 0003, superseding 0014); transcripts saved to the
+  Coordinator (team-coordinator 0005). `@effect/sql-pg` 4.2.1 no longer uses
+  `pg` and reads `int8` as a `bigint`; the Coordinator gives it a registry that
+  reads a number (team-coordinator 0002). The change log's lock still serializes
+  every write (team-coordinator 0015, superseding 0011, which superseded 0012).

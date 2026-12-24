@@ -1,11 +1,11 @@
 import { assert, layer } from "@effect/vitest"
-import { WorkflowId } from "@kunkodo/protocol"
+import { MemberId, WorkflowId } from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { TestClock } from "effect/testing"
 import { ChangeLog } from "./ChangeLog.ts"
 import { JiraSites } from "./JiraSites.ts"
 import { dialects } from "./test/Dialects.ts"
-import { newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
+import { managed, newSessionId, storesOn, workflowDefinition } from "./test/TestStores.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
@@ -24,12 +24,14 @@ for (const [name, client] of dialects) {
         const session = { id: newSessionId(), turn: 2, unvouchedEvent: true }
         yield* TestClock.adjust(5)
         const saved = key()
+        const member = { id: MemberId.make("01a27717-87aa-7000-8003-000000000001"), name: "Grace" }
         const input = {
           session,
+          member: Effect.succeed(member),
           agent: "Claude",
           definition: workflowDefinition("Answer comments")
         }
-        const first = yield* store.writeVersion(saved, input)
+        const first = yield* store.writeVersion(managed(saved), input)
         assert.deepStrictEqual(first.workflow, {
           id: first.workflow.id,
           name: "Answer comments",
@@ -41,15 +43,16 @@ for (const [name, client] of dialects) {
           workflowId: first.workflow.id,
           version: 1,
           author: { type: "agent", name: "Claude" },
+          member,
           session,
           createdAt: 5,
           body: { type: "data", definition: input.definition }
         })
         // A retry is the same save.
-        assert.deepStrictEqual(yield* store.writeVersion(saved, input), first)
+        assert.deepStrictEqual(yield* store.writeVersion(managed(saved), input), first)
 
         yield* TestClock.adjust(5)
-        const second = yield* store.writeVersion(key(), {
+        const second = yield* store.writeVersion(managed(key()), {
           session: { id: newSessionId(), turn: 1 },
           agent: "Codex",
           versionOf: { workflowId: first.workflow.id, basedOn: 1 },
@@ -87,7 +90,7 @@ for (const [name, client] of dialects) {
           "WorkflowNotFound"
         )
         // By name, whatever its case.
-        const other = yield* store.writeVersion(key(), {
+        const other = yield* store.writeVersion(managed(key()), {
           ...input,
           definition: workflowDefinition("a first one")
         })
@@ -103,7 +106,7 @@ for (const [name, client] of dialects) {
           definition: unknown,
           versionOf?: { workflowId: WorkflowId; basedOn: number }
         ) =>
-          store.writeVersion(key(), {
+          store.writeVersion(managed(key()), {
             session,
             agent: "Claude",
             definition,
@@ -137,13 +140,13 @@ for (const [name, client] of dialects) {
 
         const workstreams = yield* WorkstreamStore
         const { workstream } = yield* workstreams.createWorkstream(
-          { scope: { client: true }, key: key() },
+          { scope: { client: true }, machine: null, key: key() },
           { title: "W" }
         )
         const checker = newSessionId()
-        yield* workstreams.attachStartedSession(key(), checker, workstream.id, "checker")
+        yield* workstreams.attachStartedSession(managed(key()), checker, workstream.id, "checker")
         const refused = yield* store
-          .writeVersion(key(), {
+          .writeVersion(managed(key()), {
             session: { id: checker, turn: 1 },
             agent: "Claude",
             definition: workflowDefinition("Three")
@@ -164,7 +167,7 @@ for (const [name, client] of dialects) {
       Effect.gen(function* () {
         const store = yield* WorkflowStore
         const sites = yield* JiraSites
-        const write = store.writeVersion(key(), {
+        const write = store.writeVersion(managed(key()), {
           session: { id: newSessionId(), turn: 1 },
           agent: "Claude",
           definition: {

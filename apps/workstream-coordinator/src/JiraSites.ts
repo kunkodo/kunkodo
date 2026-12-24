@@ -6,7 +6,8 @@ import { Context, Effect, Layer } from "effect"
  * address at, besides `*.atlassian.net`, whenever it reads an item from an
  * address at a write or a refresh. The manager group can list them. Kept in
  * memory: `ForgeTokens` publishes its Jira hosts here when it reads its file
- * and after each change it writes.
+ * and after each change it writes, so another process would not see it
+ * (`SingleProcess`).
  */
 export class JiraSites extends Context.Service<
   JiraSites,

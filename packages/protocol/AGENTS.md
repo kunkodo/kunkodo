@@ -107,6 +107,28 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   after that cursor, so a retry never puts an older verdict over a newer one
   (decision-review 0016). Older clients omit it. A decision's status is never
   sent: compute it with `deriveDecisionStates`, from the entries in log order.
+- **Members and machines** (team-coordinator 0003, 0014–0016; `Team.ts`):
+  invitation, member and machine changes carry the full public state. A person's
+  `Author` may carry a `memberId`, and client keys belong to that member across
+  machines. `POST /access/enroll` is available without proof and returns a
+  machine id and secret for one invitation code. That id goes in the challenge
+  query. The invitation code appears only in the first `Invite` reply, and never
+  in a change or a replayed receipt.
+- **A machine's Agent Manager** (team-coordinator 0004, 0017;
+  `ManagerCoordinatorRpcs.ts`): every write of the manager group is for a
+  session or an enablement of the machine that the connection proved. A new one
+  has `SessionNotOnMachine` or `EnablementMismatch` among its errors, and no
+  field that says which machine it is. `Health` on that group carries the change
+  log's last cursor and the Coordinator's time. `CoordinatorUrl` reads the
+  address of a Coordinator for every client: `https`, or `http` at a loopback
+  address.
+- **Shared transcripts** (team-coordinator 0022, `Transcript.ts`).
+  `ListTranscriptSessions` discovers a machine's attached sessions and their
+  confirmed cursors, then `TranscriptAttachments` follows changes. An
+  `UploadTranscript` batch holds up to 16 contiguous updates and 256 KiB of
+  escaped update envelopes, at most 64 KiB of UTF-8 JSON per update.
+  `ReadTranscript` and `TranscriptUpdates` carry the original session cursors
+  and a cut count where data was omitted.
 - **Links** (`Link`, `LinkInput`, `LinkRecognition.ts`;
   workstream-coordinator-core 0026): read a link as `Link`, whose kind is open
   and defaults to `url` or `path` for a link written without one; write it as
@@ -145,9 +167,10 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   undelivered event; `WriteEntry`'s `tellAgent` records a dispute's or a
   supersede's events. The manager group subscribes and lists for its session,
   ends a closed session's subscriptions, reports each event's delivery and
-  streams the pending events from a cursor (`Events`). An entry's `session` may
-  carry the Agent Manager's `unvouchedEvent` stamp, which raises the
-  `unvouched_event` review reason (0005).
+  streams the pending events of the connection's machine from a cursor
+  (`Events`). An entry's `session` may carry the Agent Manager's
+  `unvouchedEvent` stamp, which raises the `unvouched_event` review reason
+  (0005).
 - **Evidence, stale and pointers** (`Workstream.ts`, `DecisionStatus.ts`;
   evidence-pointers-jira 0002–0004): an `evidence` entry is what the Agent
   Manager saw a turn that wrote decisions do (its commits, files with their
@@ -182,8 +205,9 @@ both sides of its connection: `ClientManagerRpcs` (client ↔ Agent Manager),
   for anyone else must never be an `event` change or reach an `Events` reader
   that gave no `managerId`: such a reader fails on it for good. It is a
   `workflow_event`. The manager group's calls for an enabled workflow name its
-  `managerId` and `enablementId` and act for the engineer; those that change
-  what it follows also its `workflowId` and the `expectedRevision`.
+  `managerId`, by which nothing is allowed or refused, and `enablementId` and
+  act for the engineer; those that change what it follows also its `workflowId`
+  and the `expectedRevision`.
 - **A run's outside write** is a `workflow_pointer` entry (`Workstream.ts`,
   workflows 0010), authored `{ type: "workflow", name }`. Its comment carries
   the marker of `WorkflowComment.ts` (workflows 0016), by which the Agent

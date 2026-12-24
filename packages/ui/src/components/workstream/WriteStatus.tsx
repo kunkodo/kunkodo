@@ -1,6 +1,6 @@
 import {
   decisionEvents,
-  isOutstanding,
+  isDecisionEvent,
   type DecisionEventRow,
   type DecisionWriteState,
   type EventRow,
@@ -13,9 +13,11 @@ import { useStore } from "../../AppContext.tsx"
 import { useDecisionEvents, useStaleEvents } from "../../hooks/useDecisions.ts"
 import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
 import { useSessionSummaries } from "../../hooks/useLists.ts"
+import { useSessionPlaces, useTeammate } from "../../hooks/useTeam.ts"
 import { useWorkstreamAction } from "../../hooks/useWorkstreamAction.ts"
 import { useCoordinator } from "../../hooks/useWorkstreams.ts"
 import { eventLine, writeFailure } from "../../lib/decisionReview.ts"
+import { capital, ownedSession } from "../../lib/team.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
 import { Button } from "../ui/button.tsx"
 
@@ -30,11 +32,12 @@ const sentText = (write: DecisionWriteState) =>
     ? "Decision sent. The Workstream Coordinator's feed has not shown it yet."
     : "Review sent. The Workstream Coordinator's feed has not shown it yet."
 
-const eventKind = (state: EventRow) =>
+/** What the event is of, by the teammate whose word it was where it was not the reader's. */
+const eventKind = (state: EventRow, teammate: string | undefined) =>
   state.event.type === "decision_superseded"
-    ? "Your supersede"
+    ? `${teammate === undefined ? "Your" : `${teammate}'s`} supersede`
     : state.event.type === "decision_disputed"
-      ? "Your dispute"
+      ? `${teammate === undefined ? "Your" : `${teammate}'s`} dispute`
       : state.event.type === "decision_stale"
         ? "The checker's finding that it is stale"
         : "The event"
@@ -59,11 +62,15 @@ export function EventStatus({
 }) {
   const coordinator = useCoordinator()
   const { sessions } = useSessionSummaries()
-  // By its title, or by the end of its id for one this machine does not list.
+  const teammateOf = useTeammate()
+  const { owner } = useSessionPlaces().place(state.sessionId)
+  // By its title, by its member and machine for one elsewhere, or by the end
+  // of its id for one this machine does not list.
   const session = recipient
     ? (sessions.find(({ id }) => id === state.sessionId)?.title ??
-      `Session ${state.sessionId.slice(-8)}`)
+      (owner === undefined ? `Session ${state.sessionId.slice(-8)}` : capital(ownedSession(owner))))
     : undefined
+  const teammate = isDecisionEvent(state) ? teammateOf(state.event.author) : undefined
   const action = useWorkstreamAction(`dismiss-event:${state.id}`, coordinator.dismissEvent)
   const { status } = useStore(coordinator.eventState)
   const blocked =
@@ -81,7 +88,7 @@ export function EventStatus({
       }
     >
       <span>
-        {label === undefined ? eventKind(state) : label}: {eventLine(state.delivery)}
+        {label === undefined ? eventKind(state, teammate) : label}: {eventLine(state.delivery)}
       </span>
       {session === undefined ? null : (
         <span className="text-muted-foreground">
@@ -212,19 +219,19 @@ export function StaleEventStatus({
   )
 }
 
-/** Every event still outstanding, each named by its decision: for a page without the log. */
+/** Events still outstanding, each named by its decision: for a page without the log. */
 export function OutstandingEvents({
+  events,
   name,
   unavailable
 }: {
+  readonly events: ReadonlyArray<DecisionEventRow>
   readonly name: (state: DecisionEventRow) => ReactNode
   readonly unavailable?: string | undefined
 }) {
-  const outstanding = useDecisionEvents().filter(isOutstanding)
-  if (outstanding.length === 0) return null
   return (
     <ul aria-label="Agents not told yet" className="flex flex-col gap-1.5">
-      {outstanding.map((state) => (
+      {events.map((state) => (
         <li key={state.id}>
           <EventStatus state={state} label={name(state)} unavailable={unavailable} />
         </li>

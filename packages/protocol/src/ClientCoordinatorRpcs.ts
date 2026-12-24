@@ -1,3 +1,13 @@
+import {
+  ExportWorkstreamInput,
+  FinishWorkstreamImportInput,
+  ImportWorkstreamPageInput,
+  TransferPage,
+  WorkflowExportPin,
+  WorkstreamImportReceipt,
+  WorkstreamTransferId,
+  WorkstreamTransferRefused
+} from "./WorkstreamTransfer.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor, ChangeEnvelope, ChangePage, ChangeRange } from "./Change.ts"
@@ -16,8 +26,17 @@ import {
   WorkflowNotFound,
   WorkstreamNotFound
 } from "./CoordinatorErrors.ts"
-import { HealthStatus } from "./Health.ts"
-import { EventId, SessionId, SubscriptionId, WorkflowId, WorkstreamId } from "./Ids.ts"
+import { CoordinatorHealth } from "./Health.ts"
+import {
+  EventId,
+  InvitationId,
+  MachineId,
+  MemberId,
+  SessionId,
+  SubscriptionId,
+  WorkflowId,
+  WorkstreamId
+} from "./Ids.ts"
 import {
   ForgeTokenInput,
   ForgeTokenRejected,
@@ -25,10 +44,22 @@ import {
   Integration,
   IntegrationKey
 } from "./Integration.ts"
-import { SessionClosed, StoreError } from "./ManagerErrors.ts"
+import { SessionClosed, SessionNotFound, StoreError } from "./ManagerErrors.ts"
 import { EventRecord, Subscription, SubscriptionTargetInput } from "./Subscription.ts"
+import {
+  Invitation,
+  InvitationCode,
+  Machine,
+  Member,
+  MemberRole,
+  TeamIdentity,
+  TeamAccessDenied,
+  TeamRecordNotFound
+} from "./Team.ts"
+import { TranscriptPage, TranscriptRange, TranscriptUpdate } from "./Transcript.ts"
 import { Workflow, WorkflowVersion } from "./Workflow.ts"
 import {
+  AgentName,
   Attachment,
   Entry,
   KnownWorkstreamStage,
@@ -46,7 +77,7 @@ import {
 // in the log, and a client shows its own guess until the feed has passed it.
 // A retry with the same idempotency key answers as the first call did.
 //
-// Every write takes an idempotency key, scoped to this group: the engineer's.
+// Every write takes an idempotency key, scoped to the member who made it.
 // A key used before for another call fails with `IdempotencyKeyReused`.
 const Logged = { cursor: ChangeCursor }
 
@@ -72,8 +103,12 @@ const UpdateWorkstreamPayload = Schema.Struct({
 
 /** What every Coordinator answers first: see `ClientManagerRpcs`. */
 const HealthRpcs = RpcGroup.make(
-  Rpc.make("Health", { payload: Schema.Void, success: HealthStatus, error: Schema.Never }),
-  Rpc.make("Shutdown", { payload: Schema.Void, success: Schema.Struct({}), error: Schema.Never })
+  Rpc.make("Health", { payload: Schema.Void, success: CoordinatorHealth, error: Schema.Never }),
+  Rpc.make("Shutdown", {
+    payload: Schema.Void,
+    success: Schema.Struct({}),
+    error: TeamAccessDenied
+  })
 )
 
 const WorkstreamRpcs = RpcGroup.make(
@@ -146,6 +181,21 @@ const WorkstreamRpcs = RpcGroup.make(
 )
 
 const SessionRpcs = RpcGroup.make(
+  Rpc.make("ReadTranscript", {
+    payload: TranscriptRange,
+    success: Schema.Struct({
+      ...TranscriptPage.fields,
+      changeLogId: Schema.optionalKey(Schema.String)
+    }),
+    error: Schema.Union([SessionNotFound, StoreError])
+  }),
+  // Replays strictly after afterCursor, then waits for new committed updates.
+  Rpc.make("TranscriptUpdates", {
+    payload: { sessionId: SessionId, afterCursor: TranscriptRange.fields.afterCursor },
+    stream: true,
+    success: TranscriptUpdate,
+    error: Schema.Union([SessionNotFound, StoreError])
+  }),
   // Attaches a session, or moves it from the workstream it is in. It leaves
   // the stage as it is: only a session's start makes a workstream active
   // (`ManagerCoordinatorRpcs`). In the workstream already, it changes nothing
@@ -261,6 +311,89 @@ const WorkflowRpcs = RpcGroup.make(
   })
 )
 
+const TeamWriteError = Schema.Union([
+  TeamAccessDenied,
+  TeamRecordNotFound,
+  IdempotencyKeyReused,
+  StoreError
+])
+
+const TeamRpcs = RpcGroup.make(
+  Rpc.make("ListMembers", {
+    payload: {},
+    success: Schema.Struct({
+      members: Schema.Array(Member),
+      machines: Schema.Array(Machine),
+      self: Schema.optionalKey(TeamIdentity),
+      localMemberId: Schema.optionalKey(MemberId)
+    }),
+    error: Schema.Union([TeamAccessDenied, StoreError])
+  }),
+  Rpc.make("Invite", {
+    // A name invites a new member. Omit it to enrol another machine of one's own.
+    payload: { name: Schema.optionalKey(AgentName), idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({
+      invitation: Invitation,
+      code: Schema.optionalKey(InvitationCode),
+      ...Logged
+    }),
+    error: TeamWriteError
+  }),
+  Rpc.make("WithdrawInvitation", {
+    payload: { invitationId: InvitationId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ invitation: Invitation, ...Logged }),
+    error: TeamWriteError
+  }),
+  Rpc.make("ChangeMemberRole", {
+    payload: { memberId: MemberId, role: MemberRole, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ member: Member, ...Logged }),
+    error: TeamWriteError
+  }),
+  Rpc.make("RevokeMachine", {
+    payload: { machineId: MachineId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ machine: Machine, ...Logged }),
+    error: TeamWriteError
+  }),
+  Rpc.make("RevokeMember", {
+    payload: { memberId: MemberId, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ member: Member, ...Logged }),
+    error: TeamWriteError
+  }),
+  Rpc.make("RenameSelf", {
+    payload: { name: AgentName, idempotencyKey: CoordinatorIdempotencyKey },
+    success: Schema.Struct({ member: Member, ...Logged }),
+    error: TeamWriteError
+  })
+)
+
+const TransferRpcs = RpcGroup.make(
+  Rpc.make("RecordSoloWorkflowExportPins", {
+    payload: { pins: Schema.Array(WorkflowExportPin).check(Schema.isMaxLength(100)) },
+    success: Schema.Struct({}),
+    error: Schema.Union([TeamAccessDenied, StoreError])
+  }),
+  Rpc.make("ExportWorkstream", {
+    payload: ExportWorkstreamInput,
+    success: TransferPage,
+    error: Schema.Union([WorkstreamNotFound, WorkstreamTransferRefused, StoreError])
+  }),
+  Rpc.make("ImportWorkstreamPage", {
+    payload: ImportWorkstreamPageInput,
+    success: Schema.Struct({}),
+    error: Schema.Union([WorkstreamTransferRefused, StoreError])
+  }),
+  Rpc.make("CancelWorkstreamImport", {
+    payload: { transferId: WorkstreamTransferId },
+    success: Schema.Struct({}),
+    error: StoreError
+  }),
+  Rpc.make("FinishWorkstreamImport", {
+    payload: FinishWorkstreamImportInput,
+    success: WorkstreamImportReceipt,
+    error: Schema.Union([WorkstreamTransferRefused, StoreError])
+  })
+)
+
 const ChangeRpcs = RpcGroup.make(
   // Both start strictly after `afterCursor` (default 0). The head covers the
   // whole log, even when the page is empty or limited.
@@ -286,5 +419,7 @@ export const ClientCoordinatorRpcs = HealthRpcs.merge(
   SubscriptionRpcs,
   IntegrationRpcs,
   WorkflowRpcs,
-  ChangeRpcs
+  TeamRpcs,
+  ChangeRpcs,
+  TransferRpcs
 )

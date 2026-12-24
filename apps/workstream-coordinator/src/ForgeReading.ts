@@ -1,6 +1,7 @@
 import {
   CommitSha,
   couldBeForgeItem,
+  ForgeAccountId,
   ForgeLogin,
   ForgeStatusName,
   KnownForgeCheckState,
@@ -20,10 +21,17 @@ import { Schema } from "effect"
 // keeps, so nothing the poller says can disagree with the item.
 
 /**
- * Who did something at the forge: their login there and how far the forge
- * vouches for them. The provider is the item's.
+ * Who did something at the forge: their login there, how far the forge vouches
+ * for them, and their account's id where the forge gives one. `engineer` here
+ * is the token's own account: whether it is a member's the store finds by the
+ * id, as it keeps the reading (team-coordinator 0023). The provider is the
+ * item's.
  */
-export const ForgeActor = Schema.Struct({ login: ForgeLogin, trust: KnownForgeTrust })
+export const ForgeActor = Schema.Struct({
+  login: ForgeLogin,
+  trust: KnownForgeTrust,
+  accountId: Schema.optionalKey(ForgeAccountId)
+})
 export type ForgeActor = typeof ForgeActor.Type
 
 // The store reads the item from it with the Jira sites it knows, and refuses

@@ -61,7 +61,7 @@ export const reasonText = (
     }
     case "agent_supersede":
       return {
-        text: "An agent superseded a decision you had approved:",
+        text: "An agent superseded an approved decision:",
         source: { id: reason.decisionId, name: decisionName(find(reason.decisionId)) }
       }
     case "unvouched_event":

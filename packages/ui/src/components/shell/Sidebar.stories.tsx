@@ -533,3 +533,17 @@ export const InboxEmpty = meta.story({
     await expect(canvas.getByRole("link", { name: "Inbox" })).toBeInTheDocument()
   }
 })
+
+/** The machine revoked by its team: the workstreams as last read, and why. */
+export const WorkstreamsRevoked = meta.story({
+  args: {
+    workstreams: {
+      groups: byStage,
+      ready: false,
+      unavailable: coordinatorUnavailable({ status: "revoked" }, "https://coordinator.team.example")
+    }
+  },
+  async play({ canvas }) {
+    await expect(canvas.getByText("Machine revoked")).toBeInTheDocument()
+  }
+})

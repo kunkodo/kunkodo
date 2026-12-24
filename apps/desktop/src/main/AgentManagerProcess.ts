@@ -43,6 +43,7 @@ export type Spawn = (
  */
 const coordinatorSettings = new Set([
   "KUNKODO_COORDINATOR_ALLOWED_ORIGINS",
+  "KUNKODO_COORDINATOR_DATABASE_URL",
   "KUNKODO_ENGINEER_NAME",
   "KUNKODO_FORGE_POLL_INTERVAL"
 ])
@@ -51,7 +52,9 @@ const coordinatorSettings = new Set([
  * What a local service is started with: this app's environment, without
  * Electron's own settings for this process or an inherited Agent Manager port
  * (only the Agent Manager is given one), without the Coordinator's own
- * settings for the Agent Manager, and with its data root and ports,
+ * settings for the Agent Manager, without an inherited address of a joined
+ * Coordinator, since the page and the Agent Manager use one and the app says
+ * which, and with its data root and ports,
  * and the PATH that the packaged app found for it (`LoginShellPath.ts`).
  * `ELECTRON_RUN_AS_NODE` makes Electron's binary a plain Node, the one that
  * Electron bundles (decision 0025).
@@ -64,7 +67,8 @@ export const environmentFor = (
     service,
     coordinatorPort
   }: Pick<typeof DesktopConfig.Service, "dataRoot" | "port" | "service" | "coordinatorPort">,
-  path?: string
+  path?: string,
+  joinedCoordinator?: { readonly url: string; readonly machineId: string }
 ): Record<string, string> => {
   const kept: Record<string, string> = {}
   for (const [name, value] of Object.entries(environment)) {
@@ -72,6 +76,8 @@ export const environmentFor = (
       value === undefined ||
       name.startsWith("ELECTRON_") ||
       name === "KUNKODO_AGENT_MANAGER_PORT" ||
+      name === "KUNKODO_COORDINATOR_URL" ||
+      name === "KUNKODO_COORDINATOR_WORKFLOW_MACHINE" ||
       (service === "agent-manager" && coordinatorSettings.has(name))
     )
       continue
@@ -83,7 +89,17 @@ export const environmentFor = (
     ELECTRON_RUN_AS_NODE: "1",
     KUNKODO_DATA_DIR: dataRoot,
     KUNKODO_COORDINATOR_PORT: String(coordinatorPort),
-    ...(service === "agent-manager" ? { KUNKODO_AGENT_MANAGER_PORT: String(port) } : {})
+    ...(service === "agent-manager"
+      ? {
+          KUNKODO_AGENT_MANAGER_PORT: String(port),
+          ...(joinedCoordinator === undefined
+            ? {}
+            : {
+                KUNKODO_COORDINATOR_URL: joinedCoordinator.url,
+                KUNKODO_COORDINATOR_WORKFLOW_MACHINE: joinedCoordinator.machineId
+              })
+        }
+      : {})
   }
 }
 
@@ -143,7 +159,8 @@ export class AgentManagerProcess extends Context.Service<
       environment,
       platform,
       bash,
-      path
+      path,
+      joinedCoordinator
     }: {
       /** Electron's binary. */
       readonly execPath: string
@@ -156,6 +173,9 @@ export class AgentManagerProcess extends Context.Service<
        * the app's own.
        */
       readonly path?: Effect.Effect<string> | undefined
+      readonly joinedCoordinator?: () =>
+        | { readonly url: string; readonly machineId: string }
+        | undefined
     }
   ) =>
     Layer.effect(
@@ -189,7 +209,7 @@ export class AgentManagerProcess extends Context.Service<
                 )
                 const child = spawn(command, args, {
                   cwd: config.serviceDir,
-                  env: environmentFor(environment, config, found),
+                  env: environmentFor(environment, config, found, joinedCoordinator?.()),
                   detached: true,
                   stdio: ["ignore", output, output],
                   windowsHide: true

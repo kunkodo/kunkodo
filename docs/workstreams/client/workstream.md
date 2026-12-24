@@ -49,7 +49,8 @@ Recorded as the epic goes, for the operator's review at the end (0005):
   the agents: 0011.
 - **Proof of possession.** The token never goes on the wire: client and Agent
   Manager prove it to each other before any RPC; `127.0.0.1` only; the
-  placeholder page; two accepted risks: 0012.
+  placeholder page; two accepted risks: 0012, superseded by
+  team-coordinator 0002.
 - **The client layer.** TanStack DB rc.1.8, feeds that resume from their cursor,
   the transcript fold, the cache seam for step 6, and optimistic actions that
   never report an accepted action as failed: 0013.

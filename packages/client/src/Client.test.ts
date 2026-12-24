@@ -1,10 +1,13 @@
 import { assert, describe, it } from "@effect/vitest"
 import {
+  ChangeLogId,
   EntryId,
+  MachineId,
   type AgentEvent,
   WorkstreamId,
   SessionClosed,
   SessionNotFound,
+  SessionNotOnMachine,
   PermissionAlreadyAnswered,
   InvalidQuestionAnswer,
   SessionId,
@@ -20,7 +23,11 @@ import type { Connection } from "./AgentManagerClient.ts"
 import { FeedUnavailable, type WrapCollection } from "./Feed.ts"
 import { RetryNow } from "./RetryNow.ts"
 import { createClient, withPendingAnswer, PromptFailed } from "./Client.ts"
-import { idleCoordinatorLayer } from "./test/FakeCoordinator.ts"
+import {
+  coordinatorLog,
+  coordinatorLayerWith,
+  idleCoordinatorLayer
+} from "./test/FakeCoordinator.ts"
 import { fakeLayer, fakeManager, offline, projectId, summary, until } from "./test/FakeManager.ts"
 import {
   event,
@@ -80,7 +87,254 @@ it.effect("times out a hung checker settings save so the queued save can proceed
   })
 )
 
+it.effect("keeps own-machine session access unknown while the list loads", () =>
+  Effect.gen(function* () {
+    const caughtUp = yield* Deferred.make<void>()
+    const manager = yield* fakeLayer({
+      SessionListUpdates: () =>
+        Stream.unwrap(
+          Effect.as(
+            Deferred.await(caughtUp),
+            Stream.concat(Stream.succeed(listReady("local")), Stream.never)
+          )
+        )
+    })
+    const log = coordinatorLog()
+    const attachment = {
+      sessionId,
+      workstreamId: WorkstreamId.make("01960000-1111-7111-8111-111111111104"),
+      attachedAt: 1
+    }
+    log.append({ type: "session_attached", attachment })
+    const client = createClient(
+      { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+      undefined,
+      () => manager,
+      () => coordinatorLayerWith({ ReadChanges: log.read, Changes: log.changes })
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(client.dispose))
+    client.coordinator.start()
+    client.sessions.startSyncImmediate()
+    yield* until(() => client.coordinator.attachmentState.getSnapshot().status === "live")
+    assert.strictEqual(client.coordinator.sessionOwnership(attachment).readOnly, "unknown")
+    const changes: boolean[] = []
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        client.coordinator.ownershipState.subscribe(() => {
+          changes.push(client.coordinator.ownershipState.getSnapshot().localSessionsReady)
+        })
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe)
+    )
+    yield* Deferred.succeed(caughtUp, undefined)
+    yield* until(() => changes.includes(true))
+    assert.strictEqual(client.coordinator.sessionOwnership(attachment).readOnly, true)
+  })
+)
+
+it.effect("refuses attach and detach when the local manager says the session is missing", () =>
+  Effect.gen(function* () {
+    const manager = yield* fakeLayer({
+      GetSession: ({ sessionId: id }) => Effect.fail(new SessionNotFound({ sessionId: id }))
+    })
+    const log = coordinatorLog()
+    const workstreamId = WorkstreamId.make("01960000-1111-7111-8111-111111111104")
+    log.append({ type: "session_attached", attachment: { sessionId, workstreamId, attachedAt: 1 } })
+    const client = createClient(
+      { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+      undefined,
+      () => manager,
+      () => coordinatorLayerWith({ ReadChanges: log.read, Changes: log.changes })
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(client.dispose))
+    client.coordinator.start()
+    yield* until(() => client.coordinator.attachmentState.getSnapshot().status === "live")
+    const input = { sessionId, idempotencyKey: "missing" }
+    const attach = yield* Effect.promise(() =>
+      client.coordinator.attachSession({ ...input, workstreamId }).catch((error: unknown) => error)
+    )
+    const detach = yield* Effect.promise(() =>
+      client.coordinator.detachSession(input).catch((error: unknown) => error)
+    )
+    assert.instanceOf(attach, SessionNotOnMachine)
+    assert.instanceOf(detach, SessionNotOnMachine)
+  })
+)
+
+it.effect("keeps a local session writable after this machine enrols again", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    const workstreamId = WorkstreamId.make("01960000-1111-7111-8111-111111111104")
+    const machineId = MachineId.make("01960000-1111-7111-8111-111111111105")
+    const earlier = MachineId.make("01960000-1111-7111-8111-111111111106")
+    const attachment = { sessionId, workstreamId, attachedAt: 1, machineId: earlier }
+    log.append({ type: "session_attached", attachment })
+    const manager = yield* fakeLayer({
+      GetSession: () => Effect.succeed({ ...summary, headCursor: 0 }),
+      SessionListUpdates: () =>
+        Stream.concat(
+          Stream.fromIterable<SessionListUpdate>([
+            { type: "session", revision: 1, session: summary },
+            { type: "caught_up", snapshot: true, cursor: { storeId: "local", revision: 1 } }
+          ]),
+          Stream.never
+        )
+    })
+    let attaches = 0
+    let detaches = 0
+    const client = createClient(
+      {
+        url: "ws://127.0.0.1:7420/rpc",
+        token: Redacted.make("fake"),
+        coordinator: {
+          ...coordinator,
+          target: { address: "http://127.0.0.1:7430", machineId }
+        }
+      },
+      undefined,
+      () => manager,
+      () =>
+        coordinatorLayerWith({
+          ReadChanges: log.read,
+          Changes: log.changes,
+          AttachSession: () =>
+            Effect.sync(() => {
+              attaches++
+              return { attachment, cursor: log.append({ type: "session_attached", attachment }) }
+            }),
+          DetachSession: () =>
+            Effect.sync(() => {
+              detaches++
+              return { cursor: log.append({ type: "session_detached", sessionId, workstreamId }) }
+            })
+        })
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(client.dispose))
+    client.coordinator.start()
+    client.sessions.startSyncImmediate()
+    yield* until(
+      () =>
+        client.listState.getSnapshot().status === "live" &&
+        client.coordinator.attachmentState.getSnapshot().status === "live"
+    )
+    assert.isFalse(client.coordinator.sessionOwnership(attachment).readOnly)
+    assert.isTrue(client.coordinator.canAttachSession(sessionId))
+    const attached = yield* Effect.tryPromise(() =>
+      client.coordinator.attachSession({ sessionId, workstreamId, idempotencyKey: "move" })
+    )
+    const detached = yield* Effect.tryPromise(() =>
+      client.coordinator.detachSession({ sessionId, idempotencyKey: "detach" })
+    )
+    assert.strictEqual(attached.confirmation, "confirmed")
+    assert.strictEqual(detached.confirmation, "confirmed")
+    assert.deepStrictEqual([attaches, detaches], [1, 1])
+  })
+)
+
 describe("session feeds", () => {
+  it.effect("follows the Coordinator only for a session missing from this Agent Manager", () =>
+    Effect.gen(function* () {
+      const remote = SessionId.make("01960000-1111-7111-8111-111111111166")
+      const manager = yield* fakeLayer({
+        GetSession: ({ sessionId: id }) =>
+          id === remote
+            ? Effect.fail(new SessionNotFound({ sessionId: id }))
+            : Effect.succeed({ ...summary, headCursor: 1 }),
+        SessionUpdates: () => Stream.concat(Stream.succeed(event(1, piece("local"))), Stream.never)
+      })
+      const reads: SessionId[] = []
+      const client = createClient(
+        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+        undefined,
+        () => manager,
+        () =>
+          coordinatorLayerWith({
+            ReadTranscript: ({ sessionId: id }) =>
+              Effect.sync(() => {
+                reads.push(id)
+                return { updates: [], headCursor: 1 }
+              }),
+            TranscriptUpdates: ({ afterCursor }) =>
+              Stream.concat(
+                Stream.succeed({ ...event((afterCursor ?? 0) + 1, piece("remote")), cut: 12 }),
+                Stream.never
+              )
+          })
+      )
+      yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
+      const local = client.session(sessionId)
+      const teammate = client.session(remote)
+      local.entries.startSyncImmediate()
+      teammate.entries.startSyncImmediate()
+      yield* until(() =>
+        [local, teammate].every((view) => view.progress.getSnapshot().status === "live")
+      )
+      assert.deepStrictEqual(reads, [remote])
+      assert.isFalse(local.state.getSnapshot().readOnly)
+      assert.isTrue(teammate.state.getSnapshot().readOnly)
+      assert.deepStrictEqual(teammate.state.getSnapshot().transcript.cuts, { 1: 12 })
+      assert.deepInclude(local.progress.getSnapshot().position.inFlight[0], {
+        content: [text("local")]
+      })
+      assert.deepInclude(teammate.progress.getSnapshot().position.inFlight[0], {
+        content: [text("remote")]
+      })
+      yield* Effect.tryPromise({
+        try: () => teammate.prompt({ prompt: [text("Cannot send to a teammate's session")] }),
+        catch: (error) => assert.instanceOf(error, FeedUnavailable)
+      }).pipe(Effect.flip)
+    })
+  )
+
+  it.effect("samples only a remote head and resumes its cached fold on the same Coordinator", () =>
+    Effect.gen(function* () {
+      const manager = yield* fakeLayer({
+        GetSession: ({ sessionId: id }) => Effect.fail(new SessionNotFound({ sessionId: id })),
+        SessionListUpdates: () => Stream.concat(Stream.succeed(listReady("local")), Stream.never)
+      })
+      const cursors: number[] = []
+      const limits: number[] = []
+      let changeLogId = ChangeLogId.make("01960000-1111-7111-8111-111111111112")
+      const client = createClient(
+        { url: "ws://127.0.0.1:7420/rpc", token: Redacted.make("fake"), coordinator },
+        (options) => options,
+        () => manager,
+        () =>
+          coordinatorLayerWith({
+            ReadTranscript: ({ limit }) =>
+              Effect.sync(() => {
+                limits.push(limit)
+                return { updates: [], headCursor: 1, changeLogId }
+              }),
+            TranscriptUpdates: ({ afterCursor = 0 }) => {
+              cursors.push(afterCursor)
+              const notice = event(1, {
+                sessionUpdate: "notice",
+                severity: "info",
+                title: changeLogId
+              })
+              return afterCursor > 0
+                ? Stream.never
+                : Stream.concat(Stream.succeed({ ...notice, cut: 8 }), Stream.never)
+            }
+          })
+      )
+      yield* Effect.addFinalizer(() => Effect.tryPromise(client.dispose).pipe(Effect.orDie))
+      const remote = client.session(sessionId)
+      yield* Effect.tryPromise(() => remote.entries.preload())
+      yield* Effect.tryPromise(() => remote.entries.reload())
+      yield* until(() => cursors.length === 2)
+      assert.deepStrictEqual(cursors, [0, 1])
+      assert.deepStrictEqual(remote.state.getSnapshot().transcript.cuts, { 1: 8 })
+      changeLogId = ChangeLogId.make("01960000-1111-7111-8111-111111111113")
+      yield* Effect.tryPromise(() => remote.entries.reload())
+      yield* until(() => cursors.length === 3)
+      assert.deepStrictEqual(cursors, [0, 1, 0])
+      assert.deepStrictEqual(limits, [0, 0, 0])
+      assert.deepInclude([...remote.entries.values()][0], { title: changeLogId })
+    })
+  )
+
   it.effect("shares a live session until cleanup and replays a fresh view on the next visit", () =>
     Effect.gen(function* () {
       const { client, session } = yield* fakeManager({

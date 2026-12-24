@@ -13,6 +13,7 @@ import {
 import { useLiveQuery } from "@tanstack/react-db"
 import { useId, useRef, useState, type FormEvent } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
+import { AuthorName } from "../components/team/AuthorName.tsx"
 import { Button } from "../components/ui/button.tsx"
 import {
   awaitingAction,
@@ -35,6 +36,15 @@ const selectClass =
 function VersionDefinition({ version }: { readonly version: WorkflowVersionRow }) {
   return (
     <>
+      {version.member && (
+        <p className="text-sm text-muted-foreground">
+          Written by {version.author.name} for{" "}
+          <AuthorName
+            author={{ type: "person", name: version.member.name, memberId: version.member.id }}
+          />
+          .
+        </p>
+      )}
       {version.session.unvouchedEvent && (
         <p className="rounded-md border p-2 text-sm">
           The author’s turn received an event from someone the provider doesn’t vouch for. Review

@@ -14,12 +14,19 @@ import { Effect, Redacted, type Scope, Stream } from "effect"
 import { execFileSync } from "node:child_process"
 import { existsSync, rmSync } from "node:fs"
 import { join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import {
+  hasTestPostgres,
+  makePostgresDatabase
+} from "../../../workstream-coordinator/src/test/Dialects.ts"
 import { text } from "../../src/test/TestManager.ts"
 import {
   type Client,
   connect,
   connectAsManager,
   connectCoordinator,
+  enrolAdmin,
+  enrolMachine,
   follow,
   isAnswer,
   isEnd,
@@ -27,6 +34,7 @@ import {
   makeRepository,
   makeServers,
   somePort,
+  startMachine,
   temporaryFolder,
   textOf,
   until
@@ -889,8 +897,11 @@ const evidenceTurn = Effect.fn("evidenceTurn")(function* (
       )
       const reply = textOf(log).trim().toLowerCase()
       const reported = reply === "push-blocked" || reply === "ok" ? reply : "no expected marker"
+      const stopped = last?.update.sessionUpdate === "state_update" ? last.update : undefined
+      const reason = stopped?.stopReason
+      const code = stopped?.error?.code
       assert.fail(
-        `Ended before permission request ${index + 1} of ${expected.length}. Tool states: ${toolStates.join(", ") || "none"}. Reply: ${reported}.`
+        `Ended before permission request ${index + 1} of ${expected.length}. Stop: ${reason ?? "none"}${code === undefined ? "" : ` (${code})`}. Tool states: ${toolStates.join(", ") || "none"}. Reply: ${reported}.`
       )
     }
     const { request } = last.update
@@ -942,6 +953,202 @@ const evidenceTurn = Effect.fn("evidenceTurn")(function* (
     "an expected call did not complete once"
   )
   return { cursor: ended.cursor, log }
+})
+
+describe("the team Coordinator, with the installed agents", () => {
+  for (const { agent, model, records } of journeys) {
+    it.live(`shares a transcript and routes a dispute to its machine with ${agent}`, () =>
+      Effect.gen(function* () {
+        const database = hasTestPostgres ? yield* makePostgresDatabase : undefined
+        const folder = yield* temporaryFolder(outsideTemp)
+        const { cover, forget } = yield* records
+        const ending = yield* endingSession(agent)
+        const { path } = makeRepository(join(folder, "project"))
+        const port = somePort()
+        const environment = {
+          ...fixtureGit(),
+          KUNKODO_COORDINATOR_URL: `http://127.0.0.1:${port}`
+        }
+        const server = yield* makeServers(
+          folder,
+          {
+            ...environment,
+            KUNKODO_COORDINATOR_LISTEN_HOST: "127.0.0.1",
+            KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: "team.example"
+          },
+          "workstream-coordinator",
+          database
+        ).startOn(port)
+        const coordinator = yield* connectCoordinator(server, yield* enrolAdmin(server))
+        const credential = yield* enrolMachine(server, coordinator, "Laptop", "Grace")
+        const laptop = yield* startMachine(join(folder, "laptop"), environment, port, credential)
+        const teammate = yield* connectCoordinator(server, credential)
+        const laptopClient = yield* connect(laptop)
+        const own = makeServers(folder, environment)
+        const manager = yield* own.start
+        const client = yield* connect(manager)
+        const { id: projectId } = yield* client.RegisterProject({ name: "Live team", path })
+        const { workstream } = yield* coordinator.CreateWorkstream({
+          title: "Live team",
+          idempotencyKey: "workstream"
+        })
+        const workstreamId = workstream.id
+        const note = word()
+        const noOtherTools =
+          "Use no other tools, and record no decisions, reports or additional notes."
+        const session = yield* client.CreateSession({
+          projectId,
+          agent,
+          model,
+          mode: agent === "claude" ? "default" : "workspace",
+          firstPrompt: {
+            prompt: text(
+              `Call mcp__kunkodo__write_note once with workstreamId "${workstreamId}" and text "${note}". ${noOtherTools} Then reply with just ok. If you later receive a <kunkodo-event> for a dispute, reply only with the word "event" and the code in its body. In that later turn use no tools and record no decision, note or report.`
+            ),
+            idempotencyKey: "write note",
+            workstream: { type: "existing", workstreamId }
+          }
+        })
+        const { id: sessionId, checkout } = session
+        ending.cover(sessionId)
+        assert(checkout.type === "worktree")
+        cover(checkout.path)
+        assert.isTrue(session.workstream?.type === "attached", "the session did not attach")
+        const first = yield* evidenceTurn(client, sessionId, 0, [
+          (request) => isExpectedNote(request, workstreamId, note)
+        ])
+        const { entries } = yield* coordinator.ListEntries({ workstreamId })
+        assert.isTrue(
+          entries.length === 1 &&
+            entries.some(({ body }) => body.type === "note" && body.text === note),
+          "the turn did not write just the expected note"
+        )
+        const range = { sessionId, limit: 100 }
+        const local = yield* client.ReadSessionUpdates(range)
+        assert.isTrue(
+          local.updates.length === local.headCursor && local.headCursor >= first.cursor,
+          "the local page did not contain the whole turn from its first update"
+        )
+        const missing = yield* laptopClient.ReadSessionUpdates(range).pipe(Effect.flip)
+        assert.strictEqual(missing._tag, "SessionNotFound")
+        yield* teammate.TranscriptUpdates({ sessionId }).pipe(
+          Stream.takeUntil(({ cursor }) => cursor >= local.headCursor),
+          Stream.runDrain
+        )
+        const remote = yield* teammate.ReadTranscript({ sessionId, limit: local.updates.length })
+        assert.isTrue(
+          remote.updates.every(({ cut }) => cut === null) &&
+            isDeepStrictEqual(
+              remote.updates.map(({ cut: _cut, ...row }) => row),
+              local.updates
+            ),
+          "the teammate's copy differed from the complete local transcript"
+        )
+
+        const decision = (label: string) =>
+          coordinator.WriteEntry({
+            workstreamId,
+            entry: {
+              type: "decision",
+              choice: label,
+              optionsRejected: "",
+              rationale: "This is a test decision.",
+              authority: "own-call",
+              needsReview: false,
+              links: [],
+              supersedes: []
+            },
+            idempotencyKey: label
+          })
+        const { entry: followed } = yield* decision("Decision for the live agent")
+        const { entry: marker } = yield* decision("Decision for the laptop's stream")
+        const target = { type: "decision", workstreamId, decisionId: followed.id } as const
+        yield* coordinator.Subscribe({ sessionId, target, idempotencyKey: "follow" })
+        const asLaptop = yield* connectAsManager(server, credential)
+        // A laptop subscriber without a local session keeps its marker pending
+        // even while the real Agent Manager is reading the same stream.
+        const markerSession = newSessionId()
+        yield* asLaptop.AttachStartedSession({
+          sessionId: markerSession,
+          workstreamId,
+          idempotencyKey: "attach marker"
+        })
+        yield* asLaptop.Subscribe({
+          sessionId: markerSession,
+          agent: "Stream witness",
+          target: { ...target, decisionId: marker.id },
+          idempotencyKey: "follow marker"
+        })
+
+        // Keep the live agent's event pending until both machine streams have
+        // been sampled. Otherwise A could settle it before B ever saw it.
+        manager.signal("SIGINT")
+        yield* manager.exited
+        const code = word()
+        const dispute = (decisionId: typeof followed.id, reason: string) =>
+          coordinator.WriteEntry({
+            workstreamId,
+            entry: { type: "review", verdict: "dispute", targets: [decisionId], text: reason },
+            tellAgent: true,
+            idempotencyKey: decisionId
+          })
+        yield* dispute(followed.id, `The code is ${code}.`)
+        yield* dispute(marker.id, "Marker after the live agent's dispute.")
+        const firstEvent = (reader: typeof asLaptop) =>
+          reader.Events({}).pipe(Stream.take(1), Stream.runCollect, Effect.timeout("10 seconds"))
+        const [onOwn] = yield* firstEvent(yield* connectAsManager(server))
+        const [onLaptop] = yield* firstEvent(asLaptop)
+        assert.isTrue(
+          onOwn?.record.subscriber.type === "session" &&
+            onOwn.record.subscriber.sessionId === sessionId &&
+            onOwn.record.event.type === "decision_disputed",
+          "the live agent's dispute was not pending for its machine"
+        )
+        assert.isTrue(
+          onLaptop?.record.subscriber.type === "session" &&
+            onLaptop.record.subscriber.sessionId === markerSession &&
+            onOwn !== undefined &&
+            onLaptop.cursor > onOwn.cursor,
+          "the laptop's manager stream did not skip the live agent's dispute"
+        )
+
+        const resumed = yield* own.start
+        const back = yield* connect(resumed)
+        const event = yield* evidenceTurn(back, sessionId, local.headCursor, [])
+        assert.isTrue(
+          event.log.some(
+            ({ update }) =>
+              update.sessionUpdate === "user_message" &&
+              update.origin?.type === "event" &&
+              update.origin.event.type === "decision_disputed" &&
+              update.origin.event.decisionId === followed.id &&
+              update.content?.some(
+                (block) =>
+                  block.type === "text" &&
+                  block.text.startsWith('<kunkodo-event kind="decision_disputed"') &&
+                  block.text.includes(code) &&
+                  block.text.endsWith("</kunkodo-event>")
+              )
+          ),
+          "the event turn did not contain the disputed decision and its code in a kunkodo-event"
+        )
+        const reply = textOf(event.log)
+        assert.isTrue(
+          /\bevent\b/i.test(reply) && reply.includes(code),
+          "the agent did not identify the event and repeat its code"
+        )
+
+        yield* back.CloseSession({ sessionId })
+        yield* back.RemoveSessionWorktree({ sessionId })
+        for (const process of [resumed, laptop, server]) {
+          process.signal("SIGINT")
+          yield* process.exited
+        }
+        assertNoProcesses(runningIn(folder))
+        if (forget) yield* forget
+      })
+    )
+  }
 })
 
 describe.concurrent("turn evidence, stale decisions and pushes, with the installed agents", () => {

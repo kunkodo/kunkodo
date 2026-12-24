@@ -32,6 +32,7 @@ import {
   type SessionRefRender,
   StatusBadge
 } from "./DecisionParts.tsx"
+import { AuthorName } from "../team/AuthorName.tsx"
 import { RunLink } from "../workflow/WorkflowActions.tsx"
 import { EvidenceDetails, type EvidenceTurnTarget } from "./Evidence.tsx"
 import { LinkList } from "./LinkList.tsx"
@@ -416,9 +417,15 @@ function Written({ entry }: { readonly entry: Entry }) {
   const { author, recordedBy, session } = entry
   return (
     <p className="flex flex-wrap gap-x-1.5 text-xs text-muted-foreground">
-      <span className="font-medium text-foreground">{author.name}</span>
+      <span className="font-medium text-foreground">
+        <AuthorName author={author} />
+      </span>
       <span>{author.type === "agent" ? "agent" : author.type === "person" ? "" : author.type}</span>
-      {recordedBy === undefined ? null : <span>recorded by {recordedBy.name}</span>}
+      {recordedBy === undefined ? null : (
+        <span>
+          recorded by <AuthorName author={recordedBy} />
+        </span>
+      )}
       <span>·</span>
       <time dateTime={new Date(entry.createdAt).toISOString()}>{when(entry.createdAt)}</time>
       {session === undefined ? null : (

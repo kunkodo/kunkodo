@@ -2,6 +2,7 @@ import {
   type Attachment,
   type Change,
   ChangeEnvelope,
+  ChangeLogId,
   type CheckBody,
   type DecisionEvent,
   type DecisionStale,
@@ -13,6 +14,9 @@ import {
   forgeItemRefOf,
   anyJiraSite,
   type Link,
+  type Member,
+  type Machine,
+  type Invitation,
   type PointerBody,
   type SessionId,
   type Subscription,
@@ -32,6 +36,10 @@ import { type Batch, CursorGap, feed, type Store, type WrapCollection } from "./
 
 export type Coordinator = typeof CoordinatorClient.Service
 export type CoordinatorRuntime = ManagedRuntime.ManagedRuntime<CoordinatorClient, never>
+
+export type MemberRow = Member & { readonly cursor: number }
+export type MachineRow = Machine & { readonly cursor: number }
+export type InvitationRow = Invitation & { readonly cursor: number }
 
 export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
@@ -155,37 +163,53 @@ export function staleEvents(decisionId: EntryId, rows: Iterable<EventRow>) {
     )
     .toSorted(eventOrder)
 }
-/** A detach keeps the log position that removed the previous attachment. */
+/** A detach keeps its cursor and, when observed, the previous attachment's owner. */
 export interface AttachmentRow {
   readonly sessionId: Attachment["sessionId"]
   readonly cursor: number
   readonly attachment: Attachment | null
+  readonly detachedFrom?: Pick<Attachment, "sessionId" | "machineId">
 }
 
-const Checkpoint = Schema.Struct({ first: ChangeEnvelope, last: ChangeEnvelope })
+/**
+ * Where a projection is in a change log: whose, its first change, and the last
+ * one applied. A log from before 0.9.0 has no identity.
+ */
+const Checkpoint = Schema.Struct({
+  log: Schema.optionalKey(ChangeLogId),
+  first: ChangeEnvelope,
+  last: ChangeEnvelope
+})
 type Checkpoint = typeof Checkpoint.Type
 // Null is an applied empty snapshot. Undefined lets the first run try its cache.
 type Position = Checkpoint | null | undefined
 const isCheckpoint = Schema.is(Checkpoint)
-const sameChange = Schema.toEquivalence(ChangeEnvelope)
+export const sameChange = Schema.toEquivalence(ChangeEnvelope)
 
 function source<Row extends object>(
   seed: unknown,
   key: (row: Row) => string,
-  project: (change: Change, cursor: number) => Row | undefined
+  project: (change: Change, cursor: number) => Row | undefined,
+  committed: Iterable<Row>,
+  merge?: (row: Row, previous: Row | undefined) => Row
 ) {
   return (rpc: Coordinator, after: Position) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const {
+          changeLogId,
           changes: [first],
           headCursor
         } = yield* rpc.ReadChanges({ limit: 1 })
         const previous = after === undefined ? (isCheckpoint(seed) ? seed : undefined) : after
         let resume = false
+        // Another log, by its identity, is read from the start. The changes at
+        // both ends are compared all the same: one restored from a backup
+        // keeps its identity, and can have others by now.
         if (
           previous &&
           first &&
+          previous.log === changeLogId &&
           sameChange(previous.first, first) &&
           previous.last.cursor <= headCursor
         ) {
@@ -199,6 +223,12 @@ function source<Row extends object>(
         let cursor = resume && previous ? previous.last.cursor : 0
         let snapshot = !resume
         const replay = new Map<string, Row>()
+        // A resumed fold starts with the committed rows. On replay only this log's
+        // earlier changes can supply a previous row.
+        const prior =
+          merge === undefined
+            ? undefined
+            : new Map(resume ? Array.from(committed, (row) => [key(row), row] as const) : [])
         type ProjectionBatch = Batch<Row, Position>
         const baseline: ProjectionBatch | undefined =
           cursor >= headCursor
@@ -225,8 +255,17 @@ function source<Row extends object>(
                 return Effect.fail(new CursorGap())
               cursor = envelope.cursor
               const root = initial ?? envelope
-              const position = { first: root, last: envelope }
-              const row = project(envelope.change, cursor)
+              const position = {
+                ...(changeLogId === undefined ? {} : { log: changeLogId }),
+                first: root,
+                last: envelope
+              }
+              let row = project(envelope.change, cursor)
+              if (row !== undefined && prior !== undefined && merge !== undefined) {
+                const id = key(row)
+                row = merge(row, prior.get(id))
+                prior.set(id, row)
+              }
               const ready = cursor >= headCursor
               if (snapshot) {
                 if (row !== undefined) replay.set(key(row), row)
@@ -256,7 +295,8 @@ export function workstreamCollections(
   const projection = <Row extends object>(
     id: string,
     getKey: (row: Row) => string,
-    project: (change: Change, cursor: number) => Row | undefined
+    project: (change: Change, cursor: number) => Row | undefined,
+    merge?: (row: Row, previous: Row | undefined) => Row
   ) =>
     feed<Row, Position, Coordinator, CoordinatorClient>({
       runtime,
@@ -265,7 +305,7 @@ export function workstreamCollections(
       id,
       getKey,
       initial: undefined,
-      makeSource: (seed) => source(seed, getKey, project),
+      makeSource: (seed, rows) => source(seed, getKey, project, rows, merge),
       reconnect,
       reloadOnCommitFailure: true
     })
@@ -293,6 +333,14 @@ export function workstreamCollections(
         default:
           return undefined
       }
+    },
+    (row, previous) => {
+      if (row.attachment !== null) return row
+      const from = previous?.attachment ?? previous?.detachedFrom
+      if (from === undefined) return row
+      const { sessionId, machineId } = from
+      const detachedFrom = machineId === undefined ? { sessionId } : { sessionId, machineId }
+      return { ...row, detachedFrom }
     }
   )
 
@@ -328,7 +376,27 @@ export function workstreamCollections(
         : undefined
   )
 
+  const members = projection<MemberRow>(
+    "team-members",
+    (row) => row.id,
+    (change, cursor) => (change.type === "member" ? { ...change.member, cursor } : undefined)
+  )
+  const machines = projection<MachineRow>(
+    "team-machines",
+    (row) => row.id,
+    (change, cursor) => (change.type === "machine" ? { ...change.machine, cursor } : undefined)
+  )
+  const invitations = projection<InvitationRow>(
+    "team-invitations",
+    (row) => row.id,
+    (change, cursor) =>
+      change.type === "invitation" ? { ...change.invitation, cursor } : undefined
+  )
+
   return {
+    members,
+    machines,
+    invitations,
     workstreams,
     entries,
     attachments,

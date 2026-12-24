@@ -2,13 +2,16 @@
 // temporary folder, and connects the clients' own package to it.
 import { NodeFileSystem } from "@effect/platform-node"
 import { AgentManagerClient, layerWebSocketProtocol, proveAccess } from "@kunkodo/client"
-import { readClientToken } from "@kunkodo/data-directory"
+import { readClientToken, writeMachineCredential } from "@kunkodo/data-directory"
 import {
   AccessChallenge,
   accessKey,
   authorityOf,
   challengeUrl,
   ClientCoordinatorRpcs,
+  enrollmentPath,
+  type Enrollment,
+  MachineCredential,
   makeNonce,
   ManagerCoordinatorRpcs,
   proveClient,
@@ -17,7 +20,7 @@ import {
   subprotocolsWith,
   verifyServer
 } from "@kunkodo/protocol"
-import { Effect, Layer, type Redacted, Schema, Stream } from "effect"
+import { Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient } from "effect/rpc"
@@ -142,7 +145,8 @@ const exitOf = (child: ChildProcess) =>
 export function makeServers(
   folder: string,
   environment: NodeJS.ProcessEnv,
-  service: keyof typeof programs = "agent-manager"
+  service: keyof typeof programs = "agent-manager",
+  database?: Redacted.Redacted<string>
 ) {
   const program = programs[service]
   const logFile = join(folder, `${service}.log`)
@@ -165,6 +169,11 @@ export function makeServers(
           cwd: folder,
           env: {
             ...environment,
+            // Only an explicitly provisioned test database can replace SQLite.
+            KUNKODO_COORDINATOR_DATABASE_URL:
+              service === "workstream-coordinator" && database !== undefined
+                ? Redacted.value(database)
+                : undefined,
             KUNKODO_DATA_DIR: dataRoot,
             [program.portSetting]: String(port)
           },
@@ -219,6 +228,24 @@ export function makeServers(
   return { start: startOn(), startOn, log }
 }
 
+/** Starts an enrolled Agent Manager with a data directory of its own. */
+export const startMachine = Effect.fnUntraced(function* (
+  folder: string,
+  environment: NodeJS.ProcessEnv,
+  coordinatorPort: number,
+  credential: MachineCredential
+) {
+  yield* writeMachineCredential(join(folder, "data", "agent-manager"), credential).pipe(
+    Effect.provide(NodeFileSystem.layer),
+    Effect.orDie
+  )
+  return yield* makeServers(folder, {
+    ...environment,
+    KUNKODO_COORDINATOR_URL: `http://127.0.0.1:${coordinatorPort}`,
+    KUNKODO_COORDINATOR_PORT: "9"
+  }).start
+})
+
 /** The client token of a server, read from its file as a client does. */
 export const tokenOf = ({ dataDir }: BuiltServer) =>
   readClientToken(dataDir).pipe(Effect.provide(NodeFileSystem.layer))
@@ -238,10 +265,18 @@ export type Client = Effect.Success<ReturnType<typeof connect>>
 
 const coordinatorProtocol = Effect.fnUntraced(function* (
   server: BuiltServer,
-  group: "client" | "manager"
+  group: "client" | "manager",
+  machine?: MachineCredential
 ) {
   const url = `ws://127.0.0.1:${server.port}/rpc/${group}`
-  const proof = proveAccess("workstream-coordinator", url, tokenOf(server)).pipe(
+  const secret =
+    machine === undefined
+      ? tokenOf(server)
+      : Effect.succeed({
+          machineId: machine.machineId,
+          secret: Redacted.make(machine.secret)
+        })
+  const proof = proveAccess("workstream-coordinator", url, secret).pipe(
     Effect.mapError(
       (cause) =>
         new Socket.SocketError({
@@ -259,15 +294,57 @@ const coordinatorProtocol = Effect.fnUntraced(function* (
   )
 })
 
-export const connectCoordinator = Effect.fn("connectCoordinator")(function* (server: BuiltServer) {
-  const protocol = yield* coordinatorProtocol(server, "client")
+export const connectCoordinator = Effect.fn("connectCoordinator")(function* (
+  server: BuiltServer,
+  machine?: MachineCredential
+) {
+  const protocol = yield* coordinatorProtocol(server, "client", machine)
   return yield* RpcClient.make(ClientCoordinatorRpcs).pipe(Effect.provide(protocol))
 })
 
-/** As an Agent Manager connects, to write what an agent would have. */
-export const connectAsManager = Effect.fn("connectAsManager")(function* (server: BuiltServer) {
-  const protocol = yield* coordinatorProtocol(server, "manager")
+/**
+ * As an Agent Manager connects, to write what an agent would have: this
+ * machine's own, or an enrolled one's.
+ */
+export const connectAsManager = Effect.fn("connectAsManager")(function* (
+  server: BuiltServer,
+  machine?: MachineCredential
+) {
+  const protocol = yield* coordinatorProtocol(server, "manager", machine)
   return yield* RpcClient.make(ManagerCoordinatorRpcs).pipe(Effect.provide(protocol))
+})
+
+const enrol = Effect.fnUntraced(function* (server: BuiltServer, input: Enrollment) {
+  const text = yield* Effect.tryPromise((signal) =>
+    fetch(`http://127.0.0.1:${server.port}${enrollmentPath}`, {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input)
+    }).then((response) => response.text())
+  )
+  return yield* Schema.decodeEffect(Schema.fromJsonString(MachineCredential))(text)
+})
+
+/** Enrols the first admin of a newly started team Coordinator. */
+export const enrolAdmin = Effect.fnUntraced(function* (server: BuiltServer) {
+  const code = readFileSync(join(server.dataDir, "admin-code"), "utf8").trim()
+  return yield* enrol(server, { code, label: "Admin desktop", name: "Ada" })
+})
+
+/** Invites a member or enrols another machine of the engineer's. */
+export const enrolMachine = Effect.fn("enrolMachine")(function* (
+  server: BuiltServer,
+  coordinator: Effect.Success<ReturnType<typeof connectCoordinator>>,
+  label: string,
+  name?: string
+) {
+  const { code } = yield* coordinator.Invite({
+    idempotencyKey: `invite ${label}`,
+    ...(name === undefined ? {} : { name })
+  })
+  if (code === undefined) return yield* Effect.die("The invitation did not include its code")
+  return yield* enrol(server, { code, label })
 })
 
 /**

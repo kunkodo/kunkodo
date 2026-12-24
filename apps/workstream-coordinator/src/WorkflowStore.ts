@@ -3,10 +3,11 @@ import {
   CheckerWriteForbidden,
   type DisplayName,
   type EntrySessionStamp,
-  type IdempotencyKey,
   type IdempotencyKeyReused,
   type InvalidWorkflowDefinition,
+  type NamedMember,
   readWorkflowDefinition,
+  type SessionNotOnMachine,
   type StoreError,
   Workflow,
   WorkflowId,
@@ -24,7 +25,7 @@ import { makeAppendChange } from "./ChangeLog.ts"
 import { makeEventRows } from "./EventRows.ts"
 import { IdGenerator } from "./IdGenerator.ts"
 import { JiraSites } from "./JiraSites.ts"
-import { makeWrites } from "./Keyed.ts"
+import { makeWrites, type ManagerWrite } from "./Keyed.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 import { makeWorkflowRows, StoredWorkflowVersion } from "./WorkflowRows.ts"
 
@@ -39,6 +40,8 @@ export type WrittenWorkflowVersion = typeof WrittenWorkflowVersion.Type
 export interface NewWorkflowVersion {
   readonly session: EntrySessionStamp
   readonly agent: typeof DisplayName.Type
+  /** Whose machine the session is on, read in the write's transaction. */
+  readonly member?: Effect.Effect<NamedMember, StoreError>
   /** The workflow it is a version of, and the version it is based on; none for a new one. */
   readonly versionOf?: { readonly workflowId: WorkflowId; readonly basedOn: number }
   /** As the agent gave it. */
@@ -71,7 +74,7 @@ export class WorkflowStore extends Context.Service<
      * key is in the session's scope.
      */
     writeVersion(
-      key: IdempotencyKey,
+      from: ManagerWrite,
       input: NewWorkflowVersion
     ): Effect.Effect<
       WrittenWorkflowVersion,
@@ -80,6 +83,7 @@ export class WorkflowStore extends Context.Service<
       | WorkflowNotFound
       | WorkflowNameTaken
       | WorkflowVersionConflict
+      | SessionNotOnMachine
       | IdempotencyKeyReused
       | StoreError
     >
@@ -92,7 +96,7 @@ export class WorkflowStore extends Context.Service<
       const feed = yield* ChangeFeed
       const ids = yield* IdGenerator
       const jiraSites = yield* JiraSites
-      const { keyed } = makeWrites("WorkflowStore", sql, feed)
+      const { keyedForSession } = makeWrites("WorkflowStore", sql, feed)
       const appendChange = makeAppendChange(sql)
       const { isChecker } = makeEventRows(sql, appendChange, ids)
       const { requireVersion } = makeWorkflowRows(sql)
@@ -171,11 +175,12 @@ export class WorkflowStore extends Context.Service<
         Effect.catchTags(storeFailures("WorkflowStore.getWorkflow"))
       )
 
-      const writeVersion = (key: IdempotencyKey, input: NewWorkflowVersion) =>
-        keyed(
+      const writeVersion = (from: ManagerWrite, input: NewWorkflowVersion) =>
+        keyedForSession(
           "WriteWorkflowVersion",
           WrittenWorkflowVersion,
-          { scope: { session: input.session.id }, key },
+          from,
+          input.session.id,
           Effect.gen(function* () {
             const { session, agent, versionOf } = input
             if (yield* isChecker(session.id)) {
@@ -201,6 +206,7 @@ export class WorkflowStore extends Context.Service<
                 workflowId: named.value.id
               })
             }
+            const member = input.member === undefined ? undefined : yield* input.member
             const now = yield* Clock.currentTimeMillis
             const workflow: Workflow = {
               id: current?.id ?? (yield* ids.workflowId),
@@ -217,6 +223,7 @@ export class WorkflowStore extends Context.Service<
                   workflowId: workflow.id,
                   version: workflow.latestVersion,
                   author: { type: "agent", name: agent },
+                  ...(member === undefined ? {} : { member }),
                   session,
                   createdAt: now,
                   body: { type: "data", definition }

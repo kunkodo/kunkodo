@@ -38,7 +38,9 @@ export const eventPrompt = (event: Exclude<AgentEvent, { type: "unknown" }>): st
     ...base,
     item: event.item.url,
     author: event.author.login ?? undefined,
-    "author-trust": event.author.trust
+    "author-trust": event.author.trust,
+    // Whose account it is among the Coordinator's members, a teammate's too.
+    "author-member": event.author.member?.name
   }
   switch (event.type) {
     case "forge_state_changed":

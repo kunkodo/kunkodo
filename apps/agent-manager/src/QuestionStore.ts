@@ -1,3 +1,4 @@
+import { TranscriptSignals } from "./TranscriptSignals.ts"
 import {
   InvalidQuestionAnswer,
   QuestionAlreadyAnswered,
@@ -13,6 +14,7 @@ import {
 import { Clock, Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { makeSessionLog, ownTransaction, snapshot } from "./SessionLog.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 
 const RequestJson = Schema.fromJsonString(QuestionRequest)
@@ -80,7 +82,11 @@ export class QuestionStore extends Context.Service<
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
       const committed = ownTransaction(sql)
-      const log = makeSessionLog(sql)
+      const log = makeSessionLog(
+        sql,
+        (yield* TranscriptSignals).appended,
+        yield* workflowCoordinatorScope
+      )
       const insert = SqlSchema.void({
         Request: IndexEntry,
         execute: ({ id, sessionId, cursor }) => sql`

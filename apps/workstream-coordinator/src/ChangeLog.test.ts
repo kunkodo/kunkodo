@@ -24,6 +24,7 @@ import {
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Effect, Schema } from "effect"
+import { SqlClient } from "effect/sql"
 import { ChangeLog, envelopeBytes, maxChangeBytes, maxPageBytes } from "./ChangeLog.ts"
 import { dialects } from "./test/Dialects.ts"
 import { storesOn } from "./test/TestStores.ts"
@@ -148,10 +149,54 @@ const largestWorkflow = {
 } as const
 
 let keys = 0
-const key = () => ({ scope: { client: true }, key: `log-${++keys}` }) as const
+const key = () => ({ scope: { client: true }, machine: null, key: `log-${++keys}` }) as const
 
 for (const [name, client] of dialects) {
   layer(storesOn(client), { buildPerTest: true })(name, (it) => {
+    it.effect("gives writes made at once a cursor each, with no gap, and a key one write", () =>
+      Effect.gen(function* () {
+        const log = yield* ChangeLog
+        const store = yield* WorkstreamStore
+        // Each key twice.
+        const written = yield* Effect.forEach(
+          Array.from({ length: 40 }, (_, i) => `at-once-${i % 20}`),
+          (once) =>
+            store.createWorkstream(
+              { scope: { client: true }, machine: null, key: once },
+              { title: once }
+            ),
+          { concurrency: "unbounded" }
+        )
+        const { changes, headCursor } = yield* log.readPage({ limit: 100 })
+        const cursors = Array.from({ length: 20 }, (_, i) => i + 1)
+        assert.strictEqual(headCursor, 20)
+        assert.deepStrictEqual(
+          changes.map(({ cursor }) => cursor),
+          cursors
+        )
+        assert.sameMembers([...new Set(written.map(({ cursor }) => cursor))], cursors)
+        assert.deepStrictEqual(written.slice(20), written.slice(0, 20))
+      })
+    )
+
+    it.effect("goes on past a cursor of 32 bits", () =>
+      Effect.gen(function* () {
+        const log = yield* ChangeLog
+        const store = yield* WorkstreamStore
+        const sql = yield* SqlClient.SqlClient
+        const last = 2 ** 31 - 1
+        yield* sql`INSERT INTO changes (cursor, created_at, change_json) VALUES (${last}, 1, '{"type":"later"}')`
+        const { cursor } = yield* store.createWorkstream(key(), { title: "Next" })
+        assert.strictEqual(cursor, last + 1)
+        const page = yield* log.readPage({ afterCursor: last, limit: 10 })
+        assert.strictEqual(page.headCursor, last + 1)
+        assert.deepStrictEqual(
+          page.changes.map((change) => change.cursor),
+          [last + 1]
+        )
+      })
+    )
+
     it.effect(
       "ends a page before its UTF-8 bytes pass the limit, and reads it with its head",
       () =>
@@ -159,6 +204,7 @@ for (const [name, client] of dialects) {
           const log = yield* ChangeLog
           const store = yield* WorkstreamStore
           assert.deepStrictEqual(yield* log.readPage({ limit: 10 }), {
+            changeLogId: log.id,
             changes: [],
             headCursor: 0
           })

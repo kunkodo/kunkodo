@@ -29,6 +29,14 @@ const registered = (
     },
     clientToken: () => Promise.resolve("the-token"),
     coordinatorToken: async () => `coordinator-${++coordinatorReads}`,
+    coordinatorAddress: async () => ({ url: "http://127.0.0.1:7430" }),
+    joinCoordinator: async () => ({ status: "refused", reason: "refused" }),
+    leaveCoordinator: async () => ({ status: "done", value: undefined }),
+    localWorkstreams: async () => ({ status: "done", value: { workstreams: [] } }),
+    importWorkstream: async (workstreamId) => ({
+      status: "done",
+      value: { workstreamId, cursor: 1, sessions: [], workflows: [] }
+    }),
     coordinatorStatus: () => ({ state: "running", version: "0.2.0" }),
     status: () => ({ state: "running", version: "1.0.0" }),
     notify: (notice) => notices.push(notice),
@@ -54,6 +62,16 @@ const registered = (
 }
 
 describe("registerDesktopIpc", () => {
+  it("returns a typed join refusal to the app’s page", async () => {
+    const { invoke } = registered()
+    expect(
+      await invoke(app, channels.joinCoordinator, {
+        url: "https://team.example",
+        code: "abcdefghijklmnopqrstuv"
+      })
+    ).toEqual({ status: "refused", reason: "refused" })
+  })
+
   it("answers the app's page", async () => {
     const { invoke, send, notices, badges } = registered()
     expect(await invoke(app, channels.clientToken)).toBe("the-token")
@@ -105,6 +123,27 @@ describe("registerDesktopIpc", () => {
     }
     expect(notices).toEqual([])
     expect(badges).toEqual([])
+  })
+
+  it("refuses foreign frames and bad arguments on the move channels", async () => {
+    const { invoke } = registered()
+    for (const [channel, message] of [
+      [channels.coordinatorAddress, "This call takes no arguments"],
+      [channels.leaveCoordinator, "This call takes no arguments"],
+      [channels.localWorkstreams, "This call takes no arguments"]
+    ] as const) {
+      for (const url of others)
+        await expect(invoke(url, channel)).rejects.toThrow("Only the app's own page")
+      await expect(invoke(app, channel, false)).rejects.toThrow(message)
+    }
+    for (const channel of [channels.joinCoordinator, channels.importWorkstream]) {
+      for (const url of others)
+        await expect(invoke(url, channel)).rejects.toThrow("Only the app's own page")
+      expect(await invoke(app, channel, false)).toEqual({
+        status: "refused",
+        reason: "invalid_input"
+      })
+    }
   })
 
   it("drops what is not of the shape the preload sends", () => {
@@ -192,7 +231,7 @@ describe("registerDesktopIpc", () => {
 
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels()).toHaveLength(11)
+    expect(registeredChannels()).toHaveLength(16)
     dispose()
     expect(registeredChannels()).toEqual([])
   })

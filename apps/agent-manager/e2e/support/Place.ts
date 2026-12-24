@@ -1,7 +1,7 @@
 // What a test of the built server has to itself: a folder, a repository, a fake
 // Codex, and an Agent Manager and a Coordinator that only it uses.
 import { assert } from "@effect/vitest"
-import type { SessionUpdateEnvelope } from "@kunkodo/protocol"
+import type { MachineCredential, SessionUpdateEnvelope } from "@kunkodo/protocol"
 import { Effect, type Scope } from "effect"
 import { mkdirSync } from "node:fs"
 import { tmpdir } from "node:os"
@@ -14,6 +14,7 @@ import {
   makeRepository,
   makeServers,
   somePort,
+  startMachine,
   temporaryFolder,
   until
 } from "./BuiltServer.ts"
@@ -29,6 +30,14 @@ export interface Place {
   /** On a port that the test names: the one that a client still tries. */
   readonly startOn: ReturnType<typeof makeServers>["startOn"]
   readonly startCoordinator: ReturnType<typeof makeServers>["start"]
+  /**
+   * The Agent Manager of another machine, with a data directory of its own,
+   * where it has the credential it was enrolled with, on the same Coordinator.
+   */
+  readonly startOnMachine: (
+    machine: string,
+    credential: MachineCredential
+  ) => ReturnType<typeof makeServers>["start"]
   /** What its servers have logged. */
   readonly log: () => string
 }
@@ -74,6 +83,8 @@ export const inPlace = Effect.fn("inPlace")(function* <E>(
     "workstream-coordinator"
   )
   const startCoordinator = coordinator.startOn(coordinatorPort)
+  const startOnMachine = (machine: string, credential: MachineCredential) =>
+    startMachine(join(folder, machine), environment, coordinatorPort, credential)
   const repository = makeRepository(join(folder, "my project"))
   const forbidden = () =>
     codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))
@@ -86,7 +97,7 @@ export const inPlace = Effect.fn("inPlace")(function* <E>(
     )
   )
   yield* Effect.raceFirst(
-    test({ folder, repository, codex, start, startOn, startCoordinator, log }),
+    test({ folder, repository, codex, start, startOn, startCoordinator, startOnMachine, log }),
     refused
   ).pipe(
     Effect.tap(() => Effect.sync(() => assert.deepStrictEqual(forbidden(), []))),

@@ -70,6 +70,7 @@ export const RpcHandlersLive = ServerRpcs.toLayer(
           workflows.chooseVersion(input),
           workflows.enablementAnswer(input.enablementId)
         ),
+      ListSoloWorkflowExportPins: (input) => workflows.listSoloPins(input),
       ListWorkflowEnablements: (input) => workflows.enablements(input),
       StartWorkflowRun: ({ enablementId, idempotencyKey }) =>
         Effect.flatMap(workflows.manualStart(enablementId, idempotencyKey), ({ runId }) =>

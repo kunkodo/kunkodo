@@ -1,6 +1,6 @@
 import { Schema } from "effect"
 import { openEnum, unknownType } from "./Extensible.ts"
-import { ForgeLogin } from "./Forge.ts"
+import { ForgeAccountId, ForgeLogin } from "./Forge.ts"
 import {
   githubHost,
   integrationKeyOfHost,
@@ -168,7 +168,9 @@ export type ForgeTokenInput = typeof ForgeTokenInput.Type
  * `cloud_id_needed`, a Jira site whose cloudId could not be read, which the
  * engineer gives; `cloud_id_unverified`, a Jira site that did not confirm the
  * cloudId as its own, which a write token needs (workflows 0016);
- * `other_provider`, the host is another provider's integration already. `message` is Kunkodo's own words, never the
+ * `other_provider`, the host is another provider's integration already;
+ * `too_many_hosts`, this machine keeps no more write tokens
+ * (`maxForgeAccounts`). `message` is Kunkodo's own words, never the
  * provider's. Nothing was kept.
  */
 export class ForgeTokenRejected extends Schema.TaggedError<
@@ -184,7 +186,8 @@ export class ForgeTokenRejected extends Schema.TaggedError<
     "rate_limited",
     "cloud_id_needed",
     "cloud_id_unverified",
-    "other_provider"
+    "other_provider",
+    "too_many_hosts"
   ]),
   message: Schema.String
 }) {}
@@ -218,3 +221,19 @@ export const ForgeLoopbackOrigins = Schema.Record(Schema.String, LoopbackOrigin)
 
 /** A write token as the engineer sees it. Its credentials stay on the Agent Manager. */
 export const ForgeWriteAccount = Schema.Struct({ ...IntegrationKey.fields, login: ForgeLogin })
+
+/**
+ * An account that one of a machine's write tokens is for, as its Agent Manager
+ * reports it: what its member writes as at that host (team-coordinator 0007).
+ */
+export const ForgeAccount = Schema.Struct({
+  ...ForgeWriteAccount.fields,
+  accountId: ForgeAccountId
+}).check(providerFitsHost)
+export type ForgeAccount = typeof ForgeAccount.Type
+
+/**
+ * The most accounts one machine reports, and so the most hosts it keeps a write
+ * token for (team-coordinator 0023).
+ */
+export const maxForgeAccounts = 200

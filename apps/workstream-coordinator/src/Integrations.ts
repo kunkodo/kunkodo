@@ -126,7 +126,9 @@ const doubling = (base: number, times: number, cap: number) =>
  * each whole reading to the store (`refreshForgeItem`), which records what
  * changed, and waits the interval, what the forge asks, or longer after
  * failures. A round that ends unexpectedly is reported and started again
- * after a wait.
+ * after a wait. The pollers, their hosts' states and the meters of their
+ * limits are this process's alone: a second one would poll everything twice
+ * (`SingleProcess`).
  */
 export class Integrations extends Context.Service<
   Integrations,

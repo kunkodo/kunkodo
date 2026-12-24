@@ -1,10 +1,12 @@
 import { NodeServices } from "@effect/platform-node"
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node"
 import { assert, describe, it } from "@effect/vitest"
+import { SessionId } from "@kunkodo/protocol"
 import { Effect, FileSystem, Layer, Path, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { spawnSync } from "node:child_process"
 import { AgentManagerConfig } from "./AgentManagerConfig.ts"
+import { CoordinatorEventStore } from "./CoordinatorEventStore.ts"
 import { DatabaseLive } from "./Database.ts"
 import { migrations } from "./migrations.ts"
 import { TestConfig, tempDataDir } from "./test/TestStores.ts"
@@ -65,8 +67,11 @@ const everyMigration = [
   { migration_id: 14, name: "turn_evidence" },
   { migration_id: 15, name: "stale" },
   { migration_id: 16, name: "pointer_pending" },
-  { migration_id: 17, name: "workflows" }
+  { migration_id: 17, name: "workflows" },
+  { migration_id: 18, name: "coordinator_logs" }
 ]
+
+const session = (n: number) => SessionId.make(`01a28d6d-51b4-7691-9683-4d6a4c07cf5${n}`)
 
 describe("Agent Manager database", () => {
   it.effect("creates the data directory and applies every migration to an empty database", () =>
@@ -84,7 +89,8 @@ describe("Agent Manager database", () => {
         "checker_runs",
         "checker_settings",
         "checker_snapshots",
-        "coordinator_events",
+        "coordinator_closures",
+        "coordinator_cursors",
         "decision_boundaries",
         "decision_boundary_files",
         "decision_turns",
@@ -104,7 +110,6 @@ describe("Agent Manager database", () => {
         "store_identity",
         "workflow_decisions",
         "workflow_enablements",
-        "workflow_event_cursor",
         "workflow_outside_writes",
         "workflow_run_updates",
         "workflow_runs",
@@ -188,6 +193,48 @@ describe("Agent Manager database", () => {
       assert.match(first.identity[0]?.id ?? "", /^[0-9a-f]{32}$/)
       // Both stay as they are when it is opened again.
       assert.deepStrictEqual(yield* read.pipe(Effect.provide(databaseAt(dataDir))), first)
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("keeps what was handled of a log with no identity apart from any that has one", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* tempDataDir
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      yield* fs.makeDirectory(dataDir, { recursive: true })
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient
+        const older = Effect.map(migrations, (all) => all.filter(([id]) => id <= 17))
+        yield* SqliteMigrator.run({ loader: older })
+        yield* sql`INSERT INTO projects (id, name, path, created_at) VALUES ('p', 'p', '/p', 1)`
+        // Open, closed and reported, and closed while the Coordinator was away.
+        for (const [n, closedAt, reported] of [
+          [1, null, 0],
+          [2, 5, 1],
+          [3, 5, 0]
+        ] as const) {
+          yield* sql`
+            INSERT INTO sessions (id, project_id, agent, checkout, state, config, created_at,
+                                  updated_at, closed_at, closure_reported, revision)
+            VALUES (${session(n)}, 'p', 'claude', '{}', 'idle', '{}', 1, 1, ${closedAt}, ${reported}, ${n})
+          `
+        }
+        yield* sql`UPDATE coordinator_events SET cursor = 7`
+        yield* sql`INSERT INTO workflow_event_cursor (singleton, cursor) VALUES (1, 9)`
+      }).pipe(
+        Effect.provide(SqliteClient.layer({ filename: path.join(dataDir, "agent-manager.sqlite") }))
+      )
+      yield* Effect.gen(function* () {
+        const store = yield* CoordinatorEventStore
+        const unnamed = { id: "", headCursor: undefined }
+        assert.strictEqual(yield* store.resume("sessions", unnamed), 7)
+        assert.strictEqual(yield* store.resume("workflows", unnamed), 9)
+        assert.deepStrictEqual(yield* store.pendingClosures(""), [session(3)])
+        const named = { id: "log", headCursor: 100 }
+        assert.strictEqual(yield* store.resume("sessions", named), 0)
+        assert.strictEqual(yield* store.resume("workflows", named), 0)
+        assert.deepStrictEqual(yield* store.pendingClosures("log"), [session(2), session(3)])
+      }).pipe(Effect.provide(CoordinatorEventStore.layer.pipe(Layer.provide(databaseAt(dataDir)))))
     }).pipe(Effect.provide(NodeServices.layer))
   )
 

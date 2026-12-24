@@ -13,7 +13,9 @@ backoff), so the package runs in browsers, Electron and Node alike.
   host gives each client its token, as a value or as an effect. Give an effect
   where the token can change. It runs again for every connection, so the client
   reconnects after a service restarts with a new token. Keep each token
-  `Redacted`, and out of errors and logs.
+  `Redacted`, and out of errors and logs. For a machine enrolled with a team's
+  Coordinator the host gives `{ machineId, secret }` instead (`MachineAccess`),
+  and the challenge names the machine.
 - **The token never travels** (`src/AccessProof.ts`, and `ClientAccess.ts` in
   `@kunkodo/protocol`). Before every connection the client asks what listens for
   a challenge, with `fetch`, and goes on only when the answer proves that it has
@@ -39,9 +41,12 @@ backoff), so the package runs in browsers, Electron and Node alike.
     the process that died. Closing the gap needs a proof on the WebSocket
     itself, from the Agent Manager, before the client sends any call on it.
 - **Connection state.** An unanswered challenge, timeout or failed socket
-  reports `retrying`. A token failure, malformed response or wrong proof gives
-  `unproven` with its step. Keep retrying in both cases. Report each attempt
-  once. Isolate subscribers and never log what they threw.
+  reports `retrying`, and so does a 503 to an enrolled machine's challenge: the
+  Coordinator could not check the machine. A token failure, malformed response
+  or wrong proof gives `unproven` with its step. Keep retrying in both cases. An
+  explicit refusal of an enrolled machine's challenge reports `revoked` and ends
+  retries. Report each attempt once. Isolate subscribers and never log what they
+  threw.
 - **Trying again now.** The transport retries on Effect's own backoff (500 ms,
   growing, at most 5 s), with each wait cut short by `RetryNow` (its `policy` is
   the protocol's `retryPolicy`). `client.reconnect()` ends the wait under way
@@ -88,14 +93,22 @@ backoff), so the package runs in browsers, Electron and Node alike.
 - **Transcript.ts** is deterministic and independent of Effect and TanStack.
   Preserve message kind in keys. A terminal tool status can precede its diff. A
   patch can change a finished row. Always test replay as well as live use. Keep
-  the checkpoint with the finished entries it describes.
+  the checkpoint with the finished entries it describes. A definite missing
+  session from the local Agent Manager lets `Client.ts` read the Coordinator's
+  read-only transcript. Its checkpoint resumes by Coordinator change-log
+  identity and source, verified against a head-only read. What the Coordinator's
+  copy left out of an update is counted on its entry (`cut`) as it is folded,
+  and by cursor in `TranscriptStatus.cuts`.
 - **WorkstreamClient.ts** owns the workstream, entry, attachment, subscription,
   event, forge item and workflow version collections over the Coordinator's
   change feed. Pending writes stay separate from the collections and confirm
   against their committed rows and cursors. Check payloads with the Coordinator
   RPC schemas before dispatch. Retry a lost reply only with the same input and
   idempotency key. A live attachment feed without a row can leave the start
-  unconfirmed while permitting an explicit attachment.
+  unconfirmed while permitting an explicit attachment. Attach and detach verify
+  that this Agent Manager has the session before asking the Coordinator to
+  write. A projection resumes only on the change log it was read from, by its
+  identity and by the changes at both ends (team-coordinator 0020).
 - **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
   keyed to the action, including the submitted `tellAgent` choice. Read delivery
   from events with the matching source entry id. Read a checker's stale

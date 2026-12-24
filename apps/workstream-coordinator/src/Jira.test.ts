@@ -4,7 +4,7 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   type Change,
   forgeItemRefOf,
-  hasOwnWorkflowComment,
+  hasWorkflowComment,
   jiraWorkflowCommentLink,
   ManagerId,
   WorkflowId,
@@ -34,7 +34,7 @@ import {
   type JiraIssueSpec,
   type JiraUser
 } from "./test/FakeJira.ts"
-import { newSessionId, storesOn } from "./test/TestStores.ts"
+import { managed, newSessionId, storesOn } from "./test/TestStores.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 const engineer = { type: "person", name: "Ada" } as const
@@ -70,8 +70,11 @@ const configAt = (dataDir: string, loopback: Readonly<Record<string, string>> = 
     CoordinatorConfig,
     CoordinatorConfig.of({
       port: 0,
+      listenHost: "127.0.0.1",
+      publicAddresses: [],
       allowedOrigins: [],
       dataDir,
+      databaseUrl: undefined,
       engineerName: "Ada",
       forgePollInterval: interval,
       forgeLoopbackOrigins: loopback
@@ -108,10 +111,12 @@ type Harness = Effect.Success<ReturnType<typeof harness>>
 
 const following = Effect.fnUntraced(function* (h: Harness, ...urls: ReadonlyArray<string>) {
   const sessionId = newSessionId()
-  const { workstream } = yield* h.store.createSessionWorkstream(key(), sessionId, { title: "W" })
+  const { workstream } = yield* h.store.createSessionWorkstream(managed(key()), sessionId, {
+    title: "W"
+  })
   for (const url of urls) {
     yield* h.events.subscribe(
-      { scope: { client: true }, key: key() },
+      { scope: { client: true }, machine: null, key: key() },
       {
         sessionId,
         target: { type: "forge_item", workstreamId: workstream.id, url },
@@ -558,7 +563,7 @@ describe("Jira", () => {
         h.jira.setIssue(issue("OPS-9"))
         yield* setToken(h, added)
         const { sessionId, workstreamId } = yield* following(h, browse(addedHost, "OPS-9"))
-        yield* h.store.writeSessionEntry(key(), {
+        yield* h.store.writeSessionEntry(managed(key()), {
           session: { id: sessionId, turn: 1 },
           agent: "Claude",
           workstreamId,
@@ -736,7 +741,7 @@ describe("Jira", () => {
         h.jira.setIssue(issue("OPS-5"))
         yield* setToken(h, added, jiraCloudId)
         yield* h.events.subscribe(
-          { scope: { client: true }, key: key() },
+          { scope: { client: true }, machine: null, key: key() },
           {
             sessionId,
             target: { type: "forge_item", workstreamId, url: browse(addedHost, "OPS-5") },
@@ -856,7 +861,7 @@ describe("Jira", () => {
         h.jira.state.commentsRefused = false
         h.jira.setIssue(issue("OPS-2"))
         yield* h.events.subscribe(
-          { scope: { client: true }, key: key() },
+          { scope: { client: true }, machine: null, key: key() },
           {
             sessionId,
             target: { type: "forge_item", workstreamId, url: browse(site, "OPS-2") },
@@ -1107,7 +1112,7 @@ it.effect(
       )
       assert.isDefined(comment)
       assert.isTrue(comment!.body.startsWith(`${marker}\n\n`))
-      assert.isTrue(hasOwnWorkflowComment(comment!.body, workflow))
+      assert.isTrue(hasWorkflowComment(comment!.body))
       assert.isAtMost(comment!.body.length, maxTextLength)
     })
 )

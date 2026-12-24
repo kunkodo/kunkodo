@@ -1,5 +1,13 @@
 import { canonicalItemUrl } from "@kunkodo/protocol"
-import { Change, Entry, Links, SessionId, Subscription, SubscriptionId } from "@kunkodo/protocol"
+import {
+  Change,
+  ChangeLogId,
+  Entry,
+  Links,
+  SessionId,
+  Subscription,
+  SubscriptionId
+} from "@kunkodo/protocol"
 import { Clock, Effect, Option, Schema } from "effect"
 import { SecureRandom } from "effect/crypto"
 import { Migrator, SqlClient, SqlSchema } from "effect/sql"
@@ -438,8 +446,182 @@ export const migrationSteps = {
     `
     yield* sql`CREATE INDEX workstream_items_url ON workstream_items (url)`
     yield* keepLinkedNow
-  })
+  }),
+
+  // The team Coordinator (team-coordinator 0002, 0004).
+  "0007_team_coordinator": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient
+    // Which change log this is, in its one row, for whoever keeps a cursor of
+    // it. Made here and never changed.
+    yield* sql`CREATE TABLE change_log (id TEXT PRIMARY KEY NOT NULL)`
+    const random = yield* SecureRandom.SecureRandom
+    const id = yield* random
+      .uuidV7()
+      .pipe(Effect.flatMap(Schema.decodeEffect(ChangeLogId)), Effect.orDie)
+    yield* sql`INSERT INTO change_log (id) VALUES (${id})`
+    yield* sql`
+      CREATE TABLE members (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+        created BIGINT NOT NULL,
+        revoked BIGINT
+      )
+    `
+    yield* sql`
+      CREATE TABLE local_member (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        member_id TEXT NOT NULL REFERENCES members(id)
+      )
+    `
+    yield* sql`
+      CREATE TABLE machines (
+        id TEXT PRIMARY KEY NOT NULL,
+        member_id TEXT NOT NULL REFERENCES members(id),
+        manager_id TEXT,
+        label TEXT NOT NULL,
+        secret TEXT NOT NULL,
+        created BIGINT NOT NULL,
+        revoked BIGINT
+      )
+    `
+    yield* sql`CREATE INDEX machines_by_member ON machines (member_id)`
+    yield* sql`
+      CREATE TABLE invitations (
+        id TEXT PRIMARY KEY NOT NULL,
+        code_hash TEXT NOT NULL UNIQUE,
+        invited_by TEXT REFERENCES members(id),
+        invited_by_machine TEXT REFERENCES machines(id),
+        name TEXT,
+        member_id TEXT REFERENCES members(id),
+        role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+        created BIGINT NOT NULL,
+        expires BIGINT NOT NULL,
+        used BIGINT
+      )
+    `
+    // The machine each session is on, null for the Coordinator's own: whose
+    // Agent Manager writes for it and is told its events. The sessions known
+    // so far are its own, from every record that names one.
+    yield* sql`
+      CREATE TABLE session_machines (
+        session_id TEXT PRIMARY KEY NOT NULL,
+        machine_id TEXT REFERENCES machines(id)
+      )
+    `
+    yield* sql`
+      INSERT INTO session_machines (session_id)
+      SELECT session_id FROM session_attachments
+      UNION SELECT session_id FROM session_detachments
+      UNION SELECT session_id FROM session_closures
+      UNION SELECT session_id FROM checker_sessions
+      UNION SELECT SUBSTR(subscriber_key, 9) FROM subscriptions
+        WHERE subscriber_key LIKE 'session:%'
+      UNION SELECT SUBSTR(subscriber_key, 9) FROM events WHERE subscriber_key LIKE 'session:%'
+      UNION SELECT SUBSTR(scope, 9) FROM idempotency_keys WHERE scope LIKE 'session:%'
+    `
+    yield* sql`
+      CREATE INDEX session_machines_by_machine ON session_machines (machine_id, session_id)
+    `
+    yield* sql`
+      CREATE TABLE transcript_updates (
+        session_id TEXT NOT NULL REFERENCES session_machines(session_id),
+        cursor BIGINT NOT NULL CHECK (cursor > 0),
+        timestamp BIGINT NOT NULL,
+        update_json TEXT NOT NULL,
+        cut BIGINT CHECK (cut > 0),
+        export_revision BIGINT NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, cursor)
+      )
+    `
+    yield* sql`
+      CREATE TABLE workflow_export_pins (
+        enablement_id TEXT PRIMARY KEY NOT NULL,
+        machine_id TEXT REFERENCES machines(id),
+        workstream_id TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        operation BIGINT NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1))
+      )
+    `
+    yield* sql`CREATE INDEX workflow_export_pins_workstream ON workflow_export_pins (workstream_id)`
+    yield* sql`CREATE TABLE workflow_export_revision (revision BIGINT NOT NULL)`
+    yield* sql`INSERT INTO workflow_export_revision (revision) VALUES (0)`
+    yield* sql`CREATE TABLE transcript_export_revision (revision BIGINT NOT NULL)`
+    yield* sql`INSERT INTO transcript_export_revision (revision) VALUES (0)`
+    yield* sql`
+      CREATE TABLE workstream_imports (
+        id TEXT PRIMARY KEY NOT NULL,
+        owner TEXT NOT NULL UNIQUE,
+        header_json TEXT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        receipt_json TEXT
+      )
+    `
+    yield* sql`
+      CREATE TABLE workstream_import_pages (
+        import_id TEXT NOT NULL REFERENCES workstream_imports(id) ON DELETE CASCADE,
+        page_index BIGINT NOT NULL,
+        complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+        records_json TEXT NOT NULL,
+        PRIMARY KEY (import_id, page_index)
+      )
+    `
+    // The accounts that each machine's write tokens are for, as it last
+    // reported them (`ReportForgeAccounts`): null is the Coordinator's own.
+    yield* sql`
+      CREATE TABLE forge_accounts (
+        machine_id TEXT REFERENCES machines(id),
+        member_id TEXT NOT NULL REFERENCES members(id),
+        provider TEXT NOT NULL,
+        host TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        login TEXT NOT NULL
+      )
+    `
+    yield* sql`
+      CREATE INDEX forge_accounts_by_account ON forge_accounts (provider, host, account_id)
+    `
+    yield* sql`CREATE INDEX forge_accounts_by_machine ON forge_accounts (machine_id)`
+    // How many reports each machine has made, by its id or `local`, so that
+    // one that arrives late replaces nothing.
+    yield* sql`
+      CREATE TABLE forge_account_reports (
+        machine TEXT PRIMARY KEY NOT NULL,
+        revision BIGINT NOT NULL
+      )
+    `
+    yield* sql`ALTER TABLE workflow_enablements ADD COLUMN machine_id TEXT REFERENCES machines(id)`
+    yield* sql`CREATE INDEX invitations_by_inviter ON invitations (invited_by)`
+    yield* sql`CREATE INDEX invitations_by_machine ON invitations (invited_by_machine)`
+    // INTEGER is 32 bits on Postgres and 64 on SQLite, and a cursor is a
+    // number as large as the protocol's. Each foreign key is checked anew.
+    yield* sql.onDialectOrElse({
+      pg: () =>
+        Effect.forEach(
+          cursorColumns,
+          ([table, column]) =>
+            sql`ALTER TABLE ${sql(table)} ALTER COLUMN ${sql(column)} TYPE BIGINT`,
+          { discard: true }
+        ),
+      orElse: () => Effect.void
+    })
+  }).pipe(Effect.provide(SecureRandom.layerWebCrypto))
 }
+
+/** Every column that holds a cursor and was made INTEGER, by migration 0006. */
+const cursorColumns = [
+  ["changes", "cursor"],
+  ["entries", "cursor"],
+  ["session_attachments", "cursor"],
+  ["session_detachments", "cursor"],
+  ["subscriptions", "cursor"],
+  ["forge_items", "cursor"],
+  ["workflow_versions", "cursor"],
+  ["events", "created_cursor"],
+  ["events", "cursor"]
+] as const
 
 /**
  * What is linked in each workstream as the migration runs, but for links and

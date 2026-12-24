@@ -1,10 +1,8 @@
 import { NodeServices } from "@effect/platform-node"
 import {
-  ChallengeRoute,
-  ClientAccess,
-  connectionGuard,
+  MachineChallengeRoute,
   HideDefects,
-  layerLoopbackHttp,
+  layerHttp,
   placeholderHtml,
   placeholderPage,
   SensitiveHeaders,
@@ -19,6 +17,8 @@ import { ForgeProvider } from "./ForgeProvider.ts"
 import { ForgeTokens } from "./ForgeTokens.ts"
 import { Integrations } from "./Integrations.ts"
 import { JiraSites } from "./JiraSites.ts"
+import { SingleProcess } from "./SingleProcess.ts"
+import { Access, coordinatorGuard, EnrollmentRoute } from "./TeamAccess.ts"
 import { StoresLive } from "./Stores.ts"
 import {
   ClientRpcHandlersLive,
@@ -29,6 +29,8 @@ import {
 
 const serviceName = "Workstream Coordinator"
 
+// Who may do what is decided inside each group, from the connection's
+// principal: the router takes many spellings of a path.
 const RpcRoutes = Layer.mergeAll(
   RpcServer.layerHttp({
     group: ClientServerRpcs,
@@ -42,12 +44,8 @@ const RpcRoutes = Layer.mergeAll(
   }).pipe(Layer.provide(ManagerRpcHandlersLive))
 ).pipe(Layer.provide([HideDefects.layer(serviceName), RpcSerialization.layerJson]))
 
-const HttpLive = Layer.unwrap(Effect.map(CoordinatorConfig, ({ port }) => layerLoopbackHttp(port)))
-
-const Guard = Layer.unwrap(
-  Effect.map(CoordinatorConfig, ({ allowedOrigins }) =>
-    connectionGuard(serviceName, allowedOrigins)
-  )
+const HttpLive = Layer.unwrap(
+  Effect.map(CoordinatorConfig, ({ port, listenHost }) => layerHttp(listenHost, port))
 )
 
 const PlaceholderPage = placeholderPage(
@@ -59,11 +57,10 @@ const IntegrationsLive = Integrations.layer.pipe(
   Layer.provide([ForgeTokens.layer, ForgeProvider.layer.pipe(Layer.provide(FetchHttpClient.layer))])
 )
 
-// The database is locked and migrated before the token is taken.
-const AccessLive = ClientAccess.layer(
-  "workstream-coordinator",
-  Effect.map(CoordinatorConfig, ({ dataDir }) => dataDir)
-).pipe(
+// The database is locked and migrated before the token is taken. The nonces of
+// its challenges are in memory: a proof is good only in the process that
+// issued its nonce (`SingleProcess`).
+const AccessLive = Access.pipe(
   Layer.provideMerge(
     IntegrationsLive.pipe(
       Layer.provideMerge(StoresLive),
@@ -74,13 +71,55 @@ const AccessLive = ClientAccess.layer(
   )
 )
 
-/** Takes the port, locks and migrates the database, and then takes the token. */
-export const CoordinatorLive = HttpRouter.serve(
-  Layer.mergeAll(Guard, ChallengeRoute, PlaceholderPage, RpcRoutes)
+/** Takes the port, locks a SQLite database, migrates it, and then takes the token. */
+const ServerLive = HttpRouter.serve(
+  Layer.mergeAll(
+    coordinatorGuard(serviceName),
+    MachineChallengeRoute,
+    EnrollmentRoute,
+    PlaceholderPage,
+    RpcRoutes
+  )
 ).pipe(
   Layer.provide(AccessLive),
   Layer.provide(HttpLive),
   Layer.provide(SensitiveHeaders),
-  Layer.provideMerge(Shutdown.layer(serviceName)),
-  Layer.provide([CoordinatorConfig.layer, NodeServices.layer])
+  Layer.provideMerge(Shutdown.layer(serviceName))
+)
+
+/**
+ * How long the server has to close once the lock is lost. A write that waits
+ * on the database is never interrupted, and would hold it open for as long as
+ * the database does.
+ */
+const closingTime = 5_000
+
+const exitWithin = (millis: number) =>
+  Effect.sync(() => {
+    setTimeout(() => process.exit(1), millis).unref()
+  })
+
+/**
+ * Runs the Coordinator until it is asked to stop. It waits to be a Postgres
+ * database's only process before it starts anything else, so that nobody
+ * connects to one that cannot answer, and one started beside the last takes
+ * the port once that one lets go of it. From then on it is only for as long as
+ * it has the lock: whatever it is at, starting or serving, ends when the lock
+ * is lost, and it fails, at the latest after `closingTime`. That is why the
+ * server is not one of the layers here.
+ */
+export const runCoordinator = Effect.gen(function* () {
+  const { lost } = yield* SingleProcess
+  const serving = Effect.gen(function* () {
+    const shutdown = yield* Shutdown
+    yield* shutdown.requested
+  }).pipe(Effect.provide(ServerLive))
+  yield* Effect.raceFirst(
+    serving,
+    Effect.tapError(lost, () => exitWithin(closingTime))
+  )
+}).pipe(
+  Effect.provide(
+    SingleProcess.layer.pipe(Layer.provideMerge([CoordinatorConfig.layer, NodeServices.layer]))
+  )
 )

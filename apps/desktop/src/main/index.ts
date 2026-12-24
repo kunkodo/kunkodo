@@ -22,11 +22,12 @@ import { existsSync } from "node:fs"
 import { homedir, userInfo } from "node:os"
 import { join } from "node:path"
 import { channels, isAppPage } from "../shared/channels.ts"
-import { agentManagerUrlArgument, coordinatorUrlArgument } from "../shared/PreloadApi.ts"
+import { agentManagerUrlArgument } from "../shared/PreloadApi.ts"
 import { AgentManagerProbe } from "./AgentManagerProbe.ts"
 import { AgentManagerProcess } from "./AgentManagerProcess.ts"
 import { menuTemplate } from "./AppMenu.ts"
 import {
+  allowJoinedCoordinator,
   appScheme,
   appSchemePrivileges,
   appUrl,
@@ -35,6 +36,8 @@ import {
   serveApp
 } from "./AppScheme.ts"
 import { openCollectionStore } from "./CollectionStore.ts"
+import { coordinatorMoveOutcome, makeCoordinatorMove } from "./CoordinatorMove.ts"
+import { type CoordinatorSettings, readCoordinatorSettings } from "./CoordinatorSettings.ts"
 import { DesktopConfig, unpacked } from "./DesktopConfig.ts"
 import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
 import { agentManagerPath, runShellWith, ShellProcesses } from "./LoginShellPath.ts"
@@ -99,6 +102,9 @@ const agentManagerPathOf =
       })
     : undefined
 
+let settings: CoordinatorSettings = { type: "local" }
+const joinedUrl = () => (settings.type === "team" ? settings.url : undefined)
+
 const supervisorLayer = (path?: typeof agentManagerPathOf) =>
   Supervisor.layer.pipe(
     Layer.provide([
@@ -108,7 +114,8 @@ const supervisorLayer = (path?: typeof agentManagerPathOf) =>
         environment: process.env,
         platform: process.platform,
         bash: existsSync("/bin/bash") ? "/bin/bash" : undefined,
-        path
+        path,
+        joinedCoordinator: () => (settings.type === "team" ? settings : undefined)
       }),
       TokenFile.layer
     ]),
@@ -116,7 +123,8 @@ const supervisorLayer = (path?: typeof agentManagerPathOf) =>
   )
 
 const runtime = ManagedRuntime.make(
-  Layer.merge(
+  Layer.mergeAll(
+    NodeFileSystem.layer,
     supervisorLayer(agentManagerPathOf).pipe(Layer.provideMerge(DesktopConfig.layer(facts))),
     CoordinatorSupervisor.layer.pipe(
       // These layers use the same implementation with another endpoint, token
@@ -128,6 +136,22 @@ const runtime = ManagedRuntime.make(
 const config = runtime.runSync(DesktopConfig)
 const supervisor = runtime.runSync(Supervisor)
 const coordinator = runtime.runSync(CoordinatorSupervisor)
+const localUrl = `http://127.0.0.1:${config.coordinatorPort}`
+const coordinatorAddress = () =>
+  settings.type === "team"
+    ? { url: settings.url, machineId: settings.machineId }
+    : { url: localUrl }
+const move = runtime.runSync(
+  makeCoordinatorMove(
+    config,
+    supervisor,
+    coordinator,
+    () => settings,
+    (target) => {
+      settings = target
+    }
+  )
+)
 
 // Electron's own data goes in the app's folder of the data root, next to the
 // Agent Manager's, and follows KUNKODO_DATA_DIR with it. It holds the cached
@@ -157,6 +181,11 @@ const devServer =
 let window: BrowserWindow | undefined
 let quitting = false
 
+const changedCoordinator = () => {
+  if (window !== undefined && !window.isDestroyed())
+    window.webContents.send(channels.coordinatorChanged)
+}
+
 const show = () => {
   if (window === undefined || window.isDestroyed()) createWindow()
   else {
@@ -179,10 +208,7 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      additionalArguments: [
-        `${agentManagerUrlArgument}${config.url}`,
-        `${coordinatorUrlArgument}http://127.0.0.1:${config.coordinatorPort}`
-      ]
+      additionalArguments: [`${agentManagerUrlArgument}${config.url}`]
     }
   })
   window = created
@@ -210,16 +236,16 @@ supervisor.status.subscribe(() => {
 })
 
 coordinator.status.subscribe(() => {
-  if (window !== undefined && !window.isDestroyed()) {
+  if (settings.type === "local" && window !== undefined && !window.isDestroyed()) {
     window.webContents.send(channels.coordinatorStatusChanged, coordinator.status.getSnapshot())
   }
 })
 
 /** The one way to start the Agent Manager again: the menu's, and the page's Start. */
-const startAgentManager = () => runtime.runPromise(supervisor.start)
+const startAgentManager = () => runtime.runPromise(move.startManager)
 
 /** The page's Start for the Workstream Coordinator, after it failed. */
-const startCoordinator = () => runtime.runPromise(coordinator.start)
+const startCoordinator = () => runtime.runPromise(move.startLocal)
 
 const setMenu = () =>
   Menu.setApplicationMenu(
@@ -229,7 +255,7 @@ const setMenu = () =>
         app.getName(),
         {
           // Each says in the status what went wrong; only a bug gets here.
-          stopAgentManager: () => void runtime.runPromise(supervisor.stop).catch(console.error),
+          stopAgentManager: () => void runtime.runPromise(move.stopManager).catch(console.error),
           startAgentManager: () => void startAgentManager().catch(console.error),
           quit: () => app.quit()
         },
@@ -243,13 +269,19 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", show)
 
-  void app.whenReady().then(() => {
-    protocol.handle(
-      appScheme,
+  void app.whenReady().then(async () => {
+    try {
+      settings = await runtime.runPromise(readCoordinatorSettings(config.desktopDir))
+    } catch {
+      dialog.showErrorBox("Kunkodo cannot start", "Its Coordinator settings could not be read.")
+      app.quit()
+      return
+    }
+    const serve =
       devServer === undefined
         ? serveApp(join(import.meta.dirname, "../renderer"))
         : proxyApp(devServer, (url, init) => net.fetch(url, init))
-    )
+    protocol.handle(appScheme, allowJoinedCoordinator(serve, joinedUrl))
     // The page asks for nothing of the browser's: notifications come from here.
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, answer) =>
       answer(false)
@@ -280,8 +312,17 @@ if (!app.requestSingleInstanceLock()) {
     const unregister = registerDesktopIpc(ipcMain, {
       clientToken: () => runtime.runPromise(Effect.map(supervisor.token, Redacted.value)),
       status: () => supervisor.status.getSnapshot(),
-      coordinatorToken: () => runtime.runPromise(Effect.map(coordinator.token, Redacted.value)),
-      coordinatorStatus: () => coordinator.status.getSnapshot(),
+      coordinatorToken: (url) => runtime.runPromise(move.token(url)),
+      coordinatorAddress: async () => coordinatorAddress(),
+      joinCoordinator: (input) =>
+        coordinatorMoveOutcome(runtime.runPromise(move.join(input)).then(changedCoordinator)),
+      leaveCoordinator: () =>
+        coordinatorMoveOutcome(runtime.runPromise(move.leave()).then(changedCoordinator)),
+      localWorkstreams: () => coordinatorMoveOutcome(runtime.runPromise(move.list), true),
+      importWorkstream: (id, transferId) =>
+        coordinatorMoveOutcome(runtime.runPromise(move.importFromLocal(id, transferId))),
+      coordinatorStatus: () =>
+        settings.type === "local" ? coordinator.status.getSnapshot() : { state: "checking" },
       startAgentManager,
       startCoordinator,
       notify: noticesFor({
@@ -322,7 +363,8 @@ if (!app.requestSingleInstanceLock()) {
     createWindow()
     // Start checking both services before the page asks. Sessions can come
     // up independently while the Coordinator is slow or unavailable.
-    runtime.runPromise(coordinator.token).catch(() => undefined)
+    if (settings.type === "local") runtime.runPromise(move.token(undefined)).catch(() => undefined)
+    else runtime.runPromise(coordinator.stop).catch(() => undefined)
     runtime.runPromise(supervisor.token).catch(() => undefined)
 
     app.on("activate", show)

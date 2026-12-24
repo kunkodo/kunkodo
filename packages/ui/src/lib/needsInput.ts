@@ -27,6 +27,8 @@ export interface InboxAlerts {
    * for the badge, and are never announced.
    */
   readonly live: boolean
+  /** The count the inbox and sidebar display, including local input requests. */
+  readonly count?: number
   /** What an item's notice says it is from: its session and workstream, where known. */
   readonly from: (item: InboxItem) => string | undefined
 }
@@ -89,7 +91,7 @@ export class NeedsInputAlerts {
         for (const item of inbox.items)
           if (!seen.has(item.id)) notices.push(inboxNotice(item, inbox.from(item)))
     }
-    const badge = (this.#needing?.size ?? 0) + (inbox?.items.length ?? 0)
+    const badge = inbox?.count ?? (this.#needing?.size ?? 0) + (inbox?.items.length ?? 0)
     if (badge === this.#badge) return { notices }
     this.#badge = badge
     return { badge, notices }

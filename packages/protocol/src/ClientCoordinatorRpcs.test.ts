@@ -8,13 +8,13 @@ const requests = [...ClientCoordinatorRpcs.requests.values()]
 
 describe("ClientCoordinatorRpcs", () => {
   // A success that is `Void` can never get a field (protocol AGENTS.md).
-  it("answers every call but Health with a struct, and streams only the changes", () => {
+  it("answers every call but Health with a struct, and streams changes and transcripts", () => {
     for (const rpc of requests) {
       assert.notStrictEqual<unknown>(rpc.successSchema, Schema.Void, rpc._tag)
     }
     assert.deepStrictEqual(
       requests.filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema)).map((rpc) => rpc._tag),
-      ["Changes"]
+      ["TranscriptUpdates", "Changes"]
     )
   })
 

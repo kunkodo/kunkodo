@@ -120,7 +120,12 @@ export const promptWaits = (sql: SqlClient.SqlClient) => sql`
 `
 
 /** Statements on the update log. Each runs in the calling store's transaction. */
-export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effect.void) => {
+export const makeSessionLog = (
+  sql: SqlClient.SqlClient,
+  transcriptAppended: (sessionId: SessionId) => Effect.Effect<void>,
+  coordinatorScope: string,
+  workflowChanged = Effect.void
+) => {
   // One statement reads the last cursor and inserts the next, and it
   // inserts nothing when the session does not exist.
   const insertNext = SqlSchema.findOneOption({
@@ -177,7 +182,8 @@ export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effec
         SELECT 'turn:' || e.id || ':' || ${sessionId} || ':' || t.turn AS id,
                e.id AS enablement, e.value, e.definition, t.turn
         FROM workflow_enablements e, current_turn t
-        WHERE json_extract(e.value, '$.enabled') = 1 AND t.turn > 0
+        WHERE e.coordinator_scope = ${coordinatorScope}
+          AND json_extract(e.value, '$.enabled') = 1 AND t.turn > 0
           AND json_extract(e.definition, '$.trigger.type') = 'decisions_written'
           AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = ${sessionId} AND s.workflow_origin IS NOT NULL)
           AND NOT EXISTS (SELECT 1 FROM checker_runs c WHERE c.session_id = ${sessionId})
@@ -186,7 +192,7 @@ export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effec
               AND d.turn = t.turn AND d.workstream_id = json_extract(e.value, '$.workstreamId')
           )
       )
-      INSERT INTO workflow_runs (id, value, definition)
+      INSERT INTO workflow_runs (id, value, definition, coordinator_scope)
       SELECT m.id, json_object(
         'runId', m.id, 'enablementId', m.enablement, 'workflowId', json_extract(m.value, '$.workflowId'),
         'workflowName', json_extract(m.value, '$.workflowName'), 'version', json_extract(m.value, '$.version'),
@@ -200,14 +206,15 @@ export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effec
           )))
         ),
         'state', 'starting', 'currentStep', NULL, 'createdAt', ${at}, 'endedAt', NULL, 'reason', NULL
-      ), m.definition FROM matching m WHERE true
+      ), m.definition, ${coordinatorScope} FROM matching m WHERE true
       ON CONFLICT DO NOTHING RETURNING value
     `
   })
   const logDecisionRun = SqlSchema.void({
     Request: Schema.String,
     execute: (run) => sql`
-      INSERT INTO workflow_run_updates (change) VALUES (json_object('type', 'run', 'run', json(${run})))
+      INSERT INTO workflow_run_updates (change, coordinator_scope)
+      VALUES (json_object('type', 'run', 'run', json(${run})), ${coordinatorScope})
     `
   })
 
@@ -235,6 +242,7 @@ export const makeSessionLog = (sql: SqlClient.SqlClient, workflowChanged = Effec
       }
     }
     if (listed.has(stored.sessionUpdate)) yield* setRevision(sessionId)
+    yield* sql.afterCommit(transcriptAppended(sessionId))
     return row.value
   })
 

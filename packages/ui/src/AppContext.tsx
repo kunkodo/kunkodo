@@ -50,6 +50,9 @@ export const useApp = (): AppContextValue => {
   return value
 }
 
+/** Whether this renders inside `App`: a story of one part renders without it. */
+export const useInApp = (): boolean => useContext(AppContext) !== undefined
+
 /** Optional so Markdown can also run outside the app shell. */
 export const useDesktop = () => useContext(AppContext)?.config.desktop
 

@@ -2,8 +2,10 @@ import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
 import {
   anyJiraSite,
   type Entry,
+  type EventRecord,
   forgeItemRefOf,
   type Link,
+  type MachineId,
   makeLink,
   sourceTrustRequired,
   StoreError,
@@ -19,7 +21,7 @@ import { AppContextProvider } from "../AppContext.tsx"
 import { subscriptionsUnchecked } from "../hooks/useDecisions.ts"
 import { useInbox } from "../hooks/useInbox.ts"
 import { appStory, loadedApp, type AppParameters, type LoadedApp } from "../test/appStory.tsx"
-import { settable } from "../test/fakeClient.ts"
+import { fakeChat, settable } from "../test/fakeClient.ts"
 import {
   type FakeCoordinatorOptions,
   holdReplies,
@@ -46,6 +48,7 @@ import {
   staleCheck
 } from "../test/evidenceFixtures.ts"
 import { held } from "../test/held.ts"
+import { ada, adasDesk, adasLaptop, grace, gracesLaptop, team } from "../test/teamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import {
   projectsAsLastRead,
@@ -1757,9 +1760,7 @@ WithCheck.test(
     await expect(unsupported.getByText("The checker could not corroborate it.")).toBeVisible()
     await expect(unsupported.getByText(/No test or query uses the index/)).toBeVisible()
     const superseding = decision(canvasElement, 11)
-    await expect(
-      superseding.getByText(/An agent superseded a decision you had approved/)
-    ).toBeVisible()
+    await expect(superseding.getByText(/An agent superseded an approved decision/)).toBeVisible()
     // The agent's own flag.
     await expect(decision(canvasElement, 2).getByText("The agent asked for review.")).toBeVisible()
     await userEvent.click(unsupported.getByRole("button", { name: "See the check" }))
@@ -3108,5 +3109,168 @@ Editing.test(
       { kind: "issue", target: addedSiteIssue.target },
       { kind: "issue", target: addedSiteIssue.target }
     ])
+  }
+)
+
+const onMachine = (n: number, machineId: MachineId) => ({
+  sessionId: sessionId(n),
+  workstreamId: coreWorkstream.id,
+  attachedAt: now - 1_000_000 + n,
+  machineId
+})
+
+/** The core workstream on a team: its people and its sessions are on several machines. */
+const onATeam = (coordinator: FakeCoordinatorOptions = {}) =>
+  at({
+    team,
+    attachments: [
+      onMachine(1, adasDesk.id),
+      onMachine(9, gracesLaptop.id),
+      onMachine(12, adasLaptop.id)
+    ],
+    ...coordinator
+  })
+
+/** Everyone's sessions: this machine's by title, the others by member and machine. */
+export const TeamSessions = meta.story({
+  ...appStory,
+  parameters: { app: onATeam() },
+  async play({ canvas }) {
+    await heading(canvas)
+    const list = await canvas.findByRole("list", { name: "Sessions" })
+    await within(list).findByText("Grace Hopper · grace-macbook")
+    list.scrollIntoView({ block: "center" })
+  }
+})
+
+TeamSessions.test(
+  "opens a teammate's session to be read",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: {
+        ...onATeam(),
+        chats: () => ({ [sessionId(9)]: fakeChat([], { plans: {} }, { status: "live" }) })
+      }
+    }
+  },
+  async ({ canvas, userEvent }) => {
+    const list = within(canvas.getByRole("list", { name: "Sessions" }))
+    await expect(list.getByText("Build the store")).toBeVisible()
+    await expect(list.getByText("You · ada-travel")).toBeVisible()
+    await userEvent.click(list.getByRole("link", { name: /Grace Hopper · grace-macbook/ }))
+    await canvas.findByRole("heading", { name: /Grace Hopper's session/, level: 1 })
+    await expect(canvas.queryByRole("textbox", { name: "Prompt" })).toBeNull()
+  }
+)
+
+const teamNote = (n: number, author: Entry["author"], body: string): Entry => ({
+  id: entryId(n),
+  workstreamId: coreWorkstream.id,
+  author,
+  createdAt: now - 1_000_000 + n,
+  body: { type: "note", text: body }
+})
+
+/**
+ * Authors by the names their members have now: the reader marked, a teammate
+ * who changed their name with the one written, and one written before members.
+ */
+export const TeamAuthors = meta.story({
+  ...appStory,
+  parameters: {
+    app: onATeam({
+      entries: [
+        teamNote(
+          60,
+          { type: "person", name: ada.name, memberId: ada.id },
+          "The feed is one log for everyone."
+        ),
+        teamNote(
+          61,
+          { type: "person", name: "Grace", memberId: grace.id },
+          "Cursors should be 64 bits on Postgres."
+        ),
+        teamNote(62, { type: "person", name: "Engineer" }, "Written before the team.")
+      ]
+    })
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    const log = await canvas.findByRole("list", { name: "Log" })
+    await within(log).findByText("Written before the team.")
+    log.scrollIntoView({ block: "center" })
+  }
+})
+
+TeamAuthors.test("marks only the reader as you", noSnapshot, async ({ canvasElement }) => {
+  await expect(decision(canvasElement, 60).getByText(/^Ada Lovelace/)).toHaveTextContent(
+    "Ada Lovelace (you)"
+  )
+  await expect(decision(canvasElement, 61).getByText(/^Grace Hopper/)).toHaveTextContent(
+    "Grace Hopper (was Grace)"
+  )
+  await expect(decision(canvasElement, 62).getByText("Engineer")).not.toHaveTextContent("you")
+})
+
+const disputedByGrace = {
+  id: eventId(70),
+  subscriber: { type: "session", sessionId: sessionId(1) },
+  subscriptionId: SubscriptionId.make("01a28005-0000-7000-8000-000000000070"),
+  event: {
+    type: "decision_disputed",
+    workstreamId: coreWorkstream.id,
+    decisionId: entryId(2),
+    author: { type: "person", name: "Grace", memberId: grace.id },
+    reason: "The log can be long."
+  },
+  createdAt: now,
+  delivery: { type: "delivered", at: now }
+} satisfies EventRecord
+
+/** A teammate's dispute of this machine's decision, told to its agent: theirs, not "Your". */
+export const DisputedByATeammate = meta.story({
+  ...appStory,
+  parameters: {
+    app: onATeam({
+      entries: coreEntries.slice(0, 2),
+      subscriptions: [],
+      events: [disputedByGrace]
+    })
+  },
+  async play({ canvas, canvasElement }) {
+    await heading(canvas)
+    await canvas.findByRole("list", { name: "Log" })
+    const line = await decision(canvasElement, 2).findByText(/Grace Hopper's dispute/)
+    line.scrollIntoView({ block: "center" })
+  }
+})
+
+DisputedByATeammate.test(
+  "tells of a delivery to a teammate's agent too, unlike the inbox",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: onATeam({
+        entries: coreEntries.slice(0, 2),
+        subscriptions: [],
+        events: [
+          {
+            ...disputedByGrace,
+            subscriber: { type: "session", sessionId: sessionId(9) },
+            delivery: { type: "undelivered", at: now, reason: "session_closed" }
+          }
+        ]
+      })
+    }
+  },
+  async ({ canvasElement }) => {
+    await expect(
+      decision(canvasElement, 2).getByRole("link", {
+        name: "Grace Hopper's session on grace-macbook"
+      })
+    ).toBeVisible()
   }
 )

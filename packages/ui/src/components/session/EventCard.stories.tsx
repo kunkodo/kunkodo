@@ -12,6 +12,7 @@ import {
   merged,
   pullRequestRead,
   pushed,
+  teammateComment,
   unknownTrust,
   unvouchedComment
 } from "../../test/forgeFixtures.ts"
@@ -93,11 +94,21 @@ ForgeCommentUnvouched.test(
   }
 )
 
-/** A comment the engineer wrote at the forge, from the token's own account. */
+/** A comment from the account of the Coordinator's token, which no member is known by. */
 export const ForgeCommentByEngineer = meta.story({
   args: { event: engineerComment },
   async play({ canvas }) {
-    await canvas.findByText("You")
+    await canvas.findByText("Integration account")
+    await expect(canvas.queryByText("You")).toBeNull()
+  }
+})
+
+/** A comment by a teammate, whose account their machine reported: named, and not "You". */
+export const ForgeCommentByTeammate = meta.story({
+  args: { event: teammateComment },
+  async play({ canvas }) {
+    await canvas.findByText("Grace Hopper")
+    await expect(canvas.queryByText("You")).toBeNull()
   }
 })
 

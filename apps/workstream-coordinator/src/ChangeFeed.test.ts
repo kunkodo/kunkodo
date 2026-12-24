@@ -12,7 +12,7 @@ const create = (count: number) =>
     const store = yield* WorkstreamStore
     for (let i = 0; i < count; i++) {
       yield* store.createWorkstream(
-        { scope: { client: true }, key: `feed-${++keys}` },
+        { scope: { client: true }, machine: null, key: `feed-${++keys}` },
         {
           title: `W${i}`
         }

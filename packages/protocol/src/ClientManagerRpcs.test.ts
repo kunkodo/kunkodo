@@ -91,6 +91,7 @@ const expectedErrors = {
   DisableWorkflow: workflow,
   ChooseWorkflowVersion: workflow,
   ListWorkflowEnablements: ["StoreError"],
+  ListSoloWorkflowExportPins: ["StoreError"],
   StartWorkflowRun: workflow,
   CancelWorkflowRun: workflow,
   SetForgeWriteToken: ["ForgeTokenRejected", "StoreError"],

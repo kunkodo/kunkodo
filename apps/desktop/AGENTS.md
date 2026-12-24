@@ -24,9 +24,10 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
     loopback at port 5173 (`devServerOrigin`). The proxy joins the server's
     origin and the path as text, never resolving one against the other, and
     follows no redirect.
-  - The policy lets the page connect to `http://127.0.0.1:*` and
-    `ws://127.0.0.1:*` only (client decision 0012), which covers both services.
-    `index.html` has it in a `<meta>` tag too; a test keeps the two the same.
+  - The policy lets the page connect to `http://127.0.0.1:*`,
+    `ws://127.0.0.1:*`, and the currently joined Coordinator's origins (client
+    decision 0012, team-coordinator 0026). `index.html` has it in a `<meta>` tag
+    too. The main process adds the joined address in both places.
 - **Two services, one supervisor each** (`src/main/Supervisor.ts`, `Supervisor`
   and `CoordinatorSupervisor`, configured per service by `DesktopConfig.ts`).
   Each has its own bundled program, port, private data directory under the data
@@ -87,10 +88,11 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   at the other (workstream-coordinator-core 0004). The page gets each as a
   string, `clientToken()` for the Agent Manager and `coordinatorToken()` for the
   Coordinator, read with `readClientToken` each time, only after the main
-  process has proved that service and checked its version; then the page proves
-  it again for its own connection. The preload passes each service's address in
-  its own argument (`agentManagerUrlArgument`, `coordinatorUrlArgument`). The
-  page keeps the tokens `Redacted`. Never log them.
+  process has proved the local service and checked its version. For a team, the
+  preload gives the page the enrolled machine's id and secret. The page proves
+  the credential for its own connection. The preload takes the Agent Manager's
+  address from an argument and reads the selected Coordinator's address through
+  IPC. The page keeps the credentials `Redacted`. Never log them.
 - **IPC** (`src/main/DesktopIpc.ts`, `src/shared/channels.ts`). Every handler
   takes requests only from a frame at `kunkodo://app`, and only of the shape
   that the preload sends (Schema). Each service's status, as the main process
@@ -101,21 +103,22 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   client's collection ids (`projects`, `sessions`, `transcript:<uuid>`,
   `workflow-enablements`, `workflow-runs`, and the Coordinator's `workstreams`,
   `workstream-entries`, `session-attachments`, `subscriptions`, `events`,
-  `forge-items` and `workflow-versions`, `src/shared/collections.ts`), the
-  `sync-present` mode and the cache's version; the rest of them is TanStack's
-  protocol, which its package checks. The window stays `contextIsolation: true`,
-  `sandbox: true`; it navigates nowhere else, opens no windows, and is granted
-  no permission, by request or by check. The page's Start Agent Manager
-  (`startAgentManager`, no argument) runs the menu's own `Supervisor.start`, the
-  one way to start it again. The folder picker (`pickFolder`) opens the system's
-  dialog and returns only an absolute path, or nothing. Two functions reach
-  beyond the window, each after the page asked the engineer to confirm:
-  `openExternal` opens an `http:` or `https:` address (no credentials, at most
-  2,081 characters, re-serialised by `URL`) in the system's browser, loopback
-  included, so that an agent's `http://localhost:…` works; `copyText` writes at
-  most 65,536 characters to the clipboard. Neither grants the page a browser
-  permission. Anything the context bridge hands the page is a copy: a store that
-  crosses it needs `bridgedStore` before React reads it.
+  `forge-items`, `workflow-versions`, `team-members`, `team-machines` and
+  `team-invitations`, `src/shared/collections.ts`), the `sync-present` mode and
+  the cache's version; the rest of them is TanStack's protocol, which its
+  package checks. The window stays `contextIsolation: true`, `sandbox: true`; it
+  navigates nowhere else, opens no windows, and is granted no permission, by
+  request or by check. The page's Start Agent Manager (`startAgentManager`, no
+  argument) runs the menu's own `Supervisor.start`, the one way to start it
+  again. The folder picker (`pickFolder`) opens the system's dialog and returns
+  only an absolute path, or nothing. Two functions reach beyond the window, each
+  after the page asked the engineer to confirm: `openExternal` opens an `http:`
+  or `https:` address (no credentials, at most 2,081 characters, re-serialised
+  by `URL`) in the system's browser, loopback included, so that an agent's
+  `http://localhost:…` works; `copyText` writes at most 65,536 characters to the
+  clipboard. Neither grants the page a browser permission. Anything the context
+  bridge hands the page is a copy: a store that crosses it needs `bridgedStore`
+  before React reads it.
 - **The SQLite store** (`src/main/CollectionStore.ts`). TanStack DB's
   persistence core over `node:sqlite` (`NodeSqliteDriver.ts`), no native module,
   in `desktop/collections.sqlite`. A file there that is no database is moved
@@ -141,10 +144,17 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   transcripts, goes in `desktop/` under the data root, which is made private and
   never a link (`ensurePrivateDirectorySync`); the Agent Manager's log is opened
   without following a link, as 0600 (`openPrivateAppend`), and so is the
-  Coordinator's. The ports default to 7420 and 7430. Not packaged (development,
-  and the tests), the defaults are `<data root>-development` and ports 7421 and
-  7431, so a development build never runs its services on the engineer's real
-  data.
+  Coordinator's. An inherited `KUNKODO_COORDINATOR_URL` is dropped: the page and
+  the Agent Manager use the Coordinator selected in `desktop/coordinator.json`.
+  Joining enrolls the machine, writes its credential in the Agent Manager's
+  directory and restarts the Agent Manager with the selected URL. The page
+  proves the same credential. While joined, the local Coordinator starts only to
+  read candidates or export a selected workstream (team-coordinator 0026). What
+  fails before the code or the import's last request is sent is a definite
+  refusal with its reason; `unconfirmed` is only for what may have been done.
+  The ports default to 7420 and 7430. Not packaged (development, and the tests),
+  the defaults are `<data root>-development` and ports 7421 and 7431, so a
+  development build never runs its services on the engineer's real data.
 - **Build:** everything but Electron is bundled into `out/`
   (`externalizeDeps: false`); `out/agent-manager/main.js` is the Agent Manager
   and `out/workstream-coordinator/main.js` the Coordinator, copied from each

@@ -2,6 +2,7 @@ import {
   Change,
   ChangeCursor,
   type ChangeEnvelope,
+  ChangeLogId,
   type ChangePage,
   ChangeRange,
   type StoreError,
@@ -106,13 +107,17 @@ export const makeAppendChange = (sql: SqlClient.SqlClient) => {
 export class ChangeLog extends Context.Service<
   ChangeLog,
   {
+    /** Which log this is: its database's, the same for good (team-coordinator 0004). */
+    readonly id: ChangeLogId
     /**
      * Up to `limit` changes with a cursor greater than `afterCursor` (default
      * 0), in cursor order. A change that cannot be decoded fails the read: the
      * log is the whole record, so a client must not pass over it.
      */
     read(range: ChangeRange): Effect.Effect<ReadonlyArray<ChangeEnvelope>, StoreError>
-    /** `read`, and the log's head, from one snapshot. */
+    /** The cursor of the last change, or 0. */
+    readonly readHead: Effect.Effect<number, StoreError>
+    /** `read`, and the log's head, from one snapshot, with the log's id. */
     readPage(range: ChangeRange): Effect.Effect<ChangePage, StoreError>
   }
 >()("kunkodo/workstream-coordinator/ChangeLog") {
@@ -120,6 +125,16 @@ export class ChangeLog extends Context.Service<
     ChangeLog,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient
+
+      const findId = SqlSchema.findOne({
+        Request: Schema.Void,
+        Result: Schema.Struct({ id: ChangeLogId }),
+        execute: () => sql`SELECT id FROM change_log`
+      })
+      // Its migration wrote the one row.
+      const { id } = yield* findId(undefined).pipe(
+        Effect.catchTags({ NoSuchElementError: Effect.die, ...storeFailures("ChangeLog.id") })
+      )
 
       // `upTo` bounds the page by a head read in the same transaction: on
       // Postgres, under READ COMMITTED, a write committed between the two
@@ -155,7 +170,11 @@ export class ChangeLog extends Context.Service<
         Request: Schema.Void,
         Result: Schema.Struct({ head: Schema.Natural }),
         execute: () => sql`SELECT COALESCE(MAX(cursor), 0) AS head FROM changes`
-      })
+      })(undefined).pipe(
+        Effect.map(({ head }) => head),
+        // An aggregate always has a row.
+        Effect.catchTag("NoSuchElementError", Effect.die)
+      )
 
       const read = Effect.fn("ChangeLog.read")(
         function* (range: ChangeRange) {
@@ -166,18 +185,20 @@ export class ChangeLog extends Context.Service<
 
       const readPage = Effect.fn("ChangeLog.readPage")(
         function* (range: ChangeRange) {
-          // An aggregate always has a row.
-          const { head } = yield* findHead(undefined).pipe(
-            Effect.catchTag("NoSuchElementError", Effect.die)
-          )
+          const head = yield* findHead
           const changes = yield* findRange({ ...range, upTo: head })
-          return { changes, headCursor: head }
+          return { changeLogId: id, changes, headCursor: head }
         },
         sql.withTransaction,
         Effect.catchTags(storeFailures("ChangeLog.readPage"))
       )
 
-      return ChangeLog.of({ read, readPage })
+      const readHead = findHead.pipe(
+        Effect.catchTags(storeFailures("ChangeLog.readHead")),
+        Effect.withSpan("ChangeLog.readHead")
+      )
+
+      return ChangeLog.of({ id, read, readHead, readPage })
     })
   )
 }

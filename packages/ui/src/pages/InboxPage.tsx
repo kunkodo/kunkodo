@@ -1,5 +1,6 @@
 import {
   isOutstanding,
+  type DecisionEventRow,
   type DecisionInboxItem,
   type EntryRow,
   type SessionInboxItem
@@ -36,10 +37,6 @@ import { sessionTitle } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"
 
 const none: ReadonlyArray<never> = []
-
-/** Why the inbox may be out of date: its decisions come from the log the cache last read. */
-export const inboxAsLastRead =
-  "The Workstream Coordinator's log is not live, so these decisions are as last read and may be out of date."
 
 const linkClass = "underline underline-offset-2 hover:text-foreground"
 
@@ -167,7 +164,7 @@ function DecisionItem({
           {item.type === "stale" ? (
             <span>
               The checker found that turn {item.turn} of <SessionName sessionId={item.sessionId} />{" "}
-              upended decisions you had approved, in
+              upended approved decisions, in
             </span>
           ) : (
             <>
@@ -274,21 +271,23 @@ function DecisionItem({
 
 /**
  * The agents not told yet of the engineer's disputes and supersedes, each by
- * its decision. Undelivered events can be dismissed after the review leaves
+ * its decision, for the sessions the inbox is of. Undelivered events can be dismissed after the review leaves
  * the inbox.
  */
 function OutstandingEventsSection({
+  events,
   find,
   unavailable
 }: {
+  readonly events: ReadonlyArray<DecisionEventRow>
   readonly find: (id: EntryId) => EntryRow | undefined
   readonly unavailable: string | undefined
 }) {
-  const outstanding = useDecisionEvents().some(isOutstanding)
-  if (!outstanding) return null
+  if (events.length === 0) return null
   return (
     <Section id="inbox-events" title="Agents not told yet">
       <OutstandingEvents
+        events={events}
         unavailable={unavailable}
         name={({ event }) =>
           toEntry(event.workstreamId)(event.decisionId, decisionName(find(event.decisionId)))
@@ -326,7 +325,7 @@ function Section({
  */
 export function InboxPage() {
   const coordinator = useCoordinator()
-  const { decisions, requests, entryStatus, ready } = useInbox()
+  const { decisions, requests, ready, stale, owns } = useInbox()
   const list = useSessionSummaries()
   const { workstreams } = useWorkstreams()
   const blocked = useWorkstreamsBlocked()
@@ -343,17 +342,17 @@ export function InboxPage() {
   )
   const find = (id: EntryId) => byId.get(id)
   const titles = new Map(workstreams.map((workstream) => [workstream.id, workstream.title]))
-  const outstanding = useDecisionEvents().some(isOutstanding)
-  const empty = decisions.length === 0 && requests.length === 0 && !outstanding
+  const outstanding = useDecisionEvents().filter((row) => isOutstanding(row) && owns(row.sessionId))
+  const empty = decisions.length === 0 && requests.length === 0 && outstanding.length === 0
   return (
     <Page
       title="Inbox"
       description="Decisions waiting for your review, and sessions waiting for your answer."
       className="max-w-3xl"
     >
-      {entryStatus === "live" ? null : (
+      {stale === undefined ? null : (
         <p role="status" className="rounded-md border px-3 py-2 text-sm text-muted-foreground">
-          {inboxAsLastRead}
+          {stale}
         </p>
       )}
       {requests.length === 0 ? null : <SessionRequests items={requests} />}
@@ -375,7 +374,7 @@ export function InboxPage() {
           })}
         </Section>
       )}
-      <OutstandingEventsSection find={find} unavailable={blocked} />
+      <OutstandingEventsSection events={outstanding} find={find} unavailable={blocked} />
       {empty ? (
         <p className="text-sm text-muted-foreground">
           {ready ? "Nothing waits for you." : "Loading the inbox…"}

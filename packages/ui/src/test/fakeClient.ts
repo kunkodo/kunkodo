@@ -68,6 +68,7 @@ const listOf = <T extends { readonly id: string }>(
   ready = true
 ) => {
   let write: ((row: T) => void) | undefined
+  let finish: (() => void) | undefined
   const collection = createCollection<T, string>({
     id: `${name}-fake-${++lists}`,
     getKey: (row) => row.id,
@@ -76,6 +77,7 @@ const listOf = <T extends { readonly id: string }>(
         begin()
         for (const row of rows) put({ type: "insert", value: row })
         commit()
+        finish = markReady
         if (ready) markReady()
         write = (row) => {
           begin()
@@ -87,6 +89,7 @@ const listOf = <T extends { readonly id: string }>(
   })
   return {
     collection,
+    finish: () => finish?.(),
     /** Inserts or replaces a row, as the feed would. */
     put: (row: T) => {
       if (write === undefined) throw new Error("The list is not being read.")
@@ -103,16 +106,25 @@ const unavailable = async (): Promise<never> => {
 
 export function fakeChat(
   rows: readonly TranscriptEntry[] = [],
-  transcript: TranscriptStatus = { plans: {} }
+  transcript: TranscriptStatus = { plans: {} },
+  /** The Coordinator's copy of a session on another machine, with where its feed is. */
+  remote?: { readonly status: FeedStatus }
 ) {
   const entries = listOf("transcript", rows)
+  const status = remote?.status ?? "live"
   const progress = settable<ReturnType<FakeChat["progress"]["getSnapshot"]>>({
-    status: "live",
-    position: { cursor: 0, inFlight: [], status: transcript }
+    status,
+    position: {
+      cursor: 0,
+      inFlight: [],
+      status: transcript,
+      ...(remote === undefined ? {} : { remote: true })
+    }
   })
   const state = settable<ReturnType<FakeChat["state"]["getSnapshot"]>>({
-    status: "live",
-    transcript
+    status,
+    transcript,
+    readOnly: remote !== undefined
   })
   const chat: FakeChat = {
     entries: entries.collection as unknown as FakeChat["entries"],
@@ -128,7 +140,11 @@ export function fakeChat(
     putEntry: entries.put,
     setProgress(next: ReturnType<FakeChat["progress"]["getSnapshot"]>) {
       progress.set(next)
-      state.set({ status: next.status, transcript: next.position.status })
+      state.set({
+        status: next.status,
+        transcript: next.position.status,
+        readOnly: next.position.remote === true
+      })
     }
   }
 }
@@ -216,7 +232,11 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
         return found
       })
   } satisfies Pick<AppClient, "getSession">
-  const coordinator = fakeCoordinator(options.coordinator, options.sessions)
+  const coordinator = fakeCoordinator(
+    options.coordinator,
+    options.sessions,
+    (id) => sessions.collection.has(id) || options.sessions?.some((row) => row.id === id) === true
+  )
   const workflow = options.workflows
   const enablements = listOf("workflow-enablement", workflow?.enablements ?? [])
   const runs = listOf(
@@ -338,6 +358,7 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
     /** The in-memory Coordinator: what an agent or another client writes, and its connection. */
     coordinator,
     putSession: sessions.put,
+    finishSessionList: sessions.finish,
     /** What the workflow client reports while a request is being sent. */
     setWorkflowActions: actions.set,
     /** Inserts or replaces a project, as the list would, such as one removed. */
