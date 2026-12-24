@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest"
 import {
   ChangeLogId,
   EntryId,
+  MachineId,
   type AgentEvent,
   WorkstreamId,
   SessionClosed,
@@ -157,6 +158,76 @@ it.effect("refuses attach and detach when the local manager says the session is 
     )
     assert.instanceOf(attach, SessionNotOnMachine)
     assert.instanceOf(detach, SessionNotOnMachine)
+  })
+)
+
+it.effect("keeps a local session writable after this machine enrols again", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    const workstreamId = WorkstreamId.make("01960000-1111-7111-8111-111111111104")
+    const machineId = MachineId.make("01960000-1111-7111-8111-111111111105")
+    const earlier = MachineId.make("01960000-1111-7111-8111-111111111106")
+    const attachment = { sessionId, workstreamId, attachedAt: 1, machineId: earlier }
+    log.append({ type: "session_attached", attachment })
+    const manager = yield* fakeLayer({
+      GetSession: () => Effect.succeed({ ...summary, headCursor: 0 }),
+      SessionListUpdates: () =>
+        Stream.concat(
+          Stream.fromIterable<SessionListUpdate>([
+            { type: "session", revision: 1, session: summary },
+            { type: "caught_up", snapshot: true, cursor: { storeId: "local", revision: 1 } }
+          ]),
+          Stream.never
+        )
+    })
+    let attaches = 0
+    let detaches = 0
+    const client = createClient(
+      {
+        url: "ws://127.0.0.1:7420/rpc",
+        token: Redacted.make("fake"),
+        coordinator: {
+          ...coordinator,
+          target: { address: "http://127.0.0.1:7430", machineId }
+        }
+      },
+      undefined,
+      () => manager,
+      () =>
+        coordinatorLayerWith({
+          ReadChanges: log.read,
+          Changes: log.changes,
+          AttachSession: () =>
+            Effect.sync(() => {
+              attaches++
+              return { attachment, cursor: log.append({ type: "session_attached", attachment }) }
+            }),
+          DetachSession: () =>
+            Effect.sync(() => {
+              detaches++
+              return { cursor: log.append({ type: "session_detached", sessionId, workstreamId }) }
+            })
+        })
+    )
+    yield* Effect.addFinalizer(() => Effect.promise(client.dispose))
+    client.coordinator.start()
+    client.sessions.startSyncImmediate()
+    yield* until(
+      () =>
+        client.listState.getSnapshot().status === "live" &&
+        client.coordinator.attachmentState.getSnapshot().status === "live"
+    )
+    assert.isFalse(client.coordinator.sessionOwnership(attachment).readOnly)
+    assert.isTrue(client.coordinator.canAttachSession(sessionId))
+    const attached = yield* Effect.tryPromise(() =>
+      client.coordinator.attachSession({ sessionId, workstreamId, idempotencyKey: "move" })
+    )
+    const detached = yield* Effect.tryPromise(() =>
+      client.coordinator.detachSession({ sessionId, idempotencyKey: "detach" })
+    )
+    assert.strictEqual(attached.confirmation, "confirmed")
+    assert.strictEqual(detached.confirmation, "confirmed")
+    assert.deepStrictEqual([attaches, detaches], [1, 1])
   })
 )
 

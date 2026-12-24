@@ -37,10 +37,6 @@ import { Page } from "./Page.tsx"
 
 const none: ReadonlyArray<never> = []
 
-/** The inbox can show a partial or cached reading while its feeds catch up. */
-export const inboxAsLastRead =
-  "The inbox is catching up. The decisions and requests shown here may be out of date."
-
 const linkClass = "underline underline-offset-2 hover:text-foreground"
 
 /** To an entry in its workstream's log, from another page. */
@@ -326,7 +322,7 @@ function Section({
  */
 export function InboxPage() {
   const coordinator = useCoordinator()
-  const { decisions, requests, ready } = useInbox()
+  const { decisions, requests, ready, stale } = useInbox()
   const list = useSessionSummaries()
   const { workstreams } = useWorkstreams()
   const blocked = useWorkstreamsBlocked()
@@ -351,9 +347,9 @@ export function InboxPage() {
       description="Decisions waiting for your review, and sessions waiting for your answer."
       className="max-w-3xl"
     >
-      {ready ? null : (
+      {stale === undefined ? null : (
         <p role="status" className="rounded-md border px-3 py-2 text-sm text-muted-foreground">
-          {inboxAsLastRead}
+          {stale}
         </p>
       )}
       {requests.length === 0 ? null : <SessionRequests items={requests} />}

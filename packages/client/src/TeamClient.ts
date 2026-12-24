@@ -117,13 +117,18 @@ export function teamClient(
       .runPromise(
         Effect.flatMap(CoordinatorClient, (rpc) => rpc.ListMembers({})).pipe(
           Effect.timeout("15 seconds"),
-          Effect.retry(Schedule.min([Schedule.exponential(250), Schedule.spaced(5000)]))
+          Effect.retry({
+            schedule: Schedule.min([Schedule.exponential(250), Schedule.spaced(5000)]),
+            while: (error) => error._tag !== "TeamAccessDenied"
+          }),
+          // A refusal settles this reading until the feed connects again.
+          Effect.catchTag("TeamAccessDenied", () => Effect.undefined)
         ),
         { signal: request.signal }
       )
       .then(
         (result) => {
-          if (read !== request) return
+          if (read !== request || result === undefined) return
           const { self: connected, localMemberId } = result
           listing = {
             ...(connected === undefined ? {} : { self: connected }),
@@ -367,12 +372,11 @@ export function teamClient(
           memberId,
           member: memberId === undefined ? undefined : members.collection.get(memberId),
           machine,
-          readOnly:
-            machineId !== attachment.machineId
+          readOnly: hasLocalSession(attachment.sessionId)
+            ? false
+            : machineId !== attachment.machineId || localSessionsReady
               ? true
-              : !localSessionsReady
-                ? ("unknown" as const)
-                : !hasLocalSession(attachment.sessionId)
+              : ("unknown" as const)
         }
       }
     }

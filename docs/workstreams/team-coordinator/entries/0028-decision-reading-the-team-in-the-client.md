@@ -35,9 +35,11 @@ author as "You."
 An attachment carries its existing owner's enrolled machine id, when it has one.
 An attachment from before enrolment belongs to the Coordinator's own machine.
 The client joins the machine and member records when it shows the attachment. An
-import records the destination owner. The app verifies a session with its own
-Agent Manager before sending `AttachSession` and refuses an attachment known to
-belong to another machine. A definite missing session from the Agent Manager
+import records the destination owner. A detach keeps the last attachment's owner
+when the feed saw it. The app verifies a session with its Agent Manager before
+sending `AttachSession` or `DetachSession`. It treats a session in the local
+list as writable even when its attachment names an earlier enrolment. The
+Coordinator decides the write. A definite missing session from the Agent Manager
 lets the transcript reader use the Coordinator. It keeps the original cut count
 by update cursor through replay. The inbox shows decisions from this Agent
 Manager's sessions and from attachments belonging to any of this member's

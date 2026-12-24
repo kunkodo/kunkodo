@@ -338,14 +338,24 @@ it("includes decisions from my other machines and excludes teammates’ decision
     row(1, decision(true)),
     row(2, decision(true), { session: { id: otherSession, turn: 1 } })
   ]
-  const result = inbox(rows, [], attachments, current, {
+  const membership = {
     memberId,
     machines: [
       { id: laptop, memberId },
       { id: teammateMachine, memberId: teammate }
     ]
-  })
-  expect(result).toMatchObject({ count: 1, requests: [], decisions: [{ sessionId }] })
+  }
+  const detached = [
+    { attachment: null, detachedFrom: { sessionId, machineId: laptop } },
+    { attachment: null, detachedFrom: { sessionId: otherSession, machineId: teammateMachine } }
+  ]
+  for (const from of [attachments, detached]) {
+    expect(inbox(rows, [], from, current, membership)).toMatchObject({
+      count: 1,
+      requests: [],
+      decisions: [{ sessionId }]
+    })
+  }
 })
 
 it("keeps local inputs and decisions from a session with an earlier enrolment", () => {

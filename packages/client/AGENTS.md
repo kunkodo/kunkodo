@@ -101,9 +101,10 @@ backoff), so the package runs in browsers, Electron and Node alike.
   against their committed rows and cursors. Check payloads with the Coordinator
   RPC schemas before dispatch. Retry a lost reply only with the same input and
   idempotency key. A live attachment feed without a row can leave the start
-  unconfirmed while permitting an explicit attachment. A projection resumes only
-  on the change log it was read from, by its identity and by the changes at both
-  ends (team-coordinator 0020).
+  unconfirmed while permitting an explicit attachment. Attach and detach verify
+  that this Agent Manager has the session before asking the Coordinator to
+  write. A projection resumes only on the change log it was read from, by its
+  identity and by the changes at both ends (team-coordinator 0020).
 - **DecisionWrites.ts** keeps pending decision writes and multi-target reviews
   keyed to the action, including the submitted `tellAgent` choice. Read delivery
   from events with the matching source entry id. Read a checker's stale

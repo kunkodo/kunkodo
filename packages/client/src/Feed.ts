@@ -211,7 +211,7 @@ export function feed<Row extends object, Position, Rpc, R>({
             metadata?.collection.get("kunkodo.size") === params.collection.base.size
           const open = makeSource(
             trusted ? metadata?.collection.get("kunkodo.position") : undefined,
-            params.collection.base.values()
+            { [Symbol.iterator]: () => params.collection.base.values() }
           )
           while (!signal.aborted) {
             attempt = reconnect?.getSnapshot()

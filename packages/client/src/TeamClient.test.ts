@@ -6,6 +6,7 @@ import {
   type Member,
   type Invitation,
   StoreError,
+  TeamAccessDenied,
   WorkstreamId
 } from "@kunkodo/protocol"
 import { Deferred, Effect, Fiber } from "effect"
@@ -85,7 +86,8 @@ it.effect(
       yield* until(
         () =>
           client.attachmentState.getSnapshot().status === "live" &&
-          client.memberState.getSnapshot().status === "live"
+          client.memberState.getSnapshot().status === "live" &&
+          client.invitationState.getSnapshot().status === "live"
       )
       assert.isFalse(client.firstAttachmentSharesTranscript(sessionId))
       log.append({
@@ -99,6 +101,100 @@ it.effect(
       yield* until(() => client.members.size === 2)
       assert.isTrue(client.firstAttachmentSharesTranscript(sessionId))
     })
+)
+
+it.effect("keeps first-attach sharing unknown until the roster is live", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    log.append({ type: "member", member })
+    const client = yield* fakeCoordinator(log)
+    assert.strictEqual(client.firstAttachmentSharesTranscript(sessionId), "unknown")
+    client.start()
+    yield* until(
+      () =>
+        client.memberState.getSnapshot().status === "live" &&
+        client.attachmentState.getSnapshot().status === "live" &&
+        client.invitationState.getSnapshot().status === "live"
+    )
+    assert.isFalse(client.firstAttachmentSharesTranscript(sessionId, 4))
+  })
+)
+
+it.effect("flags a first attachment when a solo member has an open invitation", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    log.append({ type: "member", member })
+    log.append({ type: "invitation", invitation })
+    const client = yield* fakeCoordinator(log)
+    client.start()
+    yield* until(
+      () =>
+        client.memberState.getSnapshot().status === "live" &&
+        client.attachmentState.getSnapshot().status === "live" &&
+        client.invitationState.getSnapshot().status === "live"
+    )
+    assert.isTrue(client.firstAttachmentSharesTranscript(sessionId, 4))
+    assert.isFalse(client.firstAttachmentSharesTranscript(sessionId, invitation.expires))
+  })
+)
+
+it.effect("stops identity retries after a definite membership refusal", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    log.append({ type: "member", member })
+    let reads = 0
+    const client = yield* fakeCoordinator(log, {
+      ListMembers: () => {
+        reads++
+        return Effect.fail(new TeamAccessDenied({ reason: "member_required" }))
+      }
+    })
+    client.start()
+    yield* until(() => reads === 1)
+    yield* TestClock.adjust("10 seconds")
+    log.append({ type: "invitation", invitation })
+    yield* until(() => client.invitationState.getSnapshot().position?.last.cursor === 2)
+    yield* TestClock.adjust("10 seconds")
+    assert.strictEqual(reads, 1)
+    assert.isUndefined(client.identity.getSnapshot())
+  })
+)
+
+it.effect("retains the machine on detached rows during replay and after resuming", () =>
+  Effect.gen(function* () {
+    const log = coordinatorLog()
+    const machineId = MachineId.make("01960000-1111-7111-8111-111111111105")
+    const workstreamId = WorkstreamId.make("01960000-1111-7111-8111-111111111104")
+    const other = WorkstreamId.make("01960000-1111-7111-8111-111111111107")
+    log.append({
+      type: "session_attached",
+      attachment: { sessionId, workstreamId, attachedAt: 1, machineId }
+    })
+    const detach = { type: "session_detached", sessionId, workstreamId } as const
+    log.append(detach)
+    const client = yield* fakeCoordinator(log)
+    client.start()
+    yield* until(() => client.attachmentState.getSnapshot().status === "live")
+    assert.deepInclude(client.attachments.get(sessionId), {
+      attachment: null,
+      detachedFrom: { sessionId, machineId }
+    })
+    log.append({
+      type: "session_attached",
+      attachment: { sessionId, workstreamId: other, attachedAt: 2 }
+    })
+    yield* until(() => client.attachments.get(sessionId)?.cursor === 3)
+    yield* log.disconnect()
+    yield* until(() => client.attachmentState.getSnapshot().status === "retrying")
+    yield* TestClock.adjust(250)
+    yield* until(() => client.attachmentState.getSnapshot().status === "live")
+    log.append({ ...detach, workstreamId: other })
+    yield* until(() => client.attachments.get(sessionId)?.cursor === 4)
+    assert.deepInclude(client.attachments.get(sessionId), {
+      attachment: null,
+      detachedFrom: { sessionId }
+    })
+  })
 )
 
 describe("team actions", () => {
@@ -258,7 +354,10 @@ describe("team actions", () => {
         log.append({ type: "member", member })
         log.append({ type: "machine", machine })
         log.append({ type: "session_attached", attachment })
-        const client = yield* fakeCoordinator(log)
+        const client = yield* fakeCoordinator(log, {}, undefined, undefined, undefined, {
+          hasSession: () => false,
+          verifySession: () => Promise.reject(new Error("Unexpected local session lookup"))
+        })
         client.start()
         yield* until(
           () =>

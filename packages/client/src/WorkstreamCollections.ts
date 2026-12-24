@@ -163,11 +163,12 @@ export function staleEvents(decisionId: EntryId, rows: Iterable<EventRow>) {
     )
     .toSorted(eventOrder)
 }
-/** A detach keeps the log position that removed the previous attachment. */
+/** A detach keeps its cursor and, when observed, the previous attachment's owner. */
 export interface AttachmentRow {
   readonly sessionId: Attachment["sessionId"]
   readonly cursor: number
   readonly attachment: Attachment | null
+  readonly detachedFrom?: Pick<Attachment, "sessionId" | "machineId">
 }
 
 /**
@@ -188,7 +189,9 @@ export const sameChange = Schema.toEquivalence(ChangeEnvelope)
 function source<Row extends object>(
   seed: unknown,
   key: (row: Row) => string,
-  project: (change: Change, cursor: number) => Row | undefined
+  project: (change: Change, cursor: number) => Row | undefined,
+  committed: Iterable<Row>,
+  merge?: (row: Row, previous: Row | undefined) => Row
 ) {
   return (rpc: Coordinator, after: Position) =>
     Stream.unwrap(
@@ -220,6 +223,12 @@ function source<Row extends object>(
         let cursor = resume && previous ? previous.last.cursor : 0
         let snapshot = !resume
         const replay = new Map<string, Row>()
+        // A resumed fold starts with the committed rows. On replay only this log's
+        // earlier changes can supply a previous row.
+        const prior =
+          merge === undefined
+            ? undefined
+            : new Map(resume ? Array.from(committed, (row) => [key(row), row] as const) : [])
         type ProjectionBatch = Batch<Row, Position>
         const baseline: ProjectionBatch | undefined =
           cursor >= headCursor
@@ -251,7 +260,12 @@ function source<Row extends object>(
                 first: root,
                 last: envelope
               }
-              const row = project(envelope.change, cursor)
+              let row = project(envelope.change, cursor)
+              if (row !== undefined && prior !== undefined && merge !== undefined) {
+                const id = key(row)
+                row = merge(row, prior.get(id))
+                prior.set(id, row)
+              }
               const ready = cursor >= headCursor
               if (snapshot) {
                 if (row !== undefined) replay.set(key(row), row)
@@ -281,7 +295,8 @@ export function workstreamCollections(
   const projection = <Row extends object>(
     id: string,
     getKey: (row: Row) => string,
-    project: (change: Change, cursor: number) => Row | undefined
+    project: (change: Change, cursor: number) => Row | undefined,
+    merge?: (row: Row, previous: Row | undefined) => Row
   ) =>
     feed<Row, Position, Coordinator, CoordinatorClient>({
       runtime,
@@ -290,7 +305,7 @@ export function workstreamCollections(
       id,
       getKey,
       initial: undefined,
-      makeSource: (seed) => source(seed, getKey, project),
+      makeSource: (seed, rows) => source(seed, getKey, project, rows, merge),
       reconnect,
       reloadOnCommitFailure: true
     })
@@ -318,6 +333,14 @@ export function workstreamCollections(
         default:
           return undefined
       }
+    },
+    (row, previous) => {
+      if (row.attachment !== null) return row
+      const from = previous?.attachment ?? previous?.detachedFrom
+      if (from === undefined) return row
+      const { sessionId, machineId } = from
+      const detachedFrom = machineId === undefined ? { sessionId } : { sessionId, machineId }
+      return { ...row, detachedFrom }
     }
   )
 

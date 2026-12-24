@@ -498,7 +498,7 @@ export function workstreamClientFromRuntime(
 
   const verifyLocalSession = (sessionId: SessionId) => {
     const known = attachments.collection.base.get(sessionId)?.attachment
-    if (!local || (known && known.machineId !== local.machineId))
+    if (!local || (known && known.machineId !== local.machineId && !local.hasSession(sessionId)))
       return Effect.fail(new SessionNotOnMachine({ sessionId }))
     return Effect.tryPromise({
       try: (signal) => local.verifySession(sessionId, signal),
@@ -517,22 +517,23 @@ export function workstreamClientFromRuntime(
   return {
     ...team.client,
     canAttachSession(sessionId: SessionId) {
-      const known = attachments.collection.base.get(sessionId)?.attachment
-      return (
-        (known == null || known.machineId === local?.machineId) &&
-        local?.hasSession(sessionId) === true
-      )
+      return local?.hasSession(sessionId) === true
     },
-    firstAttachmentSharesTranscript(sessionId: SessionId) {
-      const current = attachments.state.getSnapshot()
-      return (
-        (local?.machineId !== undefined ||
-          Array.from(collections.members.collection.base.values()).filter(
-            ({ revoked }) => revoked === undefined
-          ).length > 1) &&
-        current.status === "live" &&
-        !attachments.collection.base.has(sessionId)
+    firstAttachmentSharesTranscript(sessionId: SessionId, now = Date.now()) {
+      if (
+        attachments.state.getSnapshot().status !== "live" ||
+        collections.members.state.getSnapshot().status !== "live" ||
+        collections.invitations.state.getSnapshot().status !== "live"
       )
+        return "unknown" as const
+      if (attachments.collection.base.has(sessionId)) return false
+      const activeMembers = Array.from(collections.members.collection.base.values()).filter(
+        ({ revoked }) => revoked === undefined
+      )
+      const openInvitation = Array.from(collections.invitations.collection.base.values()).some(
+        ({ used, expires }) => used === undefined && expires > now
+      )
+      return local?.machineId !== undefined || activeMembers.length > 1 || openInvitation
     },
     workstreams: workstreams.collection,
     workstreamState: workstreams.state,

@@ -231,7 +231,7 @@ export interface InboxMembership {
 /** Local sessions and those the Coordinator attributes to this member. */
 export function inboxSessionIds(
   sessions: Iterable<SessionSummary>,
-  attachments: Iterable<Pick<AttachmentRow, "attachment">>,
+  attachments: Iterable<Pick<AttachmentRow, "attachment" | "detachedFrom">>,
   machineId?: MachineId,
   membership?: InboxMembership
 ) {
@@ -243,15 +243,16 @@ export function inboxSessionIds(
           .map(({ id }) => id)
   )
   const local = new Set(Array.from(sessions, ({ id }) => id))
-  for (const { attachment } of attachments) {
-    if (attachment === null) continue
+  for (const { attachment, detachedFrom } of attachments) {
+    const owner = attachment ?? detachedFrom
+    if (owner === undefined) continue
     if (
-      attachment.machineId === machineId ||
-      (attachment.machineId === undefined
+      owner.machineId === machineId ||
+      (owner.machineId === undefined
         ? membership !== undefined && membership.memberId === membership.localMemberId
-        : mine.has(attachment.machineId))
+        : mine.has(owner.machineId))
     )
-      local.add(attachment.sessionId)
+      local.add(owner.sessionId)
   }
   return local
 }
@@ -259,7 +260,7 @@ export function inboxSessionIds(
 export function inbox(
   rows: Iterable<EntryRow>,
   sessions: Iterable<SessionSummary>,
-  attachments: Iterable<Pick<AttachmentRow, "attachment">> = [],
+  attachments: Iterable<Pick<AttachmentRow, "attachment" | "detachedFrom">> = [],
   machineId?: MachineId,
   membership?: InboxMembership
 ) {

@@ -169,15 +169,12 @@ const useSidebarWorkstreams = (projects: ReadonlyArray<Project>): SidebarWorkstr
   }
 }
 
-/** Why the inbox's count may be out of date. */
-const inboxStale = "The inbox is catching up. The count may be out of date."
-
 /**
  * The inbox's count for the sidebar, and its items for the badge and the
  * notices, which name the session and workstream an item is from.
  */
 const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
-  const { decisions, count, ready: live } = useInbox()
+  const { decisions, count, ready: live, stale } = useInbox()
   const { workstreams } = useWorkstreams()
   const alerts = useMemo((): InboxAlerts => {
     const titles = new Map<string, string>(workstreams.map((row) => [row.id, row.title]))
@@ -200,7 +197,7 @@ const useInboxAlerts = (sessions: ReadonlyArray<SessionSummary>) => {
       }
     }
   }, [count, decisions, live, sessions, workstreams])
-  return { alerts, sidebar: { count, stale: live ? undefined : inboxStale } }
+  return { alerts, sidebar: { count, stale } }
 }
 
 /**

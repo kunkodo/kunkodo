@@ -16,7 +16,7 @@ import {
   entryId,
   workstreams
 } from "../test/workstreamFixtures.ts"
-import { InboxPage, inboxAsLastRead } from "./InboxPage.tsx"
+import { InboxPage } from "./InboxPage.tsx"
 
 type Coordinator = typeof CoordinatorClient.Service
 
@@ -512,7 +512,28 @@ export const Cached = meta.story({
     const app = loadedApp(loaded)
     app.coordinator.loseConnection()
     await app.coordinator.retriedWhileAway()
-    await canvas.findByText(inboxAsLastRead)
+    await canvas.findByText(
+      "The Workstream Coordinator is unavailable. The inbox may be out of date."
+    )
+  }
+})
+
+export const AgentManagerStopped = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      ...at(),
+      client: () => ({
+        ...at().client(),
+        list: "stopped",
+        connection: { status: "retrying" }
+      }),
+      host: [{ state: "stopped" }]
+    } satisfies AppParameters
+  },
+  async play({ canvas }) {
+    await heading(canvas)
+    await canvas.findByText("The Agent Manager is stopped. The inbox may be out of date.")
   }
 })
 
@@ -673,7 +694,7 @@ SessionsNotRead.test(
     for (const summary of sessions) app.putSession(summary)
     app.finishSessionList()
     await waitFor(() => expect(app.host.badges.at(-1)).toBe(3))
-    await expect(canvas.queryByText(inboxAsLastRead)).toBeNull()
+    await expect(canvas.queryByText(/The inbox is catching up/)).toBeNull()
     await expect(app.host.notices).toHaveLength(0)
   }
 )

@@ -125,7 +125,11 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
   // Client-side calls in place of the real ones, such as one whose reply is
   // lost after the server answered.
   intercept: (rpc: Coordinator) => Partial<Coordinator> = () => ({}),
-  reconnect?: Store<number>
+  reconnect?: Store<number>,
+  local: NonNullable<Parameters<typeof workstreamClientFromRuntime>[3]> = {
+    hasSession: () => true,
+    verifySession: async () => {}
+  }
 ) {
   const clock = yield* Clock.Clock
   const runtime = ManagedRuntime.make(
@@ -180,10 +184,7 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
     )
   )
   yield* Effect.addFinalizer(() => runtime.disposeEffect)
-  const client = workstreamClientFromRuntime(runtime, wrap, reconnect, {
-    hasSession: () => true,
-    verifySession: async () => {}
-  })
+  const client = workstreamClientFromRuntime(runtime, wrap, reconnect, local)
   yield* Effect.addFinalizer(() => Effect.tryPromise(client.cleanup).pipe(Effect.orDie))
   return client
 })

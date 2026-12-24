@@ -11,6 +11,7 @@ import {
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
+import { useAgentManagerStatus } from "./useConnection.ts"
 import { useSessionSummaries } from "./useLists.ts"
 import { useCoordinator, useEntryFeedStatus } from "./useWorkstreams.ts"
 
@@ -20,6 +21,9 @@ const none: readonly never[] = []
 export function useInbox() {
   const coordinator = useCoordinator()
   const { client } = useApp()
+  const coordinatorConnection = useStore(coordinator.connection).status
+  const agentConnection = useStore(client.connection).status
+  const agentManager = useAgentManagerStatus()?.state
   const { data, isReady: entriesReady } = useLiveQuery(() => coordinator.entries)
   const { data: attachments, isReady: attachmentsReady } = useLiveQuery(
     () => coordinator.attachments
@@ -34,7 +38,21 @@ export function useInbox() {
   const listStatus = useStore(client.listState).status
   const { sessions, ready: sessionsReady } = useSessionSummaries()
   const needsIdentity = machineId !== undefined || (machines?.length ?? 0) > 0
+  let unavailable: string | undefined
+  if (coordinatorConnection === "revoked")
+    unavailable = "This machine was revoked by the Workstream Coordinator."
+  else if (coordinatorConnection === "retrying" || coordinatorConnection === "unproven")
+    unavailable = "The Workstream Coordinator is unavailable."
+  else if (agentManager === "stopped") unavailable = "The Agent Manager is stopped."
+  else if (
+    agentManager === "failed" ||
+    agentConnection === "retrying" ||
+    agentConnection === "unproven"
+  )
+    unavailable = "The Agent Manager is unavailable."
+
   const ready =
+    unavailable === undefined &&
     sessionsReady &&
     listStatus === "live" &&
     entriesReady &&
@@ -44,6 +62,12 @@ export function useInbox() {
     machinesReady &&
     machineStatus === "live" &&
     (!needsIdentity || identity !== undefined)
+  const stale =
+    unavailable === undefined
+      ? ready
+        ? undefined
+        : "The inbox is catching up and may be out of date."
+      : `${unavailable} The inbox may be out of date.`
   const writes = useStore(coordinator.decisionWrites)
   const local = useMemo(
     () =>
@@ -86,6 +110,7 @@ export function useInbox() {
     count: localDecisions.length + requests.length,
     decisionCount: localDecisions.length,
     entryStatus,
-    ready
+    ready,
+    stale
   }
 }
