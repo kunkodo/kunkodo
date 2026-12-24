@@ -810,7 +810,7 @@ e2e("delivers changes to followed GitHub and Gitea items with their authors' tru
           await state.getByRole("button", { name: item.title, exact: true }).waitFor()
           await state.getByText(item.state, { exact: true }).waitFor()
           await state.getByText("operator", { exact: true }).waitFor()
-          await state.getByText("You", { exact: true }).waitFor()
+          await state.getByText("Integration account", { exact: true }).waitFor()
           for (const { login, badge } of commentAuthors) {
             const comment = main
               .getByRole("article", { name: "New comment", exact: true })

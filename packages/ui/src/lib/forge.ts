@@ -100,7 +100,9 @@ export type TrustTone = "engineer" | "vouched" | "unvouched" | "unknown"
 export const trustText = (trust: string): { readonly label: string; readonly tone: TrustTone } => {
   switch (trust) {
     case "engineer":
-      return { label: "You", tone: "engineer" }
+      // The account of the Coordinator's own token, where no member is named:
+      // on a team, it need not be the reader's.
+      return { label: "Integration account", tone: "engineer" }
     case "vouched":
       return { label: "Vouched for", tone: "vouched" }
     case "unvouched":

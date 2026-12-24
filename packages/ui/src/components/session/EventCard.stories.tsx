@@ -94,11 +94,12 @@ ForgeCommentUnvouched.test(
   }
 )
 
-/** A comment the engineer wrote at the forge, from the token's own account. */
+/** A comment from the account of the Coordinator's token, which no member is known by. */
 export const ForgeCommentByEngineer = meta.story({
   args: { event: engineerComment },
   async play({ canvas }) {
-    await canvas.findByText("You")
+    await canvas.findByText("Integration account")
+    await expect(canvas.queryByText("You")).toBeNull()
   }
 })
 
