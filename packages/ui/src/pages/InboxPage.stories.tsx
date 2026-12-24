@@ -618,7 +618,19 @@ export const SessionsNotRead = meta.story({
     app: {
       ...at(),
       client: () => ({
-        ...at({}, { sessions: [] }).client(),
+        ...at(
+          {
+            attachments: [
+              ...coreAttachments,
+              {
+                sessionId: closed.id,
+                workstreamId: workstreams[0]!.id,
+                attachedAt: now - 3_000_000
+              }
+            ]
+          },
+          { sessions: [] }
+        ).client(),
         sessionsUnread: true,
         calls: { getSession: lookups }
       })

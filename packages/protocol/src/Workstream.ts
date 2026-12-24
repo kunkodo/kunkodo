@@ -15,6 +15,7 @@ import {
 import {
   EntryId,
   IdempotencyKey,
+  MachineId,
   ManagerId,
   MemberId,
   ProjectId,
@@ -853,6 +854,8 @@ export const outlineEntry = (entry: Entry): OutlinedEntry => {
 export const Attachment = Schema.Struct({
   sessionId: SessionId,
   workstreamId: WorkstreamId,
-  attachedAt: Timestamp
+  attachedAt: Timestamp,
+  // Absent for the Coordinator’s own machine, including pre-team attachments.
+  machineId: Schema.optionalKey(MachineId)
 })
 export type Attachment = typeof Attachment.Type

@@ -240,6 +240,8 @@ export interface CurrentPlan {
  * has the session's state and config from the start.
  */
 export interface TranscriptStatus {
+  /** Original omitted-content count for each cut update, keyed by its cursor. */
+  readonly cuts?: Readonly<Record<string, number>>
   readonly state?: SessionState
   readonly config?: SessionConfig
   readonly title?: string
@@ -428,7 +430,12 @@ export class Transcript {
     return [...this.finished.values(), ...this.open.values()].toSorted(compareEntries)
   }
 
-  apply({ cursor, timestamp, update }: SessionUpdateEnvelope): TranscriptChange {
+  apply({
+    cursor,
+    timestamp,
+    update,
+    cut
+  }: SessionUpdateEnvelope & { readonly cut?: number | null }): TranscriptChange {
     if (cursor <= this.last) return unchanged
     this.last = cursor
     // An update from before the checkpoint's head is here a second time. What
@@ -439,6 +446,7 @@ export class Transcript {
     this.changed = []
     this.moved = false
     this.told = false
+    if (!replayed && cut != null) this.say({ cuts: { ...this.current.cuts, [cursor]: cut } })
     const at = { cursor, timestamp }
 
     switch (update.sessionUpdate) {

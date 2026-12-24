@@ -7,6 +7,13 @@ import { AgentName } from "./Workstream.ts"
 export const MemberRole = Schema.Literals(["admin", "member"])
 export type MemberRole = typeof MemberRole.Type
 
+export const TeamIdentity = Schema.Struct({
+  memberId: MemberId,
+  role: MemberRole,
+  machineId: Schema.optionalKey(MachineId)
+})
+export type TeamIdentity = typeof TeamIdentity.Type
+
 export const Member = Schema.Struct({
   id: MemberId,
   name: AgentName,

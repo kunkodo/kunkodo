@@ -36,7 +36,7 @@ import {
   serveApp
 } from "./AppScheme.ts"
 import { openCollectionStore } from "./CollectionStore.ts"
-import { makeCoordinatorMove } from "./CoordinatorMove.ts"
+import { coordinatorMoveOutcome, makeCoordinatorMove } from "./CoordinatorMove.ts"
 import { type CoordinatorSettings, readCoordinatorSettings } from "./CoordinatorSettings.ts"
 import { DesktopConfig, unpacked } from "./DesktopConfig.ts"
 import { fromAppOnly, registerDesktopIpc } from "./DesktopIpc.ts"
@@ -314,11 +314,13 @@ if (!app.requestSingleInstanceLock()) {
       status: () => supervisor.status.getSnapshot(),
       coordinatorToken: (url) => runtime.runPromise(move.token(url)),
       coordinatorAddress: async () => coordinatorAddress(),
-      joinCoordinator: (input) => runtime.runPromise(move.join(input)).then(changedCoordinator),
-      leaveCoordinator: () => runtime.runPromise(move.leave()).then(changedCoordinator),
-      localWorkstreams: () => runtime.runPromise(move.list),
+      joinCoordinator: (input) =>
+        coordinatorMoveOutcome(runtime.runPromise(move.join(input)).then(changedCoordinator)),
+      leaveCoordinator: () =>
+        coordinatorMoveOutcome(runtime.runPromise(move.leave()).then(changedCoordinator)),
+      localWorkstreams: () => coordinatorMoveOutcome(runtime.runPromise(move.list), true),
       importWorkstream: (id, transferId) =>
-        runtime.runPromise(move.importFromLocal(id, transferId)),
+        coordinatorMoveOutcome(runtime.runPromise(move.importFromLocal(id, transferId))),
       coordinatorStatus: () =>
         settings.type === "local" ? coordinator.status.getSnapshot() : { state: "checking" },
       startAgentManager,

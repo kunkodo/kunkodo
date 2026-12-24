@@ -52,6 +52,7 @@ import {
   Machine,
   Member,
   MemberRole,
+  TeamIdentity,
   TeamAccessDenied,
   TeamRecordNotFound
 } from "./Team.ts"
@@ -320,7 +321,12 @@ const TeamWriteError = Schema.Union([
 const TeamRpcs = RpcGroup.make(
   Rpc.make("ListMembers", {
     payload: {},
-    success: Schema.Struct({ members: Schema.Array(Member), machines: Schema.Array(Machine) }),
+    success: Schema.Struct({
+      members: Schema.Array(Member),
+      machines: Schema.Array(Machine),
+      self: Schema.optionalKey(TeamIdentity),
+      localMemberId: Schema.optionalKey(MemberId)
+    }),
     error: Schema.Union([TeamAccessDenied, StoreError])
   }),
   Rpc.make("Invite", {

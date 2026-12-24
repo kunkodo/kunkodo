@@ -4,10 +4,11 @@ import {
   type Entry,
   type EntryBody,
   type EntryId,
+  type MachineId,
   type SessionId,
   type SessionSummary
 } from "@kunkodo/protocol"
-import type { EntryRow } from "./WorkstreamCollections.ts"
+import type { AttachmentRow, EntryRow } from "./WorkstreamCollections.ts"
 
 type Row<T extends EntryBody["type"]> = EntryRow & {
   readonly body: Extract<EntryBody, { readonly type: T }>
@@ -57,7 +58,10 @@ export interface SessionInboxItem {
   readonly session: SessionSummary
 }
 
-export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxItem[] {
+export function decisionInbox(
+  rows: Iterable<EntryRow>,
+  ownsSession: (sessionId: SessionId) => boolean = () => true
+): readonly DecisionInboxItem[] {
   const orderedRows = Array.from(rows).toSorted((a, b) => a.cursor - b.cursor)
   const states = deriveDecisionStates(orderedRows)
   type Group = {
@@ -197,7 +201,9 @@ export function decisionInbox(rows: Iterable<EntryRow>): readonly DecisionInboxI
     const waiting = entries.slice(cursor).filter((entry) => entry.body.type === "decision")
     if (waiting.length > 0) add(waiting, waiting.at(-1)!.session.turn, [])
   }
-  return items.toSorted((a, b) => b.cursor - a.cursor)
+  return items
+    .filter(({ sessionId }) => ownsSession(sessionId))
+    .toSorted((a, b) => b.cursor - a.cursor)
 }
 
 /** The session list's badge and the inbox count the same open sessions. */
@@ -214,9 +220,31 @@ export function sessionInbox(sessions: Iterable<SessionSummary>): readonly Sessi
     .map((session) => ({ id: session.id, type: "session-input", sessionId: session.id, session }))
 }
 
-export function inbox(rows: Iterable<EntryRow>, sessions: Iterable<SessionSummary>) {
-  const decisions = decisionInbox(rows)
-  const requests = sessionInbox(sessions)
+/** Ownership in the Coordinator's record is known even before a session summary arrives. */
+export function inboxSessionIds(
+  sessions: Iterable<SessionSummary>,
+  attachments: Iterable<Pick<AttachmentRow, "attachment">>,
+  machineId?: MachineId
+) {
+  const local = new Set(Array.from(sessions, ({ id }) => id))
+  for (const { attachment } of attachments) {
+    if (attachment === null) continue
+    if (attachment.machineId === machineId) local.add(attachment.sessionId)
+    else local.delete(attachment.sessionId)
+  }
+  return local
+}
+
+export function inbox(
+  rows: Iterable<EntryRow>,
+  sessions: Iterable<SessionSummary>,
+  attachments: Iterable<Pick<AttachmentRow, "attachment">> = [],
+  machineId?: MachineId
+) {
+  const summaries = Array.from(sessions)
+  const local = inboxSessionIds(summaries, attachments, machineId)
+  const decisions = decisionInbox(rows, (id) => local.has(id))
+  const requests = sessionInbox(summaries.filter(({ id }) => local.has(id)))
   return {
     decisions,
     requests,

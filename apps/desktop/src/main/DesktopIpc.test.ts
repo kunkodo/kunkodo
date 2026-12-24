@@ -30,14 +30,12 @@ const registered = (
     clientToken: () => Promise.resolve("the-token"),
     coordinatorToken: async () => `coordinator-${++coordinatorReads}`,
     coordinatorAddress: async () => ({ url: "http://127.0.0.1:7430" }),
-    joinCoordinator: async () => undefined,
-    leaveCoordinator: async () => undefined,
-    localWorkstreams: async () => ({ workstreams: [] }),
+    joinCoordinator: async () => ({ status: "refused", reason: "refused" }),
+    leaveCoordinator: async () => ({ status: "done", value: undefined }),
+    localWorkstreams: async () => ({ status: "done", value: { workstreams: [] } }),
     importWorkstream: async (workstreamId) => ({
-      workstreamId,
-      cursor: 1,
-      sessions: [],
-      workflows: []
+      status: "done",
+      value: { workstreamId, cursor: 1, sessions: [], workflows: [] }
     }),
     coordinatorStatus: () => ({ state: "running", version: "0.2.0" }),
     status: () => ({ state: "running", version: "1.0.0" }),
@@ -64,6 +62,16 @@ const registered = (
 }
 
 describe("registerDesktopIpc", () => {
+  it("returns a typed join refusal to the app’s page", async () => {
+    const { invoke } = registered()
+    expect(
+      await invoke(app, channels.joinCoordinator, {
+        url: "https://team.example",
+        code: "abcdefghijklmnopqrstuv"
+      })
+    ).toEqual({ status: "refused", reason: "refused" })
+  })
+
   it("answers the app's page", async () => {
     const { invoke, send, notices, badges } = registered()
     expect(await invoke(app, channels.clientToken)).toBe("the-token")
@@ -121,14 +129,20 @@ describe("registerDesktopIpc", () => {
     const { invoke } = registered()
     for (const [channel, message] of [
       [channels.coordinatorAddress, "This call takes no arguments"],
-      [channels.joinCoordinator, "Expected a Coordinator address and an enrolment code"],
       [channels.leaveCoordinator, "This call takes no arguments"],
-      [channels.localWorkstreams, "This call takes no arguments"],
-      [channels.importWorkstream, "Expected a workstream id and an import request id"]
+      [channels.localWorkstreams, "This call takes no arguments"]
     ] as const) {
       for (const url of others)
         await expect(invoke(url, channel)).rejects.toThrow("Only the app's own page")
       await expect(invoke(app, channel, false)).rejects.toThrow(message)
+    }
+    for (const channel of [channels.joinCoordinator, channels.importWorkstream]) {
+      for (const url of others)
+        await expect(invoke(url, channel)).rejects.toThrow("Only the app's own page")
+      expect(await invoke(app, channel, false)).toEqual({
+        status: "refused",
+        reason: "invalid_input"
+      })
     }
   })
 

@@ -1,16 +1,16 @@
 import { ClientManagerRpcs } from "@kunkodo/protocol"
-import { Context, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schedule } from "effect"
 import { Mac, SecureRandom } from "effect/crypto"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, type RpcClientError, type RpcGroup } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { AccessUnproven, type ClientToken, proveAccess } from "./AccessProof.ts"
 import { notifySafely } from "./notifySafely.ts"
-import type { RetryNow } from "./RetryNow.ts"
+import { RetryNow } from "./RetryNow.ts"
 import { cannotOpen, layerWebSocketProtocolNoDeps } from "./WebSocketProtocol.ts"
 
 export type Connection =
-  | { readonly status: "connecting" | "live" | "retrying" }
+  | { readonly status: "connecting" | "live" | "retrying" | "revoked" }
   | { readonly status: "unproven"; readonly step: AccessUnproven["step"] }
 
 export interface LocalClientOptions<E = never> {
@@ -45,6 +45,7 @@ export const authenticatedClient = <A, E>(
 ) =>
   Layer.suspend(() => {
     let connected = false
+    let revoked = false
     const report = (connection: Connection) => {
       connected = connection.status === "live"
       notifySafely(() => onConnection?.(connection))
@@ -61,10 +62,13 @@ export const authenticatedClient = <A, E>(
                 reason.cause instanceof AccessUnproven &&
                 !reason.cause.unreachable
               ) {
-                report({ status: "unproven", step: reason.cause.step })
+                revoked = reason.cause.revoked === true
+                report(
+                  revoked ? { status: "revoked" } : { status: "unproven", step: reason.cause.step }
+                )
               } else report({ status: "retrying" })
             }),
-          retryNow?.policy
+          (retryNow ?? new RetryNow()).policy.pipe(Schedule.while(() => !revoked))
         )
       ),
       Layer.provide(

@@ -44,6 +44,8 @@ export const challengePath = "/access/challenge"
 export const challengeParameter = "client"
 export const accessServiceParameter = "service"
 export const machineParameter = "machine"
+/** Identifies the Coordinator’s refusal of an enrolled-machine challenge. */
+export const machineRefusedHeader = "kunkodo-machine-refused"
 
 export type AccessService = "agent-manager" | "workstream-coordinator"
 

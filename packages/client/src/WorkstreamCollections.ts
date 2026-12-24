@@ -14,6 +14,9 @@ import {
   forgeItemRefOf,
   anyJiraSite,
   type Link,
+  type Member,
+  type Machine,
+  type Invitation,
   type PointerBody,
   type SessionId,
   type Subscription,
@@ -33,6 +36,10 @@ import { type Batch, CursorGap, feed, type Store, type WrapCollection } from "./
 
 export type Coordinator = typeof CoordinatorClient.Service
 export type CoordinatorRuntime = ManagedRuntime.ManagedRuntime<CoordinatorClient, never>
+
+export type MemberRow = Member & { readonly cursor: number }
+export type MachineRow = Machine & { readonly cursor: number }
+export type InvitationRow = Invitation & { readonly cursor: number }
 
 export type WorkstreamRow = Workstream & { readonly cursor: number }
 export type EntryRow = Entry & { readonly cursor: number }
@@ -346,7 +353,27 @@ export function workstreamCollections(
         : undefined
   )
 
+  const members = projection<MemberRow>(
+    "team-members",
+    (row) => row.id,
+    (change, cursor) => (change.type === "member" ? { ...change.member, cursor } : undefined)
+  )
+  const machines = projection<MachineRow>(
+    "team-machines",
+    (row) => row.id,
+    (change, cursor) => (change.type === "machine" ? { ...change.machine, cursor } : undefined)
+  )
+  const invitations = projection<InvitationRow>(
+    "team-invitations",
+    (row) => row.id,
+    (change, cursor) =>
+      change.type === "invitation" ? { ...change.invitation, cursor } : undefined
+  )
+
   return {
+    members,
+    machines,
+    invitations,
     workstreams,
     entries,
     attachments,

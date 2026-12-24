@@ -1,5 +1,6 @@
 import {
   AccessChallenge,
+  machineRefusedHeader,
   type AccessProofService,
   type AccessService,
   accessKey,
@@ -50,7 +51,8 @@ export class AccessUnproven extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("AccessUnproven", {
   step: Schema.Literals(["token", "challenge", "listener"]),
-  unreachable: Schema.optionalKey(Schema.Literal(true))
+  unreachable: Schema.optionalKey(Schema.Literal(true)),
+  revoked: Schema.optionalKey(Schema.Literal(true))
 }) {
   override get message() {
     switch (this.step) {
@@ -154,7 +156,17 @@ export const proveAccess = Effect.fn("proveAccess")(function* <E>(
 
   const challenge = yield* http.get(challengeUrl(service, url, clientNonce, machineId)).pipe(
     Effect.mapError(() => new AccessUnproven({ step: "challenge", unreachable: true })),
-    Effect.flatMap(HttpClientResponse.filterStatusOk),
+    Effect.flatMap(
+      Effect.fnUntraced(function* (response) {
+        if (
+          machineId !== undefined &&
+          response.status === 401 &&
+          response.headers[machineRefusedHeader] === "1"
+        )
+          return yield* new AccessUnproven({ step: "challenge", revoked: true })
+        return yield* HttpClientResponse.filterStatusOk(response)
+      })
+    ),
     Effect.flatMap(readChallenge),
     // A page may send no header of its own without the server's leave.
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),

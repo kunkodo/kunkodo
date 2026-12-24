@@ -1,5 +1,5 @@
 import type { MachineId } from "@kunkodo/protocol"
-import type { Store, WrapCollection } from "@kunkodo/client"
+import type { CoordinatorMoveHost, Store, WrapCollection } from "@kunkodo/client"
 
 /**
  * Where the desktop app's main process is with a local service, the Agent
@@ -29,6 +29,7 @@ export interface Notice {
 
 /** Capabilities only the desktop shell has, each one narrow function of its preload. */
 export interface DesktopCapabilities {
+  readonly coordinatorMove?: CoordinatorMoveHost
   /**
    * Shows a notice, unless the window has focus: the main process knows that
    * of its own window, which the page cannot learn reliably.

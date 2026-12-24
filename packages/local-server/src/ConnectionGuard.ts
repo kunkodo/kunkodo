@@ -7,6 +7,7 @@ import {
   enrollmentPath,
   MachineId,
   machineParameter,
+  machineRefusedHeader,
   presentedProof
 } from "@kunkodo/protocol"
 import { Effect, Layer, Schema, type Types } from "effect"
@@ -121,7 +122,11 @@ const challengeRoute = (machines: boolean) =>
           }
           if (answer === undefined) {
             const response = yield* refuse(401, "machine", "unenrolled or revoked")
-            return HttpServerResponse.setHeaders(response, headers)
+            return HttpServerResponse.setHeaders(response, {
+              ...headers,
+              [machineRefusedHeader]: "1",
+              "access-control-expose-headers": machineRefusedHeader
+            })
           }
           return HttpServerResponse.jsonUnsafe(answer, { headers })
         })

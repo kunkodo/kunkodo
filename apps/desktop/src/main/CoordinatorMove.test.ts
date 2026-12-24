@@ -1,9 +1,9 @@
 import { NodeServices } from "@effect/platform-node"
 import { assert, it } from "@effect/vitest"
 import { writeMachineCredential } from "@kunkodo/data-directory"
-import { MachineId, WorkstreamId } from "@kunkodo/protocol"
+import { MachineId, WorkstreamId, WorkstreamTransferRefused } from "@kunkodo/protocol"
 import { Deferred, Effect, Fiber, FileSystem, Redacted } from "effect"
-import { makeCoordinatorMove } from "./CoordinatorMove.ts"
+import { coordinatorMoveOutcome, makeCoordinatorMove } from "./CoordinatorMove.ts"
 import type { CoordinatorSettings } from "./CoordinatorSettings.ts"
 import { DesktopConfig } from "./DesktopConfig.ts"
 import type { Supervisor } from "./Supervisor.ts"
@@ -166,4 +166,28 @@ it.effect("discards a local credential read when the desktop selection changes",
     yield* Deferred.succeed(answer, Redacted.make("stale"))
     assert.include(yield* Fiber.join(pending), selectionChanged)
   }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("keeps transfer refusal details and distinguishes a missing write reply", () =>
+  Effect.gen(function* () {
+    const refused = yield* Effect.promise(() =>
+      coordinatorMoveOutcome(
+        Promise.reject(
+          new WorkstreamTransferRefused({
+            reason: "workflow_version_conflict",
+            workflowName: "Release"
+          })
+        )
+      )
+    )
+    assert.deepStrictEqual(refused, {
+      status: "refused",
+      reason: "workflow_version_conflict",
+      workflowName: "Release"
+    })
+    const missing = yield* Effect.promise(() =>
+      coordinatorMoveOutcome(Promise.reject(new Error("lost")))
+    )
+    assert.deepStrictEqual(missing, { status: "unconfirmed" })
+  })
 )

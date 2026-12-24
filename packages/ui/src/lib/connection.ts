@@ -63,6 +63,7 @@ export const connectionProblem = (
   service: Service = "agentManager"
 ): ConnectionProblem | undefined => {
   if (connection.status === "live") return undefined
+  if (connection.status === "revoked") return { title: "This machine was revoked.", bad: true }
   const { name, without, retrying } = words[service]
   switch (status?.state) {
     case "stopped":
@@ -235,6 +236,7 @@ export const connectionLine = (
       return line("busy", "Connecting…", { context: toTheAgentManager })
     case "retrying":
       return line("retrying", "Reconnecting…", { context: toTheAgentManager })
+    case "revoked":
     case "unproven":
       return line("bad", "Cannot connect", { context: toTheAgentManager })
   }

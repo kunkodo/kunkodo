@@ -1,11 +1,18 @@
-import { ClientCoordinatorRpcs } from "@kunkodo/protocol"
+import { ClientCoordinatorRpcs, type MachineId } from "@kunkodo/protocol"
 import { Context, Layer } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { RpcClient, type RpcClientError, type RpcGroup } from "effect/rpc"
 import { Socket } from "effect/socket"
 import { authenticatedClient, type LocalClientOptions, rpcUrl } from "./AgentManagerClient.ts"
 
-export type CoordinatorOptions<E = never> = LocalClientOptions<E>
+export interface CoordinatorTarget {
+  readonly address: string
+  readonly machineId?: MachineId
+}
+
+export type CoordinatorOptions<E = never> = LocalClientOptions<E> & {
+  readonly target?: CoordinatorTarget
+}
 export const coordinatorRpcUrl = (address: string): string => rpcUrl(address, "/rpc/client")
 
 /** A typed client for the client ↔ Workstream Coordinator RPC group. */

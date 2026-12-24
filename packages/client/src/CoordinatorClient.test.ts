@@ -1,5 +1,7 @@
+import { MachineId, machineRefusedHeader } from "@kunkodo/protocol"
 import { assert, describe, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
+import { TestClock } from "effect/testing"
 import { type Connection } from "./AgentManagerClient.ts"
 import { CoordinatorClient, coordinatorRpcUrl } from "./CoordinatorClient.ts"
 import { RetryNow } from "./RetryNow.ts"
@@ -40,6 +42,44 @@ describe("CoordinatorClient", () => {
       assert.isTrue(yield* listener.admits(second.url, second.offered))
       assert.strictEqual(reads, 2)
       assert.notDeepEqual(first.offered, second.offered)
+    })
+  )
+
+  it.effect("stops retrying a refused machine challenge", () =>
+    Effect.gen(function* () {
+      let revoked = false
+      const listener = fakeListener(
+        (honest) =>
+          revoked
+            ? { status: 401, headers: { [machineRefusedHeader]: "1" }, body: "Refused" }
+            : { body: honest },
+        "workstream-coordinator"
+      )
+      const sockets = fakeWebSockets()
+      const states: Connection[] = []
+      const retryNow = new RetryNow()
+      yield* Layer.build(
+        CoordinatorClient.layerNoDeps({
+          url: coordinatorRpcUrl("https://team.example"),
+          token: {
+            machineId: MachineId.make("01960000-1111-7111-8111-111111111166"),
+            secret: Redacted.make(listener.state.token)
+          },
+          retryNow,
+          onConnection: (state) => states.push(state)
+        }).pipe(Layer.provide([listener.layer, sockets.layer]))
+      )
+      const socket = yield* sockets.dial(0)
+      socket.open()
+      yield* until(() => states.at(-1)?.status === "live")
+      revoked = true
+      socket.refuse()
+      yield* until(() => states.at(-1)?.status === "retrying")
+      retryNow.now()
+      yield* until(() => states.at(-1)?.status === "revoked")
+      yield* TestClock.adjust("1 minute")
+      assert.lengthOf(listener.asked, 2)
+      assert.lengthOf(sockets.dialled, 1)
     })
   )
 

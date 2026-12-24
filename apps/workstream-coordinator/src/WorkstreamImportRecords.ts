@@ -194,8 +194,13 @@ export const makeImportRecords = (sql: SqlClient.SqlClient, ids: typeof IdGenera
       }
 
       case "attachment": {
-        const { attachment } = record
-        const { sessionId, attachedAt } = attachment
+        const { sessionId, attachedAt } = record.attachment
+        const attachment = {
+          sessionId,
+          attachedAt,
+          workstreamId: record.attachment.workstreamId,
+          ...(machine === null ? {} : { machineId: machine })
+        }
         if (attachment.workstreamId !== workstreamId) return yield* invalid()
         if (
           Option.isSome(yield* findAttachment(sessionId)) ||

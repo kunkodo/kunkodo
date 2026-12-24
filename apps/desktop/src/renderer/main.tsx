@@ -37,6 +37,12 @@ if (root !== null)
         clientToken: () => kunkodo.coordinatorToken(target.url)
       },
       desktop: {
+        coordinatorMove: {
+          joinCoordinator: kunkodo.joinCoordinator,
+          leaveCoordinator: kunkodo.leaveCoordinator,
+          localWorkstreams: kunkodo.localWorkstreams,
+          importWorkstream: kunkodo.importWorkstream
+        },
         notify: kunkodo.notify,
         setBadge: kunkodo.setBadge,
         pickFolder: kunkodo.pickFolder,

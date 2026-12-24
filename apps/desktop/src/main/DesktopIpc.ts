@@ -128,9 +128,8 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   ipc.handle(channels.joinCoordinator, async (event, input) => {
     if (!fromApp(event)) throw new NotTheAppsPage()
     const target = decodeJoin(input)
-    if (target._tag === "None")
-      throw new Error("Expected a Coordinator address and an enrolment code.")
-    await handlers.joinCoordinator(target.value)
+    if (target._tag === "None") return { status: "refused", reason: "invalid_input" } as const
+    return handlers.joinCoordinator(target.value)
   })
   ipc.handle(channels.leaveCoordinator, async (event, ...args) => {
     if (!fromApp(event)) throw new NotTheAppsPage()
@@ -145,7 +144,7 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   ipc.handle(channels.importWorkstream, async (event, workstreamId, transferId) => {
     if (!fromApp(event)) throw new NotTheAppsPage()
     if (!isWorkstreamId(workstreamId) || !isTransferId(transferId))
-      throw new Error("Expected a workstream id and an import request id.")
+      return { status: "refused", reason: "invalid_input" } as const
     return handlers.importWorkstream(workstreamId, transferId)
   })
   ipc.handle(channels.coordinatorStatus, (event) =>

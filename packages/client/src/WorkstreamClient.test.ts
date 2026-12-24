@@ -187,7 +187,10 @@ describe("workstream client", () => {
         client.subscriptionState,
         client.eventState,
         client.forgeItemState,
-        client.workflowVersionState
+        client.workflowVersionState,
+        client.memberState,
+        client.machineState,
+        client.invitationState
       ]
       yield* until(() => feeds.every((state) => state.getSnapshot().position?.last.cursor === 9))
       assert.deepInclude(client.events.get(disputeEvent.id), { delivery: { type: "pending" } })

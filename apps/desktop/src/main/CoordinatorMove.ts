@@ -1,6 +1,8 @@
 import {
   AgentManagerClient,
   CoordinatorClient,
+  type CoordinatorMoveOutcome,
+  type JoinCoordinatorInput,
   type AccessSecret,
   coordinatorRpcUrl,
   rpcUrl,
@@ -11,14 +13,46 @@ import {
   readMachineCredential,
   writeMachineCredential
 } from "@kunkodo/data-directory"
-import { AgentName, CoordinatorUrl, ManagerId, type WorkstreamId } from "@kunkodo/protocol"
+import {
+  AgentName,
+  CoordinatorUrl,
+  ManagerId,
+  TeamAccessDenied,
+  WorkstreamNotFound,
+  WorkstreamTransferRefused,
+  type WorkstreamId
+} from "@kunkodo/protocol"
 import { Context, Effect, FileSystem, Layer, Option, Redacted, Schema, Semaphore } from "effect"
 import { hostname } from "node:os"
-import type { JoinCoordinatorInput } from "../shared/PreloadApi.ts"
 import type { DesktopConfig } from "./DesktopConfig.ts"
 import { type CoordinatorSettings, writeCoordinatorSettings } from "./CoordinatorSettings.ts"
 import { enrollCoordinator, JoinCoordinatorFailed } from "./EnrollCoordinator.ts"
 import type { CoordinatorSupervisor, Supervisor } from "./Supervisor.ts"
+
+/** Use plain data across IPC. Electron strips typed fields from rejected promises. */
+export async function coordinatorMoveOutcome<A>(
+  operation: Promise<A>,
+  reading = false
+): Promise<CoordinatorMoveOutcome<A>> {
+  try {
+    return { status: "done", value: await operation }
+  } catch (error) {
+    if (error instanceof JoinCoordinatorFailed)
+      return error.reason === "unconfirmed"
+        ? { status: "unconfirmed" }
+        : { status: "refused", reason: error.reason }
+    if (error instanceof WorkstreamTransferRefused)
+      return {
+        status: "refused",
+        reason: error.reason,
+        ...(error.workflowName === undefined ? {} : { workflowName: error.workflowName })
+      }
+    if (error instanceof TeamAccessDenied) return { status: "refused", reason: error.reason }
+    if (error instanceof WorkstreamNotFound)
+      return { status: "refused", reason: "workstream_not_found" }
+    return reading ? { status: "refused", reason: "unavailable" } : { status: "unconfirmed" }
+  }
+}
 
 const ownAddress = (address: string, port: number) => {
   const url = URL.parse(address)
@@ -153,7 +187,8 @@ export const makeCoordinatorMove = Effect.fn("makeCoordinatorMove")(function* (
       yield* ensureStopped(manager)
       const target = { type: "local" } as const
       yield* writeCoordinatorSettings(config.desktopDir, target).pipe(
-        Effect.tapError(() => manager.start)
+        Effect.tapError(() => manager.start),
+        Effect.mapError(() => new JoinCoordinatorFailed({ reason: "settings" }))
       )
       switched(target)
       const fs = yield* FileSystem.FileSystem

@@ -82,7 +82,7 @@ export const coordinatorLayerWith = (handlers: Partial<Handlers> = {}) =>
         CancelWorkstreamImport: unused,
         Health: unused,
         Shutdown: unused,
-        ListMembers: unused,
+        ListMembers: () => Effect.succeed({ members: [], machines: [] }),
         Invite: unused,
         WithdrawInvitation: unused,
         ChangeMemberRole: unused,
@@ -144,7 +144,7 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
           CancelWorkstreamImport: unused,
           Health: unused,
           Shutdown: unused,
-          ListMembers: unused,
+          ListMembers: () => Effect.succeed({ members: [], machines: [] }),
           Invite: unused,
           WithdrawInvitation: unused,
           ChangeMemberRole: unused,
@@ -179,7 +179,10 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
     )
   )
   yield* Effect.addFinalizer(() => runtime.disposeEffect)
-  const client = workstreamClientFromRuntime(runtime, wrap, reconnect)
+  const client = workstreamClientFromRuntime(runtime, wrap, reconnect, {
+    hasSession: () => true,
+    verifySession: async () => {}
+  })
   yield* Effect.addFinalizer(() => Effect.tryPromise(client.cleanup).pipe(Effect.orDie))
   return client
 })

@@ -116,6 +116,9 @@ Recorded as the epic goes, for the operator's review at the end:
 - **The image, its example and a restored database** (0027): one bundle and no
   packages; no port published; Tailscale in a container beside it; a restored
   database's change log named anew by hand.
+- **Reading the team in the client** (0028): member identity, attachment
+  ownership, the three team projections and confirmation by receipt and feed,
+  with the one-time code limited to the action's caller.
 
 ## Steps
 

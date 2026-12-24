@@ -35,6 +35,10 @@ export const makeSessionMachines = (sql: SqlClient.SqlClient) => {
   })
 
   return {
+    owner: (sessionId: SessionId) =>
+      find(sessionId).pipe(
+        Effect.map((found) => Option.getOrUndefined(found)?.machine ?? undefined)
+      ),
     claim: (sessionId: SessionId, machine: OwningMachine) => claim({ sessionId, machine }),
     /** Whether the session is the machine's. One that no machine has is nobody's. */
     has: Effect.fnUntraced(function* (machine: OwningMachine, sessionId: SessionId) {

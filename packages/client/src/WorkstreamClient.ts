@@ -21,6 +21,8 @@ import {
   SessionNotAttached,
   StoreError,
   type SessionId,
+  type MachineId,
+  SessionNotOnMachine,
   type WorkflowId,
   type WorkflowRunId,
   Workstream,
@@ -40,6 +42,7 @@ import {
   type WriteDecisionInput,
   type WrittenDecisionEntry
 } from "./DecisionWrites.ts"
+import { teamClient } from "./TeamClient.ts"
 import { CoordinatorClient } from "./CoordinatorClient.ts"
 import { type Store, type FeedStatus, FeedUnavailable, store, type WrapCollection } from "./Feed.ts"
 import {
@@ -163,10 +166,22 @@ const definiteAttachmentFailures = new Set([
 export function workstreamClientFromRuntime(
   runtime: CoordinatorRuntime,
   wrap?: WrapCollection,
-  reconnect?: Store<number>
+  reconnect?: Store<number>,
+  local?: {
+    readonly machineId?: MachineId
+    readonly hasSession: (id: SessionId) => boolean
+    readonly verifySession: (id: SessionId) => Promise<unknown>
+  }
 ) {
+  const collections = workstreamCollections(runtime, wrap, reconnect)
   const { workstreams, entries, attachments, subscriptions, events, forgeItems, workflowVersions } =
-    workstreamCollections(runtime, wrap, reconnect)
+    collections
+  const team = teamClient(
+    runtime,
+    collections,
+    local?.machineId,
+    local?.hasSession ?? (() => false)
+  )
   const feeds = [
     workstreams,
     entries,
@@ -174,7 +189,10 @@ export function workstreamClientFromRuntime(
     subscriptions,
     events,
     forgeItems,
-    workflowVersions
+    workflowVersions,
+    collections.members,
+    collections.machines,
+    collections.invitations
   ]
   const integrations = integrationsClient(runtime, reconnect)
   let keepLive: Array<{ unsubscribe(): void }> = []
@@ -217,7 +235,8 @@ export function workstreamClientFromRuntime(
     method: keyof Coordinator,
     state: ProjectionState,
     send: (rpc: Coordinator) => Effect.Effect<A, E>,
-    shows: (answer: A, through: number) => boolean
+    shows: (answer: A, through: number) => boolean,
+    before?: () => Promise<unknown>
   ): Promise<Confirmed<A>> {
     const live = () => state.getSnapshot().status === "live"
     if (!live()) throw new FeedUnavailable()
@@ -256,7 +275,13 @@ export function workstreamClientFromRuntime(
                   })
               )
             )
-            if (lost || !live()) return yield* new FeedUnavailable()
+            if (before) {
+              yield* Effect.tryPromise({ try: before, catch: () => new FeedUnavailable() }).pipe(
+                Effect.timeout("15 seconds")
+              )
+            }
+            if (lost || !live() || (before !== undefined && pending.get(key) !== action))
+              return yield* new FeedUnavailable()
             sent = true
             return yield* send(rpc)
           })
@@ -473,6 +498,22 @@ export function workstreamClientFromRuntime(
   }
 
   return {
+    ...team.client,
+    canAttachSession(sessionId: SessionId) {
+      const known = attachments.collection.base.get(sessionId)?.attachment
+      return (
+        (known == null || known.machineId === local?.machineId) &&
+        local?.hasSession(sessionId) === true
+      )
+    },
+    firstAttachmentSharesTranscript(sessionId: SessionId) {
+      const current = attachments.state.getSnapshot()
+      return (
+        local?.machineId !== undefined &&
+        current.status === "live" &&
+        !attachments.collection.base.has(sessionId)
+      )
+    },
     workstreams: workstreams.collection,
     workstreamState: workstreams.state,
     entries: entries.collection,
@@ -580,11 +621,16 @@ export function workstreamClientFromRuntime(
         subscriptions.collection.subscribeChanges(() => {}),
         events.collection.subscribeChanges(() => {}),
         forgeItems.collection.subscribeChanges(() => {}),
-        workflowVersions.collection.subscribeChanges(() => {})
+        workflowVersions.collection.subscribeChanges(() => {}),
+        collections.members.collection.subscribeChanges(() => {}),
+        collections.machines.collection.subscribeChanges(() => {}),
+        collections.invitations.collection.subscribeChanges(() => {})
       ]
+      team.start()
       integrations.start()
     },
     async cleanup() {
+      team.cleanup()
       integrations.cleanup()
       unwatchEntries?.()
       unwatchEntries = undefined
@@ -656,8 +702,11 @@ export function workstreamClientFromRuntime(
       return result
     },
     /** The same command attaches an unattached session and moves an attached one. */
-    attachSession: (input: Input<"AttachSession">) =>
-      run(
+    async attachSession(input: Input<"AttachSession">) {
+      const known = attachments.collection.base.get(input.sessionId)?.attachment
+      if (!local || (known && known.machineId !== local.machineId))
+        throw new SessionNotOnMachine({ sessionId: input.sessionId })
+      return run(
         { type: "attach", input },
         "AttachSession",
         attachments.state,
@@ -669,8 +718,10 @@ export function workstreamClientFromRuntime(
             through,
             (row) => row.attachment !== null && sameAttachment(row.attachment, attachment),
             true
-          )
-      ),
+          ),
+        () => local.verifySession(input.sessionId)
+      )
+    },
     detachSession: (input: Input<"DetachSession">) =>
       run(
         { type: "detach", input },

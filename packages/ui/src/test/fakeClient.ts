@@ -112,7 +112,8 @@ export function fakeChat(
   })
   const state = settable<ReturnType<FakeChat["state"]["getSnapshot"]>>({
     status: "live",
-    transcript
+    transcript,
+    readOnly: false
   })
   const chat: FakeChat = {
     entries: entries.collection as unknown as FakeChat["entries"],
@@ -128,7 +129,11 @@ export function fakeChat(
     putEntry: entries.put,
     setProgress(next: ReturnType<FakeChat["progress"]["getSnapshot"]>) {
       progress.set(next)
-      state.set({ status: next.status, transcript: next.position.status })
+      state.set({
+        status: next.status,
+        transcript: next.position.status,
+        readOnly: next.position.remote === true
+      })
     }
   }
 }

@@ -106,7 +106,7 @@ describe("session feeds", () => {
               }),
             TranscriptUpdates: ({ afterCursor }) =>
               Stream.concat(
-                Stream.succeed({ ...event((afterCursor ?? 0) + 1, piece("remote")), cut: null }),
+                Stream.succeed({ ...event((afterCursor ?? 0) + 1, piece("remote")), cut: 12 }),
                 Stream.never
               )
           })
@@ -120,6 +120,9 @@ describe("session feeds", () => {
         [local, teammate].every((view) => view.progress.getSnapshot().status === "live")
       )
       assert.deepStrictEqual(reads, [remote])
+      assert.isFalse(local.state.getSnapshot().readOnly)
+      assert.isTrue(teammate.state.getSnapshot().readOnly)
+      assert.deepStrictEqual(teammate.state.getSnapshot().transcript.cuts, { 1: 12 })
       assert.deepInclude(local.progress.getSnapshot().position.inFlight[0], {
         content: [text("local")]
       })
@@ -162,7 +165,7 @@ describe("session feeds", () => {
               })
               return afterCursor > 0
                 ? Stream.never
-                : Stream.concat(Stream.succeed({ ...notice, cut: null }), Stream.never)
+                : Stream.concat(Stream.succeed({ ...notice, cut: 8 }), Stream.never)
             }
           })
       )
@@ -172,6 +175,7 @@ describe("session feeds", () => {
       yield* Effect.tryPromise(() => remote.entries.reload())
       yield* until(() => cursors.length === 2)
       assert.deepStrictEqual(cursors, [0, 1])
+      assert.deepStrictEqual(remote.state.getSnapshot().transcript.cuts, { 1: 8 })
       changeLogId = ChangeLogId.make("01960000-1111-7111-8111-111111111113")
       yield* Effect.tryPromise(() => remote.entries.reload())
       yield* until(() => cursors.length === 3)

@@ -119,8 +119,18 @@ const makeTeamStore = Effect.gen(function* () {
         pg: () => sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`,
         orElse: () => Effect.void
       })
-      yield* findActor(principal)
-      return { members: yield* rows.members, machines: yield* rows.machines }
+      const { id: memberId, role } = yield* findActor(principal)
+      const local = Option.getOrUndefined(yield* rows.localMember)
+      return {
+        members: yield* rows.members,
+        machines: yield* rows.machines,
+        self: {
+          memberId,
+          role,
+          ...(principal.type === "machine" ? { machineId: principal.machineId } : {})
+        },
+        ...(local === undefined ? {} : { localMemberId: local.id })
+      }
     },
     sql.withTransaction,
     Effect.catchTags(teamFailures("list"))

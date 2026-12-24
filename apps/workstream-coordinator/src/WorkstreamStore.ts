@@ -62,7 +62,7 @@ import {
   resolveAuthor,
   type WriteAuthor
 } from "./Keyed.ts"
-import { makeSessionMachines } from "./SessionMachines.ts"
+import { makeSessionMachines, OwningMachine } from "./SessionMachines.ts"
 import { readableRows, storeFailures } from "./StoreFailure.ts"
 import { makeWorkflowRows } from "./WorkflowRows.ts"
 
@@ -151,10 +151,16 @@ const EntryRow = Schema.Struct({ id: EntryId, entry: StoredEntry })
 const AttachmentRow = Schema.Struct({ ...Attachment.fields, cursor: ChangeCursor })
 type AttachmentRow = typeof AttachmentRow.Type
 
-const toAttachment = ({ sessionId, workstreamId, attachedAt }: AttachmentRow): Attachment => ({
+const toAttachment = ({
   sessionId,
   workstreamId,
-  attachedAt
+  attachedAt,
+  machineId
+}: AttachmentRow): Attachment => ({
+  sessionId,
+  workstreamId,
+  attachedAt,
+  ...(machineId === undefined ? {} : { machineId })
 })
 
 export const workstreamColumns = (sql: SqlClient.SqlClient) => sql`
@@ -568,15 +574,23 @@ export class WorkstreamStore extends Context.Service<
       })
 
       const attachmentColumns = sql`
-        session_id AS "sessionId", workstream_id AS "workstreamId", attached_at AS "attachedAt", cursor
+        session_id AS "sessionId", workstream_id AS "workstreamId", attached_at AS "attachedAt",
+        cursor, machine_id AS "owner"
       `
+      const ReadAttachment = Schema.Struct({ ...AttachmentRow.fields, owner: OwningMachine })
+      const attachmentRow = ({ owner, ...row }: typeof ReadAttachment.Type): AttachmentRow =>
+        owner === null ? row : { ...row, machineId: owner }
 
-      const findAttachment = SqlSchema.findOneOption({
+      const findAttachmentRow = SqlSchema.findOneOption({
         Request: SessionId,
-        Result: AttachmentRow,
-        execute: (sessionId) =>
-          sql`SELECT ${attachmentColumns} FROM session_attachments WHERE session_id = ${sessionId}`
+        Result: ReadAttachment,
+        execute: (sessionId) => sql`
+          SELECT ${attachmentColumns} FROM session_attachments
+          LEFT JOIN session_machines USING (session_id) WHERE session_id = ${sessionId}
+        `
       })
+      const findAttachment = (sessionId: SessionId) =>
+        findAttachmentRow(sessionId).pipe(Effect.map(Option.map(attachmentRow)))
 
       const findChecker = SqlSchema.findOneOption({
         Request: SessionId,
@@ -596,10 +610,11 @@ export class WorkstreamStore extends Context.Service<
 
       const findSessions = SqlSchema.findAll({
         Request: WorkstreamId,
-        Result: AttachmentRow,
+        Result: ReadAttachment,
         execute: (workstreamId) =>
           sql`
             SELECT ${attachmentColumns} FROM session_attachments
+            LEFT JOIN session_machines USING (session_id)
             WHERE workstream_id = ${workstreamId}
             ORDER BY attached_at, session_id
           `
@@ -691,7 +706,13 @@ export class WorkstreamStore extends Context.Service<
         movedFrom: WorkstreamId | undefined,
         now: number
       ) {
-        const attachment: Attachment = { sessionId, workstreamId, attachedAt: now }
+        const owner = yield* sessionMachines.owner(sessionId)
+        const attachment: Attachment = {
+          sessionId,
+          workstreamId,
+          attachedAt: now,
+          ...(owner === undefined ? {} : { machineId: owner })
+        }
         const change: Change =
           movedFrom === undefined
             ? { type: "session_attached", attachment }
@@ -876,7 +897,9 @@ export class WorkstreamStore extends Context.Service<
       const getWorkstream = Effect.fn("WorkstreamStore.getWorkstream")(
         function* (workstreamId: WorkstreamId) {
           const workstream = yield* requireWorkstream(workstreamId)
-          const sessions = (yield* findSessions(workstreamId)).map(toAttachment)
+          const sessions = (yield* findSessions(workstreamId)).map((row) =>
+            toAttachment(attachmentRow(row))
+          )
           return { workstream, sessions }
         },
         sql.withTransaction,

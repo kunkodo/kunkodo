@@ -108,7 +108,7 @@ describe("Coordinator RPC handlers", () => {
 
   it.effect("replays transcript attachments only for the connection's machine", () =>
     Effect.gen(function* () {
-      const { manager } = yield* clients
+      const { client, manager } = yield* clients
       const team = yield* TeamStore
       const machineId = yield* enrolledMachine("Laptop")
       const credential = yield* team.credential(machineId)
@@ -126,13 +126,29 @@ describe("Coordinator RPC handlers", () => {
         title: "Other machine",
         idempotencyKey: "other"
       })
-      yield* manager
+      const own = yield* manager
         .CreateSessionWorkstream({
           sessionId: ownSession,
           title: "Own machine",
           idempotencyKey: "own"
         })
         .pipe(Effect.provideService(ConnectionPrincipal, laptop))
+
+      assert.strictEqual(own.attachment.machineId, machineId)
+      assert.deepStrictEqual(
+        (yield* client.GetWorkstream({ workstreamId: own.workstream.id })).sessions,
+        [own.attachment]
+      )
+      const listing = yield* client
+        .ListMembers({})
+        .pipe(Effect.provideService(ConnectionPrincipal, laptop))
+      assert.deepInclude(listing.self!, { machineId, memberId: credential.memberId, role: "admin" })
+      assert.isDefined(listing.localMemberId)
+      const feed = yield* client.ReadChanges({ afterCursor: own.cursor - 1, limit: 1 })
+      assert.deepStrictEqual(feed.changes[0]?.change, {
+        type: "session_attached",
+        attachment: own.attachment
+      })
 
       const attachments = yield* manager
         .TranscriptAttachments({ afterCursor })

@@ -261,7 +261,7 @@ export const coordinatorStore = (
     CancelWorkstreamImport: () => Effect.die("Not faked"),
     Health: () => Effect.die("Not faked"),
     Shutdown: () => Effect.die("Not faked"),
-    ListMembers: () => Effect.die("Not faked"),
+    ListMembers: () => Effect.succeed({ members: [], machines: [] }),
     Invite: () => Effect.die("Not faked"),
     WithdrawInvitation: () => Effect.die("Not faked"),
     ChangeMemberRole: () => Effect.die("Not faked"),
@@ -545,11 +545,16 @@ export const fakeCoordinator = (
         })
     }
   })
-  const client = workstreamClientFromRuntime(runtime, wrap)
+  const client = workstreamClientFromRuntime(runtime, wrap, undefined, {
+    hasSession: () => true,
+    verifySession: async () => {}
+  })
   client.start()
   return {
     coordinator: {
       ...client,
+      target: { address: "http://127.0.0.1:7430" },
+      canStart: true,
       connection: connection.store satisfies Store<Connection>,
       reconnect: async () => connection.store.getSnapshot()
     },

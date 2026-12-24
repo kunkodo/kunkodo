@@ -1606,15 +1606,17 @@ e2e(
       const local = yield* attempt("list import candidates", () =>
         opened.page.evaluate(() => window.kunkodo.localWorkstreams())
       )
-      assert.deepEqual(local.workstreams, [workstream])
+      assert(local.status === "done")
+      assert.deepEqual(local.value.workstreams, [workstream])
       const imported = yield* attempt("import the workstream", () =>
         opened.page.evaluate(
           (id) => window.kunkodo.importWorkstream(id, crypto.randomUUID()),
           workstream.id
         )
       )
-      assert.strictEqual(imported.workstreamId, workstream.id)
-      assert.deepInclude(imported.workflows[0]!, {
+      assert(imported.status === "done")
+      assert.strictEqual(imported.value.workstreamId, workstream.id)
+      assert.deepInclude(imported.value.workflows[0]!, {
         name: "Pinned locally",
         version: 1,
         enablements: 1
