@@ -27,6 +27,7 @@ const meta = preview.meta({
     onChoose: fn(),
     onImport: fn(),
     onRetry: fn(),
+    onAbandon: fn(),
     session: (id) => (id === sessionId(1) ? "Build the store" : "Spike retries"),
     decisionName: () => "Derive each decision's status from the log"
   }
@@ -175,22 +176,32 @@ export const RefusedAndUnconfirmed = meta.story({
 })
 
 RefusedAndUnconfirmed.test(
-  "retries the one without an answer, and offers the refused one again",
+  "imports nothing else until the one without an answer is retried or given up",
   noSnapshot,
   async ({ canvas, args, userEvent }) => {
-    await expect(canvas.getByRole("button", { name: "Import 1 workstream" })).toBeEnabled()
+    await userEvent.click(canvas.getByRole("button", { name: "Import 1 workstream" }))
+    await expect(args.onImport).not.toHaveBeenCalled()
+    await expect(canvas.getByText(/^Waiting for the answer about Desktop packaging/)).toBeVisible()
     await userEvent.click(canvas.getByRole("button", { name: "Retry" }))
     await expect(args.onRetry).toHaveBeenCalledExactlyOnceWith(packaging!.id)
+    await userEvent.click(canvas.getByRole("button", { name: "Go on without its answer" }))
+    await expect(args.onAbandon).toHaveBeenCalledExactlyOnceWith(packaging!.id)
   }
 )
 
-RefusedAndUnconfirmed.test(
-  "says the team has it once its record shows it",
-  { ...noSnapshot, args: { present: (id: string) => id === packaging!.id } },
-  async ({ canvas }) => {
-    await expect(canvas.getByText(/the team's Coordinator has it now/)).toBeVisible()
+/** No answer came, and the team's record has the workstream: imported, what stayed not known. */
+export const UnansweredAndThere = meta.story({
+  args: {
+    state: {
+      ...listed,
+      workstreams: [packaging!],
+      items: {
+        [packaging!.id]: { status: "unconfirmed", transferId: "transfer", problem: "No answer." }
+      }
+    },
+    present: () => true
   }
-)
+})
 
 /** The Coordinator left behind had none. */
 export const NoWorkstreams = meta.story({

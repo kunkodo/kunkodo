@@ -2,6 +2,7 @@ import type { CoordinatorClient, FeedStatus } from "@kunkodo/client"
 import {
   anyJiraSite,
   type Entry,
+  type EventRecord,
   forgeItemRefOf,
   type Link,
   type MachineId,
@@ -3213,6 +3214,21 @@ TeamAuthors.test("marks only the reader as you", noSnapshot, async ({ canvasElem
   await expect(decision(canvasElement, 62).getByText("Engineer")).not.toHaveTextContent("you")
 })
 
+const disputedByGrace = {
+  id: eventId(70),
+  subscriber: { type: "session", sessionId: sessionId(1) },
+  subscriptionId: SubscriptionId.make("01a28005-0000-7000-8000-000000000070"),
+  event: {
+    type: "decision_disputed",
+    workstreamId: coreWorkstream.id,
+    decisionId: entryId(2),
+    author: { type: "person", name: "Grace", memberId: grace.id },
+    reason: "The log can be long."
+  },
+  createdAt: now,
+  delivery: { type: "delivered", at: now }
+} satisfies EventRecord
+
 /** A teammate's dispute of this machine's decision, told to its agent: theirs, not "Your". */
 export const DisputedByATeammate = meta.story({
   ...appStory,
@@ -3220,22 +3236,7 @@ export const DisputedByATeammate = meta.story({
     app: onATeam({
       entries: coreEntries.slice(0, 2),
       subscriptions: [],
-      events: [
-        {
-          id: eventId(70),
-          subscriber: { type: "session", sessionId: sessionId(1) },
-          subscriptionId: SubscriptionId.make("01a28005-0000-7000-8000-000000000070"),
-          event: {
-            type: "decision_disputed",
-            workstreamId: coreWorkstream.id,
-            decisionId: entryId(2),
-            author: { type: "person", name: "Grace", memberId: grace.id },
-            reason: "The log can be long."
-          },
-          createdAt: now,
-          delivery: { type: "delivered", at: now }
-        }
-      ]
+      events: [disputedByGrace]
     })
   },
   async play({ canvas, canvasElement }) {
@@ -3245,3 +3246,31 @@ export const DisputedByATeammate = meta.story({
     line.scrollIntoView({ block: "center" })
   }
 })
+
+DisputedByATeammate.test(
+  "tells of a delivery to a teammate's agent too, unlike the inbox",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: onATeam({
+        entries: coreEntries.slice(0, 2),
+        subscriptions: [],
+        events: [
+          {
+            ...disputedByGrace,
+            subscriber: { type: "session", sessionId: sessionId(9) },
+            delivery: { type: "undelivered", at: now, reason: "session_closed" }
+          }
+        ]
+      })
+    }
+  },
+  async ({ canvasElement }) => {
+    await expect(
+      decision(canvasElement, 2).getByRole("link", {
+        name: "Grace Hopper's session on grace-macbook"
+      })
+    ).toBeVisible()
+  }
+)

@@ -88,6 +88,13 @@ export function SessionWorkstream({
   const reason =
     waitingFor ??
     (membership.state === "unknown" ? "Waiting for the Workstream Coordinator." : undefined)
+  // Asked again, an attach shares what it would have shared the first time.
+  const attachLost = retry !== undefined && state?.input.type === "attach"
+  const retryBlocked =
+    waitingFor ??
+    (attachLost && sharing === "unknown"
+      ? "Waiting for the Workstream Coordinator's record of the team."
+      : undefined)
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (target === null || blocked || sharing === "unknown") return
@@ -212,10 +219,17 @@ export function SessionWorkstream({
           {sharing === false ? null : <SharingNote sharing={sharing} className="basis-full" />}
         </form>
       ) : null}
+      {attachLost && !choosing && sharing !== false ? <SharingNote sharing={sharing} /> : null}
       <ActionFeedback
         state={state}
-        unavailable={waitingFor}
-        onRetry={retry === undefined ? undefined : () => void retry()}
+        unavailable={retryBlocked}
+        onRetry={
+          retry === undefined
+            ? undefined
+            : () => {
+                if (retryBlocked === undefined) void retry()
+              }
+        }
         unconfirmed="Sent. The Workstream Coordinator's feed has not shown it yet."
       />
     </div>

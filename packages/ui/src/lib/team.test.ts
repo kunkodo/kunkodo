@@ -116,6 +116,15 @@ describe("moving to another Coordinator", () => {
       expect(moveProblem(move, { status: "unconfirmed" })).toMatch(/not known whether/)
   })
 
+  it("speaks of an enrolment only where there was one", () => {
+    expect(moveProblem("join", refused("settings"))).toMatch(/code was used/)
+    const leave = moveProblem("leave", refused("settings"))
+    expect(leave).toMatch(/still uses the team's Coordinator/)
+    expect(leave).not.toMatch(/code|revoke|enrol/)
+    for (const move of ["import", "list", "leave"] as const)
+      expect(moveProblem(move, refused("invalid_input"))).not.toMatch(/code|names|address/)
+  })
+
   it("names the workflow a library refused", () => {
     expect(moveProblem("import", refused("workflow_name_taken", "Check release"))).toContain(
       "“Check release”"

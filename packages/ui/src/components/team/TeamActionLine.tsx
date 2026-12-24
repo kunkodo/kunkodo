@@ -15,6 +15,7 @@ export function TeamActionLine({
   name,
   shown = false,
   unavailable,
+  forbidden,
   onRetry,
   onDismiss
 }: {
@@ -24,6 +25,8 @@ export function TeamActionLine({
   /** Whether the team's record has what an unconfirmed one asked for. */
   readonly shown?: boolean
   readonly unavailable?: string | undefined
+  /** Why the engineer cannot make this change any more: said in place of Retry. */
+  readonly forbidden?: string | undefined
   readonly onRetry: (key: string) => void
   readonly onDismiss: (key: string) => void
 }) {
@@ -62,10 +65,10 @@ export function TeamActionLine({
           <p className="text-muted-foreground">
             {shown
               ? `${name}: no confirmation came, and the team's record has it now.`
-              : `${name}: Kunkodo could not confirm it, so it may have been saved. Retry sends the same change, which is never made twice.`}
+              : `${name}: Kunkodo could not confirm it, so it may have been saved. ${forbidden ?? "Retry sends the same change, which is never made twice."}`}
           </p>
           <span className="flex gap-2">
-            {shown ? null : retry}
+            {shown || forbidden !== undefined ? null : retry}
             {dismiss}
           </span>
         </div>
@@ -76,9 +79,10 @@ export function TeamActionLine({
           <AlertDescription className="flex flex-col items-start gap-1.5">
             <span>
               {capital(name)}: {teamProblem(action)}
+              {action.reason === "offline" && forbidden !== undefined ? ` ${forbidden}` : null}
             </span>
             <span className="flex gap-2">
-              {action.reason === "offline" ? retry : null}
+              {action.reason === "offline" && forbidden === undefined ? retry : null}
               {dismiss}
             </span>
           </AlertDescription>

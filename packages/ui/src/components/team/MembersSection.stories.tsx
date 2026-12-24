@@ -2,9 +2,12 @@ import type { TeamActionState } from "@kunkodo/client"
 import type { Invitation } from "@kunkodo/protocol"
 import { TeamAccessDenied } from "@kunkodo/protocol"
 import type { StoryContext } from "@storybook/react-vite"
+import type { ComponentProps } from "react"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../../.storybook/preview.ts"
+import { useStore } from "../../AppContext.tsx"
 import type { TeamNames } from "../../lib/team.ts"
+import { settable } from "../../test/fakeClient.ts"
 import { teamAddress } from "../../test/fakeCoordinator.ts"
 import { now } from "../../test/fixtures.ts"
 import { held } from "../../test/held.ts"
@@ -191,6 +194,76 @@ export const CodeUsed = meta.story({
   play: CodeShown.input.play!
 })
 
+/** The code withdrawn meanwhile, before its time. */
+export const CodeWithdrawn = meta.story({
+  args: {
+    invitations: [],
+    names: { ...names, invitation: () => ({ ...barbara, expires: now }) }
+  },
+  play: CodeShown.input.play!
+})
+
+/** The code past its time. */
+export const CodeExpired = meta.story({
+  args: { invitations: [], now: barbara.expires },
+  play: CodeShown.input.play!
+})
+
+/** The clipboard refused the code: it is still there to copy by hand. */
+export const CodeNotCopied = meta.story({
+  args: {
+    invitations: [barbara],
+    onCopy: fn(async () => {
+      throw new Error("The clipboard is not available.")
+    })
+  },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Invite a person…" }))
+    await userEvent.type(canvas.getByRole("textbox", { name: "Their name" }), "Barbara Liskov")
+    await userEvent.click(canvas.getByRole("button", { name: "Make a code" }))
+    await userEvent.click(await canvas.findByRole("button", { name: "Copy the code" }))
+    await canvas.findByText("Could not copy it.")
+  }
+})
+
+type SectionProps = ComponentProps<typeof MembersSection>
+/** What a story changes about the section after it has rendered. */
+const later = settable<Partial<SectionProps>>({})
+function SectionThatChanges(props: SectionProps) {
+  return <MembersSection {...props} {...useStore(later.store)} />
+}
+const changesLater = {
+  beforeEach: () => later.set({}),
+  render: (args: SectionProps) => <SectionThatChanges {...args} />
+}
+
+CodeShown.test(
+  "never shows a code again once it was seen used, whatever the record says later",
+  { ...noSnapshot, ...changesLater },
+  async ({ canvas }) => {
+    await expect(canvas.getByText(code)).toBeVisible()
+    later.set({ names: { ...names, invitation: () => ({ ...barbara, used: now }) } })
+    await canvas.findByText(/It was used/)
+    // The record is read anew, and does not have the invitation yet.
+    later.set({ names: { ...names, invitation: () => undefined } })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await expect(canvas.queryByText(code)).toBeNull()
+    await expect(canvas.getByText(/It was used/)).toBeVisible()
+  }
+)
+
+CodeShown.test(
+  "never shows a code again once it was seen expired, though the clock goes back",
+  { ...noSnapshot, ...changesLater },
+  async ({ canvas }) => {
+    later.set({ now: barbara.expires })
+    await canvas.findByText(/It has expired/)
+    later.set({ now })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    await expect(canvas.queryByText(code)).toBeNull()
+  }
+)
+
 /** The answer lost and asked for again: the invitation is there, its code is not. */
 export const CodeLost = meta.story({
   args: { invitations: [barbara], onInvite: fn(async () => made(barbara, false)) },
@@ -222,6 +295,58 @@ InviteUnconfirmed.test(
     await expect(args.onRetry).toHaveBeenCalledWith("invite")
     inviteHeld.resolve(made(barbara))
     await expect(await canvas.findByText(code)).toBeVisible()
+  }
+)
+
+const secondCode = "Yx7Qm2Lr9TbVc4NwZ8kPda"
+const second: Invitation = { ...barbara, id: invitations[1]!.id, name: "Frances Allen" }
+const asked = (key: string, name: string) => ({
+  method: "Invite" as const,
+  input: { name, idempotencyKey: key },
+  status: "sent-but-unconfirmed" as const
+})
+/** The answers to each Retry, by its key: a story gives them in the order it likes. */
+const answers = new Map<string, PromiseWithResolvers<InviteResult>>()
+
+/**
+ * Two invitations asked for again at once, the later one answered first: each
+ * code has its own panel, and the late answer takes nothing from the other.
+ */
+export const TwoCodes = meta.story({
+  args: {
+    members: [ada],
+    machines: [adasDesk],
+    invitations: [],
+    actions: [asked("first", "Barbara Liskov"), asked("second", "Frances Allen")],
+    onRetry: fn((key: string) => {
+      const answer = Promise.withResolvers<InviteResult>()
+      answers.set(key, answer)
+      return answer.promise
+    })
+  },
+  async play({ canvas, userEvent }) {
+    for (const retry of canvas.getAllByRole("button", { name: "Retry" }))
+      await userEvent.click(retry)
+    answers.get("second")!.resolve({
+      status: "confirmed",
+      receipt: { invitation: second, cursor: 21, code: secondCode }
+    })
+    await canvas.findByText(secondCode)
+    answers.get("first")!.resolve(made(barbara))
+    await canvas.findByText(code)
+  }
+})
+
+TwoCodes.test(
+  "keeps each code until its own Done",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const panel = (name: string) => canvas.getByRole("group", { name: `A code for ${name}` })
+    await expect(within(panel("Frances Allen")).getByText(secondCode)).toBeVisible()
+    await userEvent.click(within(panel("Barbara Liskov")).getByRole("button", { name: "Done" }))
+    await expect(args.onDismiss).toHaveBeenCalledExactlyOnceWith("first")
+    await expect(canvas.queryByText(code)).toBeNull()
+    await expect(canvas.getByText(secondCode)).toBeVisible()
   }
 )
 
@@ -268,13 +393,71 @@ export const RevokingThisMachine = meta.story({
   }
 })
 
-RevokingThisMachine.test(
-  "warns more of the last machine of the only admin, who can be neither demoted nor revoked",
-  { ...noSnapshot, args: { machines: [adasDesk] } },
+/** Revoking the only admin's last machine: nobody would be left to manage the team. */
+export const RevokingTheLastMachine = meta.story({
+  args: { ...oneTeammate, members: [ada], machines: [adasDesk] },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Revoke the machine ada-desk" }))
+    await canvas.findByText(/nobody is left who can invite people/)
+  }
+})
+
+RevokingTheLastMachine.test(
+  "offers neither demoting nor revoking the only admin",
+  noSnapshot,
   async ({ canvas }) => {
-    await expect(canvas.getByText(/nobody is left who can invite people/)).toBeVisible()
     await expect(canvas.queryByRole("button", { name: /Make a member/ })).toBeNull()
     await expect(canvas.queryByRole("button", { name: "Revoke Ada Lovelace" })).toBeNull()
+  }
+)
+
+const admins = { ...oneTeammate, members: [{ ...grace, role: "admin" as const }, ada] }
+
+/** An admin about to give up their own role, which they cannot take back alone. */
+export const GivingUpAdmin = meta.story({
+  args: admins,
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Make a member: Ada Lovelace" }))
+    await canvas.findByText(/You stop being an admin/)
+  }
+})
+
+GivingUpAdmin.test(
+  "asks no more once they are the only admin, nor again when they are not",
+  { ...noSnapshot, ...changesLater },
+  async ({ canvas, args }) => {
+    later.set({ members: oneTeammate.members })
+    await waitFor(() => expect(canvas.queryByText(/You stop being an admin/)).toBeNull())
+    later.set({ members: admins.members })
+    await canvas.findByRole("button", { name: "Make a member: Ada Lovelace" })
+    await expect(canvas.queryByText(/You stop being an admin/)).toBeNull()
+    await expect(args.onAction).not.toHaveBeenCalled()
+  }
+)
+
+/** The Coordinator gone while a question was open: it stays, and cannot be answered yet. */
+export const RevokingWhileUnavailable = meta.story({
+  ...changesLater,
+  args: oneTeammate,
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Revoke Grace Hopper" }))
+    await canvas.findByRole("group", { name: "Revoke Grace Hopper" })
+    later.set({ unavailable: "The team's Workstream Coordinator is unavailable." })
+    await canvas.findByText(/^As last read/)
+  }
+})
+
+RevokingWhileUnavailable.test(
+  "revokes nobody until it is back",
+  noSnapshot,
+  async ({ canvas, args, userEvent }) => {
+    const question = within(canvas.getByRole("group", { name: "Revoke Grace Hopper" }))
+    const confirm = question.getByRole("button", { name: "Revoke Grace Hopper" })
+    await userEvent.click(confirm)
+    await expect(args.onAction).not.toHaveBeenCalled()
+    later.set({})
+    await userEvent.click(confirm)
+    await expect(args.onAction).toHaveBeenCalledOnce()
   }
 )
 
@@ -325,6 +508,28 @@ Changing.test(
     await expect(args.onDismiss).toHaveBeenCalledExactlyOnceWith("role")
   }
 )
+
+/** Changes left unconfirmed by an admin who is one no longer: to read and dismiss, not to retry. */
+export const NoLongerAnAdmin = meta.story({
+  args: {
+    ...admins,
+    members: [grace, { ...ada, role: "member" }],
+    self: { memberId: ada.id, role: "member", machineId: adasDesk.id },
+    actions: [
+      change({ ...revokeLaptop, status: "sent-but-unconfirmed" }),
+      { ...inviting, status: "sent-but-unconfirmed" }
+    ]
+  }
+})
+
+NoLongerAnAdmin.test("offers only Dismiss", noSnapshot, async ({ canvas, args, userEvent }) => {
+  await expect(canvas.queryByRole("button", { name: "Retry" })).toBeNull()
+  await expect(canvas.getByText(/^Revoke grace-macbook: Kunkodo could not/)).toBeVisible()
+  for (const dismiss of canvas.getAllByRole("button", { name: "Dismiss" }))
+    await userEvent.click(dismiss)
+  await expect(args.onDismiss).toHaveBeenCalledWith("machine")
+  await expect(args.onDismiss).toHaveBeenCalledWith("invite")
+})
 
 /** An unconfirmed change that the team's record shows by now: nothing to send again. */
 export const ChangeShownSince = meta.story({

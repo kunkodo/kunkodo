@@ -31,12 +31,17 @@ const lost = () => ({ status: "unconfirmed" }) as const
 export const isImporting = ({ items }: ImportState): boolean =>
   Object.values(items).some(({ status }) => status === "waiting" || status === "importing")
 
+/** The workstream whose import had no answer, which the others wait for. */
+export const unanswered = ({ items }: ImportState): string | undefined =>
+  Object.keys(items).find((id) => items[id]?.status === "unconfirmed")
+
 /**
  * Importing workstreams from this machine's own Coordinator, one after
  * another, since a machine has one import at a time (team-coordinator 0026).
  * How it goes is kept while the page is open, so that Settings can be left
- * meanwhile. One without an answer ends the run: the next would replace what
- * Retry asks for.
+ * meanwhile. One without an answer ends the run, and none starts until Retry
+ * has its answer or the engineer goes on without it: the next would replace
+ * the receipt that Retry asks for.
  */
 export const useImport = (
   host: Pick<CoordinatorMoveHost, "localWorkstreams" | "importWorkstream"> | undefined
@@ -52,6 +57,18 @@ export const useImport = (
           item?.status === "done" ? before.chosen.filter((other) => other !== id) : before.chosen
       }
     })
+  /**
+   * Takes the machine's one import for these, by the state as it is now and
+   * not as it was last rendered. Whether it was free.
+   */
+  const claim = (free: (now: ImportState) => boolean, items: ImportState["items"]): boolean => {
+    let claimed = false
+    setState((now) => {
+      claimed = !isImporting(now) && free(now)
+      return claimed ? { ...now, items: { ...now.items, ...items } } : now
+    })
+    return claimed
+  }
   /** Resolves to whether the next one may go. */
   const send = async (id: string, transferId: string): Promise<boolean> => {
     if (host === undefined) return false
@@ -91,8 +108,8 @@ export const useImport = (
       }))
     },
     async start(ids: ReadonlyArray<string>) {
-      if (ids.length === 0 || isImporting(state)) return
-      for (const id of ids) settle(id, { status: "waiting" })
+      const waiting = Object.fromEntries(ids.map((id) => [id, { status: "waiting" } as const]))
+      if (ids.length === 0 || !claim((now) => unanswered(now) === undefined, waiting)) return
       let next = 0
       while (next < ids.length && (await send(ids[next]!, crypto.randomUUID()))) next++
       // Those not reached stay chosen, with nothing to say of them.
@@ -100,7 +117,13 @@ export const useImport = (
     },
     retry(id: string) {
       const item = state.items[id]
-      if (item?.status === "unconfirmed" && !isImporting(state)) void send(id, item.transferId)
+      if (item?.status !== "unconfirmed") return
+      if (claim((now) => now.items[id] === item, { [id]: { status: "importing" } }))
+        void send(id, item.transferId)
+    },
+    /** Goes on without the answer: what did not move of it is then not known. */
+    abandon(id: string) {
+      if (state.items[id]?.status === "unconfirmed") settle(id, undefined)
     }
   }
 }

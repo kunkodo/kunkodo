@@ -1,7 +1,13 @@
 import type { TeamActionResult, TeamActionState } from "@kunkodo/client"
 import type { Invitation } from "@kunkodo/protocol"
 import { type FormEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react"
-import { isOpen, isTeamActionUnderWay, teamActionName, type TeamNames } from "../../lib/team.ts"
+import {
+  isOpen,
+  isTeamActionUnderWay,
+  onlyAdmins,
+  teamActionName,
+  type TeamNames
+} from "../../lib/team.ts"
 import { Button } from "../ui/button.tsx"
 import { Input } from "../ui/input.tsx"
 import { Label } from "../ui/label.tsx"
@@ -37,8 +43,34 @@ interface Made {
   readonly invitation: Invitation
   /** For a machine of the engineer's own rather than a person. */
   readonly own: boolean
-  readonly code: string | undefined
+  /**
+   * What can be said of its code. Once it was seen to work no more the code
+   * is gone from here, whatever the record or the clock say later.
+   */
+  readonly outcome:
+    | { readonly type: "code"; readonly code: string }
+    | { readonly type: "lost" | "used" | "withdrawn" | "expired" }
 }
+
+/** How the invitation's code has ended, by the team's record or the clock. */
+const ending = (
+  { invitation }: Made,
+  names: TeamNames,
+  now: number
+): "used" | "withdrawn" | "expired" | undefined => {
+  const latest = names.invitation(invitation.id) ?? invitation
+  if (latest.used !== undefined) return "used"
+  // Withdrawing one ends it before its time.
+  if (latest.expires < invitation.expires) return "withdrawn"
+  return isOpen(latest, now) ? undefined : "expired"
+}
+
+const endingText = {
+  lost: "The invitation was made, but the answer with its code was lost, and a code is given only once. Make another. An admin can withdraw this one, below.",
+  used: "It was used: the machine is in the team now.",
+  withdrawn: "It was withdrawn, so its code works no more. Make another if it is still needed.",
+  expired: "It has expired, so its code works no more. Make another if it is still needed."
+} as const
 
 const when = (timestamp: number) =>
   new Date(timestamp).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
@@ -49,41 +81,40 @@ const back = (button: { readonly current: HTMLButtonElement | null }) =>
 
 /** The code of an invitation just made: here once, and nowhere after. */
 function CodePanel({
-  made: { invitation, own, code },
+  made: { invitation, own, outcome },
   address,
-  now,
-  names,
   onCopy,
   onDone
-}: Pick<InviteFormProps, "address" | "now" | "names" | "onCopy"> & {
+}: Pick<InviteFormProps, "address" | "onCopy"> & {
   readonly made: Made
   readonly onDone: () => void
 }) {
   const panel = useRef<HTMLDivElement>(null)
-  // The code is what the engineer asked for: the keyboard goes to it.
+  // The code is what the engineer asked for: the keyboard goes to it, unless
+  // they went on to something else while its answer was late.
   useLayoutEffect(() => {
-    panel.current?.focus()
+    const { activeElement, body } = document
+    const idle =
+      activeElement === null ||
+      activeElement === body ||
+      (activeElement instanceof HTMLButtonElement &&
+        activeElement.closest("[data-invite]") !== null &&
+        activeElement.closest("[data-code]") === null)
+    if (idle) panel.current?.focus()
   }, [])
-  const latest = names.invitation(invitation.id) ?? invitation
   const title = own ? "A code for your other machine" : `A code for ${invitation.name}`
   return (
     <div
       ref={panel}
       tabIndex={-1}
+      data-code
       role="group"
       aria-label={title}
       className="flex flex-col gap-2 rounded-md border border-sky-600/40 bg-sky-500/5 p-3 text-sm outline-none"
     >
       <h3 className="font-medium">{title}</h3>
-      {latest.used !== undefined ? (
-        <p>It was used: the machine is in the team now.</p>
-      ) : !isOpen(latest, now) ? (
-        <p>It was withdrawn or has expired. Make another.</p>
-      ) : code === undefined ? (
-        <p>
-          The invitation was made, but the answer with its code was lost, and a code is given only
-          once. Make another. An admin can withdraw this one, below.
-        </p>
+      {outcome.type !== "code" ? (
+        <p>{endingText[outcome.type]}</p>
       ) : (
         <>
           <p>
@@ -106,8 +137,8 @@ function CodePanel({
             )}
             <dt className="text-muted-foreground">Code</dt>
             <dd className="flex flex-wrap items-center gap-2">
-              <span className="font-mono break-all">{code}</span>
-              {onCopy && <CopyButton label="Copy the code" value={code} onCopy={onCopy} />}
+              <span className="font-mono break-all">{outcome.code}</span>
+              {onCopy && <CopyButton label="Copy the code" value={outcome.code} onCopy={onCopy} />}
             </dd>
           </dl>
           <p className="text-xs text-muted-foreground">
@@ -128,7 +159,8 @@ function CodePanel({
 /**
  * Inviting a person, for an admin, and enrolling another machine of one's own,
  * for anyone (team-coordinator 0003). The one-time code comes with the first
- * answer alone and is this form's own state: it goes with the form.
+ * answer alone and is this form's own state: it goes with the form. Each
+ * answer has its own panel, so that a late one takes nothing from another.
  */
 export function InviteForm({
   admin,
@@ -145,7 +177,13 @@ export function InviteForm({
   const id = useId()
   const [asking, setAsking] = useState(false)
   const [name, setName] = useState("")
-  const [made, setMade] = useState<Made>()
+  const [made, setMade] = useState<ReadonlyArray<Made>>([])
+  // Seen to have ended, a code is dropped for good.
+  const ended = made.map((one): Made => {
+    const type = one.outcome.type === "code" ? ending(one, names, now) : undefined
+    return type === undefined ? one : { ...one, outcome: { type } }
+  })
+  if (ended.some((one, index) => one !== made[index])) setMade(ended)
   const inviteButton = useRef<HTMLButtonElement>(null)
   const ownButton = useRef<HTMLButtonElement>(null)
   const field = useRef<HTMLInputElement>(null)
@@ -169,36 +207,41 @@ export function InviteForm({
     const receipt = (await answer)?.receipt
     // Gone with the form: nothing else may keep the code.
     if (!mounted.current || receipt === undefined) return false
-    setMade({ key, invitation: receipt.invitation, own, code: receipt.code })
+    const { invitation, code } = receipt
+    setMade((before) => {
+      // Answered already, with the code or its end: a repeat has neither.
+      if (before.some((one) => one.key === key)) return before
+      const outcome =
+        code === undefined ? { type: "lost" as const } : { type: "code" as const, code }
+      return [...before, { key, invitation, own, outcome }]
+    })
     return true
   }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const typed = name.trim()
-    if (typed === "" || blocked) return
+    if (typed === "" || blocked || !admin) return
     const idempotencyKey = crypto.randomUUID()
     if (!(await follow(idempotencyKey, false, onInvite({ name: typed, idempotencyKey })))) return
     setName((current) => (current.trim() === typed ? "" : current))
     setAsking(false)
   }
   return (
-    <div className="flex flex-col gap-2">
-      {made === undefined ? null : (
+    <div data-invite className="flex flex-col gap-2">
+      {ended.map((one) => (
         <CodePanel
-          key={made.invitation.id}
-          made={made}
+          key={one.key}
+          made={one}
           address={address}
-          now={now}
-          names={names}
           onCopy={onCopy}
           onDone={() => {
-            setMade(undefined)
+            setMade((before) => before.filter(({ key }) => key !== one.key))
             // Whether the feed has shown it yet matters no more.
-            onDismiss(made.key)
-            back(made.own || !admin ? ownButton : inviteButton)
+            onDismiss(one.key)
+            back(one.own || !admin ? ownButton : inviteButton)
           }}
         />
-      )}
+      ))}
       {asking && admin ? (
         <form
           aria-label="Invite a person"
@@ -286,12 +329,13 @@ export function InviteForm({
       {actions.map((action) =>
         isTeamActionUnderWay(action) ||
         // What came of it is above: only the feed is late.
-        action.input.idempotencyKey === made?.key ? null : (
+        made.some(({ key }) => key === action.input.idempotencyKey) ? null : (
           <TeamActionLine
             key={action.input.idempotencyKey}
             action={action}
             name={teamActionName(action, names)}
             unavailable={unavailable}
+            forbidden={action.input.name !== undefined && !admin ? onlyAdmins : undefined}
             onRetry={(key) => void follow(key, action.input.name === undefined, onRetry(key))}
             onDismiss={onDismiss}
           />

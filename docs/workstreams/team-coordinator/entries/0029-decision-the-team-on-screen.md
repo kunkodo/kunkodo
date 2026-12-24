@@ -40,20 +40,27 @@ How the screens of 0008 work, where it leaves that open.
   Manager restarts and how many sessions' turns that cuts off.
 - **A code made** is shown beside the address to give with it, until Done or
   until the page is left. If the answer that held it was lost, the form says so
-  and that another has to be made. When the team's record shows the invitation
-  used, withdrawn or expired, that stands in the code's place.
+  and that another has to be made. Each code has its own place, so an answer
+  that comes late takes nothing from another. Once the invitation is seen used,
+  withdrawn or expired, that stands in the code's place for good and the code is
+  dropped, whatever the record or the clock say later.
 - **Changes of the roster** show how they went in the row they are about.
   Revoking asks first, and so does an admin giving up their own role. An
   unconfirmed change offers Retry, and once the record shows what it asked for
   it says that instead, without claiming that this change did it. The only
   admin's row offers neither, since the Coordinator refuses both (0016), and
   revoking the only admin's last machine warns that nobody is then left to
-  manage the team.
+  manage the team. A question left open and a Retry go by the same rules as the
+  control they came from: the reader's role now, the only admin, and whether the
+  team's record is live. What became of the change stays to be read and
+  dismissed.
 - **Importing** reads the workstreams left behind when asked, since that starts
   the local Coordinator. The chosen ones go one after another. One without an
   answer ends the run, because the next would replace the receipt that its Retry
-  asks for (0026). What did not move is listed under each workstream by session,
-  with what to do again.
+  asks for (0026). No other starts until Retry has the answer or the engineer
+  chooses to go on without it, which gives up knowing what did not move. What
+  did not move is listed under each workstream by session, with what to do
+  again.
 - **A session on another machine** is opened from the Coordinator only after the
   local Agent Manager has said that it has no such session. While the
   Coordinator's record cannot say where a session is, the page says that. In a
@@ -63,13 +70,18 @@ How the screens of 0008 work, where it leaves that open.
   can be answered.
 - **An update cut in the copy** is marked on the entry it belongs to, with how
   much was left out and which machine has the whole. The client counts that on
-  the entry as it folds the update, beside the counts by cursor (0028).
+  the entry as it folds the update, beside the counts by cursor (0028). Where a
+  request stands in place of the tool call or the plan it came from, it carries
+  their cuts.
+- **The inbox's agents not told yet** are those of the sessions the inbox is of,
+  on the member's own machines. The workstream page shows everyone's.
 - **That teammates will read a transcript** is said where a session gets its
   first workstream: beside Add on its page, and beside the workstream's choice
   as a session is started. While it is not known whether anyone else uses the
-  Coordinator, adding waits. Starting does not wait, as sessions never wait for
-  the Coordinator, and says what would follow. A code for another machine of a
-  member's own brings in no reader.
+  Coordinator, adding waits, and so does sending an add again after its reply
+  was lost. Starting does not wait, as sessions never wait for the Coordinator,
+  and says what would follow. A code for another machine of a member's own
+  brings in no reader.
 - **People** go by the name they have now, followed by "you" for the reader and
   "was …" for the name in the record. A dispute, a supersede or a follow by a
   teammate says whose it was in place of "your". What a teammate may have

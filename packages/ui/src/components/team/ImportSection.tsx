@@ -1,7 +1,12 @@
 import type { WorkstreamImportResult } from "@kunkodo/client"
 import type { Workstream } from "@kunkodo/protocol"
 import { type ReactNode, useId } from "react"
-import { type ImportItem, type ImportState, isImporting } from "../../hooks/useImport.ts"
+import {
+  type ImportItem,
+  type ImportState,
+  isImporting,
+  unanswered
+} from "../../hooks/useImport.ts"
 import { itemAddressName } from "../../lib/forge.ts"
 import { groupWorkstreams, stageLabel } from "../../lib/workstreams.ts"
 import { Alert, AlertDescription } from "../ui/alert.tsx"
@@ -18,6 +23,8 @@ export interface ImportSectionProps {
   readonly onImport: (workstreamIds: ReadonlyArray<string>) => void
   /** Asks the same import again, after no answer came. */
   readonly onRetry: (workstreamId: string) => void
+  /** Gives up the answer, so that others can be imported. */
+  readonly onAbandon: (workstreamId: string) => void
   /** Why nothing can be imported now: the team's Coordinator away. */
   readonly unavailable?: string | undefined
   /** A session by its title, as a link to it. */
@@ -110,13 +117,18 @@ function Progress({
   item,
   present,
   blocked,
+  busy,
   onRetry,
+  onAbandon,
   ...names
 }: Pick<ImportSectionProps, "session" | "decisionName"> & {
   readonly item: ImportItem
   readonly present: boolean | "unknown"
   readonly blocked: string | undefined
+  /** Whether an import is under way. */
+  readonly busy: boolean
   readonly onRetry: () => void
+  readonly onAbandon: () => void
 }) {
   switch (item.status) {
     case "waiting":
@@ -141,19 +153,26 @@ function Progress({
           <p className="text-muted-foreground">
             {present === true
               ? "No answer came, and the team's Coordinator has it now. Retry says what did not move."
-              : item.problem}
+              : item.problem}{" "}
+            Other imports wait for it, since the next one replaces what Retry asks for. Without its
+            answer, Kunkodo cannot say what did not move.
           </p>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={blocked !== undefined}
-            focusableWhenDisabled
-            title={blocked}
-            onClick={onRetry}
-          >
-            Retry
-          </Button>
+          <span className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={blocked !== undefined}
+              focusableWhenDisabled
+              title={blocked}
+              onClick={onRetry}
+            >
+              Retry
+            </Button>
+            <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onAbandon}>
+              Go on without its answer
+            </Button>
+          </span>
         </div>
       )
   }
@@ -172,6 +191,7 @@ export function ImportSection({
   onChoose,
   onImport,
   onRetry,
+  onAbandon,
   unavailable,
   session,
   decisionName
@@ -183,6 +203,12 @@ export function ImportSection({
   /** Whether it can be imported: not there already, nor sent without an answer. */
   const offered = (workstream: Workstream) =>
     present(workstream.id) === false && items[workstream.id]?.status !== "unconfirmed"
+  const waiting = unanswered(state)
+  const blocked =
+    unavailable ??
+    (waiting === undefined
+      ? undefined
+      : `Waiting for the answer about ${rows.find(({ id: row }) => row === waiting)?.title ?? "another workstream"}: retry it, or go on without it.`)
   const selected = rows.filter((row) => chosen.includes(row.id) && offered(row))
   return (
     <section
@@ -214,7 +240,7 @@ export function ImportSection({
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault()
-            if (!importing && unavailable === undefined) onImport(selected.map((row) => row.id))
+            if (!importing && blocked === undefined) onImport(selected.map((row) => row.id))
           }}
         >
           <ul aria-label="This machine's workstreams" className="flex flex-col gap-2">
@@ -247,7 +273,9 @@ export function ImportSection({
                         blocked={
                           unavailable ?? (importing ? "Another import is under way." : undefined)
                         }
+                        busy={importing}
                         onRetry={() => onRetry(workstream.id)}
+                        onAbandon={() => onAbandon(workstream.id)}
                         session={session}
                         decisionName={decisionName}
                       />
@@ -261,9 +289,9 @@ export function ImportSection({
             <Button
               type="submit"
               size="sm"
-              disabled={importing || selected.length === 0 || unavailable !== undefined}
+              disabled={importing || selected.length === 0 || blocked !== undefined}
               focusableWhenDisabled
-              title={unavailable}
+              title={blocked}
             >
               {importing
                 ? "Importing…"
@@ -271,8 +299,8 @@ export function ImportSection({
                   ? "Import"
                   : `Import ${count(selected.length, "workstream", "workstreams")}`}
             </Button>
-            {unavailable === undefined ? null : (
-              <p className="text-xs text-muted-foreground">{unavailable}</p>
+            {blocked === undefined || importing ? null : (
+              <p className="text-xs text-muted-foreground">{blocked}</p>
             )}
           </div>
         </form>

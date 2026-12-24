@@ -1727,3 +1727,29 @@ TeamInApp.test(
     await expect(again.getByRole("textbox", { name: "Code" })).toHaveValue("")
   }
 )
+
+TeamInApp.test(
+  "starts no other import while one has no answer, until it is given up",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const [core, , inbox] = workstreams
+    mocked(moved.localWorkstreams).mockResolvedValue({
+      status: "done",
+      value: { workstreams: [core!, inbox!] }
+    })
+    mocked(moved.importWorkstream).mockResolvedValue({ status: "unconfirmed" })
+    const section = within(await teamRegion(canvas, "Import workstreams"))
+    await userEvent.click(section.getByRole("button", { name: "Show this machine's workstreams" }))
+    await userEvent.click(await section.findByRole("checkbox", { name: /Coordinator core/ }))
+    await userEvent.click(section.getByRole("checkbox", { name: /Inbox and checker/ }))
+    await userEvent.click(section.getByRole("button", { name: "Import 2 workstreams" }))
+    await section.findByRole("button", { name: "Retry" })
+    await userEvent.click(section.getByRole("button", { name: "Import 1 workstream" }))
+    // The receipt that Retry asks for is still the machine's one.
+    await expect(moved.importWorkstream).toHaveBeenCalledOnce()
+    await expect(section.getAllByRole("button", { name: "Retry" })).toHaveLength(1)
+    await userEvent.click(section.getByRole("button", { name: "Go on without its answer" }))
+    await userEvent.click(await section.findByRole("button", { name: "Import 2 workstreams" }))
+    await waitFor(() => expect(moved.importWorkstream).toHaveBeenCalledTimes(2))
+  }
+)

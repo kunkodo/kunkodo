@@ -1,7 +1,6 @@
 import {
   decisionEvents,
   isDecisionEvent,
-  isOutstanding,
   type DecisionEventRow,
   type DecisionWriteState,
   type EventRow,
@@ -220,19 +219,19 @@ export function StaleEventStatus({
   )
 }
 
-/** Every event still outstanding, each named by its decision: for a page without the log. */
+/** Events still outstanding, each named by its decision: for a page without the log. */
 export function OutstandingEvents({
+  events,
   name,
   unavailable
 }: {
+  readonly events: ReadonlyArray<DecisionEventRow>
   readonly name: (state: DecisionEventRow) => ReactNode
   readonly unavailable?: string | undefined
 }) {
-  const outstanding = useDecisionEvents().filter(isOutstanding)
-  if (outstanding.length === 0) return null
   return (
     <ul aria-label="Agents not told yet" className="flex flex-col gap-1.5">
-      {outstanding.map((state) => (
+      {events.map((state) => (
         <li key={state.id}>
           <EventStatus state={state} label={name(state)} unavailable={unavailable} />
         </li>

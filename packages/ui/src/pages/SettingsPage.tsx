@@ -367,6 +367,7 @@ const useTeamSettings = (): Pick<SettingsViewProps, "coordinator" | "members" | 
             onChoose: imports.choose,
             onImport: (ids) => void imports.start(ids),
             onRetry: imports.retry,
+            onAbandon: imports.abandon,
             unavailable: problem ?? (workstreamsReady ? undefined : coordinatorCatchingUp),
             session: (sessionId) => <SessionName sessionId={sessionId} />,
             decisionName: (id) => decisionName(id as EntryId)

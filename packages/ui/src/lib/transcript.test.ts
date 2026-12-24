@@ -23,6 +23,40 @@ describe("chat transcript", () => {
     expect(transcriptItems([], [asking], [])).toEqual([asking])
   })
 
+  it("marks what was cut from a hidden call on the request shown in its place", () => {
+    const asking = tool({ questionId: question.request.id, name: "AskUserQuestion", cut: 8000 })
+    expect(transcriptItems([asking, question], [], [])).toEqual([{ ...question, cut: 8000 }])
+    // Its own cut and the call's.
+    expect(transcriptItems([asking, { ...question, cut: 5 }], [], [])).toEqual([
+      { ...question, cut: 8005 }
+    ])
+    const content = "# Plan"
+    const plan = {
+      ...stamp("plan:1", 1),
+      type: "plan" as const,
+      plan: { type: "markdown" as const, planId: "p" as PlanId, content },
+      cut: 30
+    }
+    const call = tool({ name: "ExitPlanMode", cut: 400 })
+    const approval = {
+      ...permission,
+      request: {
+        ...permission.request,
+        subject: {
+          type: "tool_call" as const,
+          toolCall: {
+            toolCallId: call.toolCallId,
+            name: "ExitPlanMode",
+            content: [
+              { type: "content" as const, content: { type: "text" as const, text: content } }
+            ]
+          }
+        }
+      }
+    }
+    expect(transcriptItems([plan, call, approval], [], [])).toEqual([{ ...approval, cut: 430 }])
+  })
+
   it("gives a logged withdrawal precedence over a local answer", () => {
     const action = {
       type: "permission",

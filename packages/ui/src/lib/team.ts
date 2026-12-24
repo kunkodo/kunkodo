@@ -146,13 +146,17 @@ export const teamProblem = (action: Extract<TeamActionState, { status: "failed" 
   }
 }
 
+/** Why a change waits for someone else. */
+export const onlyAdmins = "Only an admin can do that, and you are not one now."
+export const needsAnAdmin = "The team needs an admin. Make someone else one first."
+
 const accessDenied = {
   member_required:
     "The Workstream Coordinator refused it: this machine is not an active member's any more.",
   admin_required: "The Workstream Coordinator refused it: only an admin can do that.",
   local_required:
     "The Workstream Coordinator refused it: only the machine that runs it can do that.",
-  last_admin: "The team needs an admin. Make someone else one first."
+  last_admin: needsAnAdmin
 } as const
 
 /** What the engineer asked of the desktop's main process (`CoordinatorMoveHost`). */
@@ -193,6 +197,22 @@ const refusals: Record<CoordinatorMoveReason, string> = {
   incomplete_transfer: "The copy did not arrive whole, so nothing was imported. Import it again."
 }
 
+/** Refusals that mean something else of this move than of joining. */
+const refusalsOf: Record<CoordinatorMove, Partial<typeof refusals>> = {
+  join: {},
+  leave: {
+    settings:
+      "Nothing changed: this machine's settings could not be saved, so it still uses the team's Coordinator. Try again.",
+    invalid_input: "Nothing changed: Kunkodo could not ask for it. Try again."
+  },
+  list: { invalid_input: refusals.unavailable },
+  import: {
+    settings: "Nothing was imported: this machine's settings could not be read. Try again.",
+    invalid_input:
+      "Nothing was imported: Kunkodo could not ask for this workstream. Read this machine's workstreams again, then import it."
+  }
+}
+
 const unconfirmed: Record<CoordinatorMove, string> = {
   join: "No answer came that Kunkodo could read, so it is not known whether this machine was enrolled. Take the code as used: ask for a new one, and have an admin revoke any machine this attempt left behind.",
   leave:
@@ -218,7 +238,7 @@ export const moveProblem = (
         return `The team's library already has another workflow named “${workflowName}”. Nothing was imported.`
       if (workflowName !== undefined && reason === "workflow_version_conflict")
         return `The team's library has other content for that version of “${workflowName}”. Nothing was imported.`
-      return refusals[reason]
+      return refusalsOf[move][reason] ?? refusals[reason]
     }
   }
 }

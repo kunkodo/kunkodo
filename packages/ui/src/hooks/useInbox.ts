@@ -8,6 +8,7 @@ import {
   type EntryRow,
   type MachineRow
 } from "@kunkodo/client"
+import type { SessionId } from "@kunkodo/protocol"
 import { useLiveQuery } from "@tanstack/react-db"
 import { useMemo } from "react"
 import { useApp, useStore } from "../AppContext.tsx"
@@ -111,6 +112,8 @@ export function useInbox() {
     decisionCount: localDecisions.length,
     entryStatus,
     ready,
-    stale
+    stale,
+    /** Whether the session is on a machine of the engineer's: the inbox has no other's. */
+    owns: (sessionId: SessionId) => local.has(sessionId)
   }
 }

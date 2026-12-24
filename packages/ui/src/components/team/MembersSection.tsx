@@ -2,7 +2,14 @@ import type { TeamActionState, TeamSubmission } from "@kunkodo/client"
 import type { Invitation, Machine, MachineId, Member, TeamIdentity } from "@kunkodo/protocol"
 import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react"
 import { useFocusFallback } from "../../hooks/useFocusFallback.ts"
-import { isOpen, isTeamActionUnderWay, teamActionName, teamRecordShows } from "../../lib/team.ts"
+import {
+  isOpen,
+  isTeamActionUnderWay,
+  needsAnAdmin,
+  onlyAdmins,
+  teamActionName,
+  teamRecordShows
+} from "../../lib/team.ts"
 import { Button } from "../ui/button.tsx"
 import { Badge } from "../workstream/DecisionParts.tsx"
 import { InviteForm, type InviteFormProps } from "./InviteForm.tsx"
@@ -48,12 +55,15 @@ const slotOf = (action: Pick<RosterAction, "method" | "input">): string =>
 function Confirm({
   label,
   action,
+  unavailable,
   onConfirm,
   onCancel,
   children
 }: {
   readonly label: string
   readonly action: string
+  /** Why it cannot be done now. */
+  readonly unavailable: string | undefined
   readonly onConfirm: () => void
   readonly onCancel: () => void
   readonly children: ReactNode
@@ -75,7 +85,15 @@ function Confirm({
     >
       <p>{children}</p>
       <div className="flex gap-2">
-        <Button type="button" size="xs" variant="destructive" onClick={onConfirm}>
+        <Button
+          type="button"
+          size="xs"
+          variant="destructive"
+          disabled={unavailable !== undefined}
+          focusableWhenDisabled
+          title={unavailable}
+          onClick={onConfirm}
+        >
           {action}
         </Button>
         <Button type="button" size="xs" variant="outline" onClick={onCancel}>
@@ -138,6 +156,13 @@ export function MembersSection({
         ? "you"
         : names.member(memberId)?.name
 
+  /** Why the engineer can no longer make a change they asked for: their role, or who is left. */
+  const forbidden = ({ method, input }: RosterAction): string | undefined => {
+    if (!admin) return onlyAdmins
+    const removesAdmin =
+      method === "RevokeMember" || (method === "ChangeMemberRole" && input.role === "member")
+    return removesAdmin && input.memberId === onlyAdmin ? needsAnAdmin : undefined
+  }
   const line = (action: RosterAction) => (
     <TeamActionLine
       key={slotOf(action)}
@@ -145,6 +170,7 @@ export function MembersSection({
       name={teamActionName(action, names)}
       shown={teamRecordShows(action, names, self?.memberId, now)}
       unavailable={unavailable}
+      forbidden={forbidden(action)}
       onRetry={(key) => void onRetry(key)}
       onDismiss={onDismiss}
     />
@@ -171,6 +197,7 @@ export function MembersSection({
     // Not known to be saved: Retry sends it, not a second change.
     const busy = isTeamActionUnderWay(latest) || latest?.status === "sent-but-unconfirmed"
     const send = () => {
+      if (unavailable !== undefined) return
       setAsked(undefined)
       onAction(submission)
     }
@@ -196,6 +223,7 @@ export function MembersSection({
             <Confirm
               label={label}
               action={confirm}
+              unavailable={unavailable}
               onConfirm={send}
               onCancel={() => {
                 setAsked(undefined)
@@ -274,7 +302,7 @@ export function MembersSection({
             ...(you
               ? {
                   question:
-                    "You are an admin no more: only another admin can make you one again. Codes you made for people stop working.",
+                    "You stop being an admin: only another admin can make you one again. Codes you made for people stop working.",
                   confirm: "Make me a member"
                 }
               : {})
@@ -369,6 +397,9 @@ export function MembersSection({
 
   const memberRows = active.map(memberRow)
   const invitationRows = open.map(invitationRow)
+  // A question whose control went, as with the engineer's role, is not asked
+  // again should the control come back.
+  if (asked !== undefined && !shown.has(asked)) setAsked(undefined)
   // Changes of what has no row any more, such as a machine revoked meanwhile.
   const elsewhere = changes.filter((action) => !shown.has(slotOf(action)))
   return (

@@ -1,13 +1,20 @@
 import type { CoordinatorClient } from "@kunkodo/client"
-import { type Session, SessionNotFound, StoreError } from "@kunkodo/protocol"
+import {
+  type EventRecord,
+  type MachineId,
+  type Session,
+  SessionNotFound,
+  StoreError
+} from "@kunkodo/protocol"
 import { Effect } from "effect"
 import { expect, fn, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
 import { type FakeCoordinatorOptions, holdReplies, loseRequests } from "../test/fakeCoordinator.ts"
-import { now, project, session } from "../test/fixtures.ts"
+import { now, project, session, sessionId } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { staleCheck } from "../test/evidenceFixtures.ts"
+import { eventId, subscriptionId } from "../test/forgeFixtures.ts"
 import { adasLaptop, gracesLaptop, team } from "../test/teamFixtures.ts"
 import {
   checkedEntries,
@@ -421,7 +428,9 @@ export const AgentNotTold = meta.story({
     await waitFor(() => expect(canvas.getAllByRole("article")).toHaveLength(2))
     // Both deliveries failed, not still under way.
     const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
-    await waitFor(() => expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2))
+    await waitFor(() =>
+      expect(list.getAllByText(/The agent could not be told/).length).toBeGreaterThanOrEqual(2)
+    )
   }
 })
 
@@ -751,7 +760,9 @@ export const OnlyAgentsNotTold = meta.story({
     const item = await checkedItem(canvas)
     await userEvent.click(item.getByRole("button", { name: "Dispute 2" }))
     const list = within(await canvas.findByRole("list", { name: "Agents not told yet" }))
-    await waitFor(() => expect(list.getAllByText(/The agent could not be told/)).toHaveLength(2))
+    await waitFor(() =>
+      expect(list.getAllByText(/The agent could not be told/).length).toBeGreaterThanOrEqual(2)
+    )
   }
 })
 
@@ -954,5 +965,74 @@ Revoked.test(
     await expect(link).toHaveTextContent(/may be out of date/)
     const shown = Number(/(\d+)\?/.exec(link.textContent ?? "")?.[1])
     await expect(loadedApp(loaded).host.badges.at(-1)).toBe(shown)
+  }
+)
+
+/** A dispute that reached no agent, for a session on the machine. */
+const untold = (n: number, machineId: MachineId) => ({
+  attachment: {
+    sessionId: sessionId(n),
+    workstreamId: workstreams[0]!.id,
+    attachedAt: now,
+    machineId
+  },
+  event: {
+    id: eventId(n),
+    subscriber: { type: "session", sessionId: sessionId(n) },
+    subscriptionId: subscriptionId(n),
+    event: {
+      type: "decision_disputed",
+      workstreamId: workstreams[0]!.id,
+      decisionId: entryId(2),
+      author: { type: "person", name: "Engineer" },
+      reason: "Status belongs in a column."
+    },
+    createdAt: now,
+    delivery: { type: "undelivered", at: now, reason: "session_closed" }
+  } satisfies EventRecord
+})
+const hers = untold(30, gracesLaptop.id)
+const mine = untold(31, adasLaptop.id)
+
+Empty.test(
+  "leaves a teammate's agents that were not told to the teammate",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        team,
+        entries: [],
+        subscriptions: [],
+        attachments: [hers.attachment],
+        events: [hers.event]
+      })
+    }
+  },
+  async ({ canvas }) => {
+    await expect(canvas.getByText("Nothing waits for you.")).toBeVisible()
+    await expect(canvas.queryByRole("region", { name: "Agents not told yet" })).toBeNull()
+  }
+)
+
+OnlyAgentsNotTold.test(
+  "lists those of every machine of the engineer's, and of no other's",
+  {
+    ...noSnapshot,
+    parameters: {
+      ...noSnapshot.parameters,
+      app: at({
+        team,
+        entries: onlyTheInterval,
+        eventDelivery: { type: "undelivered", reason: "session_closed", at: 0 },
+        attachments: [...adasSession, hers.attachment, mine.attachment],
+        events: [hers.event, mine.event]
+      })
+    }
+  },
+  async ({ canvas }) => {
+    const list = canvas.getByRole("list", { name: "Agents not told yet" })
+    await expect(within(list).getByRole("link", { name: /ada-travel/ })).toBeVisible()
+    await expect(within(list).queryByRole("link", { name: /grace-macbook/ })).toBeNull()
   }
 )

@@ -2164,3 +2164,29 @@ export const FollowingOnATeammatesWord = meta.story({
     await bar.findByText("· followed on Grace Hopper's word")
   }
 })
+
+/** A question whose tool call was cut in the copy: marked on the question, shown in its place. */
+export const TeammatesQuestionCut = meta.story({
+  ...appStory,
+  parameters: {
+    app: teammates(() =>
+      fakeChat(
+        [
+          tool({
+            name: "AskUserQuestion",
+            title: "Ask about colors",
+            questionId: question.request.id,
+            cut: 8000
+          }),
+          question
+        ],
+        { ...copied, state: "requires_action" },
+        { status: "live" }
+      )
+    )
+  },
+  async play({ canvas }) {
+    await canvas.findByText("Which color?", {}, { timeout: 5000 })
+    await canvas.findByText(/Cut in this copy: 7\.8 KB left out/)
+  }
+})
