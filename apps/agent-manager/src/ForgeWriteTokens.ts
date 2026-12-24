@@ -306,7 +306,15 @@ const make = Effect.gen(function* () {
     stored: StoredWriteToken
   ) {
     const { host } = stored
-    const { login, accountId } = yield* http.serialized(host, identify(stored, true))
+    // The turn can be long in coming, and the token removed or set again by then.
+    const found = yield* http.serialized(
+      host,
+      Effect.suspend(() =>
+        tokens.get(host) === stored ? identify(stored, true) : Effect.undefined
+      )
+    )
+    if (found === undefined) return
+    const { login, accountId } = found
     yield* lock.withPermits(1)(
       Effect.suspend(() =>
         tokens.get(host) === stored
@@ -316,14 +324,25 @@ const make = Effect.gen(function* () {
     )
   })
 
+  // Another token for the host is another object.
+  const refusedTokens = new WeakSet<StoredWriteToken>()
+  const giveUp = (stored: StoredWriteToken) =>
+    Effect.sync(() => {
+      refusedTokens.add(stored)
+      return undefined
+    })
+
   /**
    * Finds out the ids that the tokens lack. Answers with when to ask again for
    * one that could not be had now: when the provider's rate limit ends, or 0 for
    * as soon as is reasonable; none when nothing is left to ask. A token that is
-   * refused is not asked about again: it writes as no one.
+   * refused is not asked about again, for as long as it is kept: it writes as no
+   * one.
    */
   const discover = Effect.fn("ForgeWriteTokens.discover")(function* () {
-    const lacking = [...tokens.values()].filter(({ accountId }) => accountId === undefined)
+    const lacking = [...tokens.values()].filter(
+      (stored) => stored.accountId === undefined && !refusedTokens.has(stored)
+    )
     const again = yield* Effect.forEach(
       lacking,
       (stored) =>
@@ -331,9 +350,11 @@ const make = Effect.gen(function* () {
           Effect.as(undefined),
           Effect.catchTags({
             ForgeTokenRejected: ({ problem }) =>
-              Effect.succeed(problem === "refused" ? undefined : 0),
+              problem === "refused" ? giveUp(stored) : Effect.succeed(0),
             ForgeWriteRefused: ({ status, limitedUntil }) =>
-              Effect.succeed(limitedUntil ?? (status === 401 || status === 403 ? undefined : 0)),
+              limitedUntil === undefined && (status === 401 || status === 403)
+                ? giveUp(stored)
+                : Effect.succeed(limitedUntil ?? 0),
             StoreError: () => Effect.succeed(0)
           })
         ),

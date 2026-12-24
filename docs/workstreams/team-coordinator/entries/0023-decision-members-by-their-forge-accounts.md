@@ -37,8 +37,9 @@ member, where 0007 leaves it open:
   that very token. A provider that limits requests is asked again when its limit
   ends, whatever status it says so with (GitHub also uses 403), and the other
   hosts do not wait for it. The question waits its turn at the host behind the
-  writes there and goes by the same limit, which a later answer never shortens.
-  A token that is refused is left out.
+  writes there, is not asked if the token was removed by then, and goes by the
+  same limit, which a later answer never shortens. A token that is refused is
+  left out, and not asked about again until the next start.
 - **Each report is the whole,** and only ever of the accounts kept on disk as it
   is made. An account found out is a change like any other, with a report of its
   own. A report replaces all that the machine reported before, an empty one too,

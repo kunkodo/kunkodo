@@ -423,3 +423,89 @@ it.effect("asks for an account in the host's turn, and by the limit that a write
     assert.deepStrictEqual(paths, ["/write"])
   }).pipe(Effect.provide(NodeServices.layer))
 )
+
+it.effect("asks nothing with a token that was removed while it waited its turn", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    yield* writePrivateFile(dir, forgeWriteTokensFile, savedGithub)
+    const { coordinator } = yield* reported()
+    let asked = 0
+    const written = Promise.withResolvers<void>()
+    const http = ForgeWriteHttp.layer.pipe(
+      Layer.provide(
+        Layer.succeed(ForgeWriteFetch, async () => {
+          asked += 1
+          return new Response(null, { status: 429, headers: { "retry-after": "7200" } })
+        })
+      )
+    )
+    // Another write has the host's turn before the token is asked about.
+    const writing = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const { serialized } = yield* ForgeWriteHttp
+        yield* serialized(
+          "github.com",
+          Effect.promise(() => written.promise)
+        ).pipe(Effect.forkScoped({ startImmediately: true }))
+      })
+    )
+    yield* Effect.gen(function* () {
+      const tokens = yield* ForgeWriteTokens
+      yield* quiet
+      yield* tokens.remove({ provider: "github", host: "github.com" })
+      written.resolve()
+      yield* quiet
+      yield* TestClock.adjust("1 minute")
+      yield* quiet
+      assert.strictEqual(asked, 0)
+    }).pipe(
+      Effect.provide(
+        ForgeAccountReports.pipe(
+          Layer.provideMerge(ForgeWriteTokens.layer),
+          Layer.provideMerge(writing),
+          Layer.provideMerge(http),
+          Layer.provideMerge(storesAt(dir)),
+          Layer.provide(coordinator)
+        )
+      ),
+      Effect.scoped
+    )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
+
+it.effect("asks about a refused token once, however often another host is asked", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const saved = [github, gitea].map(({ provider, host, login }) => ({
+      provider,
+      host,
+      login,
+      token: writeSecret
+    }))
+    yield* writePrivateFile(
+      dir,
+      forgeWriteTokensFile,
+      JSON.stringify({ version: 1, tokens: saved })
+    )
+    const { coordinator } = yield* reported()
+    const asked = { "api.github.com": 0, "git.example.test": 0 }
+    yield* Effect.gen(function* () {
+      yield* quiet
+      for (let n = 0; n < 5; n++) {
+        yield* TestClock.adjust("30 seconds")
+        yield* quiet
+      }
+      assert.strictEqual(asked["api.github.com"], 1)
+      assert.isAtLeast(asked["git.example.test"], 4)
+    }).pipe(
+      Effect.provide(
+        writes(async (input) => {
+          const host = new URL(new Request(input).url).hostname as keyof typeof asked
+          asked[host] += 1
+          return new Response(null, { status: host === "api.github.com" ? 401 : 500 })
+        }).pipe(Layer.provideMerge(storesAt(dir)), Layer.provide(coordinator))
+      ),
+      Effect.scoped
+    )
+  }).pipe(Effect.provide(NodeServices.layer))
+)
