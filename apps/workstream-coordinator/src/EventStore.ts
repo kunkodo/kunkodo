@@ -204,15 +204,15 @@ export class EventStore extends Context.Service<
      * start the version in the library. The enablement's live subscription
      * becomes the version's; one of another workstream ends as moved. Only
      * from the revision expected: a change that comes late changes nothing.
-     * Refused while another machine has the workflow enabled for the
-     * workstream; one of the same machine's, or of a revoked one, is disabled
-     * in its place (team-coordinator 0024).
+     * Refused while another enablement of the workflow follows the workstream,
+     * unless it is the one that this `replaces` (team-coordinator 0024).
      */
     subscribeWorkflow(
       from: ManagerWrite,
       input: EnablementChange & {
         readonly version: number
         readonly workstreamId: WorkstreamId
+        readonly replaces?: EnablementId | undefined
         readonly createdBy: WriteAuthor
       }
     ): Effect.Effect<
@@ -225,7 +225,7 @@ export class EventStore extends Context.Service<
     >
     /**
      * Ends what the enabled workflow follows, from the revision expected; for
-     * good, when it was disabled.
+     * good, when it was disabled. Its events still pending are settled with it.
      */
     endWorkflowSubscription(
       from: ManagerWrite,
@@ -477,38 +477,53 @@ export class EventStore extends Context.Service<
       })
 
       /**
-       * Makes room for the machine's enablement of the workflow in the
-       * workstream: one at a time follows it, so that an event runs the
-       * workflow once (team-coordinator 0007, 0024). Another machine's has it,
-       * for as long as that machine is enrolled. One of the same machine's is
-       * what an Agent Manager left whose database was made anew: an Agent
-       * Manager enables a workflow for a workstream once, ends what it disabled
-       * before it enables again, and never follows for one it has disabled.
+       * Refuses to have two enablements of a workflow follow a workstream: one
+       * event would run it twice (team-coordinator 0007, 0024). The one there
+       * gives way only to a call that names it, and only if it is of the same
+       * machine, or of one that was revoked. So no call that comes late, or from
+       * an Agent Manager that does not know of this, takes a place.
        */
       const takeWorkflow = Effect.fnUntraced(function* (
         machine: OwningMachine,
-        workflowId: WorkflowId,
-        workstreamId: WorkstreamId,
+        {
+          workflowId,
+          workstreamId,
+          replaces
+        }: {
+          readonly workflowId: WorkflowId
+          readonly workstreamId: WorkstreamId
+          readonly replaces?: EnablementId | undefined
+        },
         now: number
       ) {
         for (const { row, enablementId } of yield* rows.findLiveOfWorkflow(
           workstreamId,
           workflowId
         )) {
-          const found = yield* findEnablement(enablementId)
-          if (Option.isNone(found))
-            return yield* Effect.die(new Error("An enablement that follows is not kept"))
-          const held = found.value
-          const holder = Option.getOrUndefined(yield* team.ownerOf(held.machine))
-          if (held.machine !== machine && holder !== undefined)
-            return yield* new WorkflowAlreadyEnabled({ workflowId, workstreamId, holder })
+          const held = Option.getOrUndefined(yield* findEnablement(enablementId))
+          const owner =
+            held === undefined
+              ? undefined
+              : Option.getOrUndefined(yield* team.ownerOf(held.machine))
+          if (held === undefined || owner === undefined)
+            return yield* Effect.die(new Error("An enablement that follows has no machine"))
+          const replaceable = held.machine === machine || !owner.active
+          if (!replaceable || replaces !== enablementId) {
+            return yield* new WorkflowAlreadyEnabled({
+              workflowId,
+              workstreamId,
+              enablementId,
+              holder: owner.holder,
+              replaceable
+            })
+          }
           yield* saveEnablement({
             ...held,
             revision: held.revision + 1,
             kinds: [],
             disabledAt: now
           })
-          yield* rows.end(row, "workflow_disabled", now)
+          yield* rows.endWorkflow(enablementId, row, "workflow_disabled", now)
         }
       })
 
@@ -517,6 +532,7 @@ export class EventStore extends Context.Service<
         input: EnablementChange & {
           readonly version: number
           readonly workstreamId: WorkstreamId
+          readonly replaces?: EnablementId | undefined
           readonly createdBy: WriteAuthor
         }
       ) =>
@@ -552,7 +568,7 @@ export class EventStore extends Context.Service<
               return { ...live, revision: enablement.revision }
             }
             const now = yield* Clock.currentTimeMillis
-            if (!stays) yield* takeWorkflow(from.machine, workflowId, workstreamId, now)
+            if (!stays) yield* takeWorkflow(from.machine, input, now)
             const revision = enablement.revision + 1
             // A kind it goes on following is followed since it was; any other,
             // and every kind in another workstream, since now.
@@ -577,7 +593,8 @@ export class EventStore extends Context.Service<
             if (live !== undefined && stays) {
               return { ...(yield* rows.moveToVersion(live, subscriber, target, now)), revision }
             }
-            if (live !== undefined) yield* rows.end(live, "workflow_moved", now)
+            if (live !== undefined)
+              yield* rows.endWorkflow(enablementId, live, "workflow_moved", now)
             return {
               ...(yield* rows.follow(
                 subscriber,
@@ -617,9 +634,8 @@ export class EventStore extends Context.Service<
               disabledAt: reason === "workflow_disabled" ? now : null
             })
             const live = yield* rows.findLiveOfEnablement(enablementId)
-            return live === undefined
-              ? { revision, subscription: null, cursor: null }
-              : { revision, ...(yield* rows.end(live, reason, now)) }
+            const ended = yield* rows.endWorkflow(enablementId, live, reason, now)
+            return { revision, ...(ended ?? { subscription: null, cursor: null }) }
           })
         ).pipe(Effect.catchTags(storeFailures("EventStore.EndWorkflowSubscription")))
 
@@ -867,7 +883,7 @@ export class EventStore extends Context.Service<
           : yield* team.ownerOf(enablement.value.machine)
         return Option.isNone(owner)
           ? first
-          : (members.find(({ id }) => id === owner.value.member.id) ?? first)
+          : (members.find(({ id }) => id === owner.value.holder.member.id) ?? first)
       })
 
       const refreshForgeItem = (input: ForgeReading) =>

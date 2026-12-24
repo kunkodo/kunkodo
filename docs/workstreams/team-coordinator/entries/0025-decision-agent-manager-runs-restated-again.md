@@ -42,10 +42,8 @@ nothing.
   pending the engineer sees the desired setting and a sync indication. The Agent
   Manager serializes changes and reuses the key of a pending operation across
   retries and restarts. A disable stops local triggers at once and takes the
-  place of any outstanding operation, and enabling the workflow again waits at
-  the Coordinator until that is confirmed (0024). Only the engineer's version
-  choice changes the pin. A decline suppresses offers through the declined
-  version.
+  place of any outstanding operation (0024). Only the engineer's version choice
+  changes the pin. A decline suppresses offers through the declined version.
 - **Read a pending event against the confirmed enablement.** If the same
   workstream still follows the event's kind, the run takes the version enabled
   at the time it is started. Otherwise report the event undelivered. A run

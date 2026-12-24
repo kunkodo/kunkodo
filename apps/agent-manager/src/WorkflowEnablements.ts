@@ -301,13 +301,23 @@ const make = Effect.gen(function* () {
         save({ ...row, value: { ...value, syncing: false, syncError } }).pipe(
           Effect.as(Option.none())
         )
+      const follow = (client: ManagerClient, replaces?: EnablementId) =>
+        client.SubscribeWorkflow({
+          ...fields,
+          version: value.version,
+          workstreamId: value.workstreamId,
+          ...(replaces === undefined ? {} : { replaces })
+        })
       const change = (client: ManagerClient) =>
         following
-          ? client.SubscribeWorkflow({
-              ...fields,
-              version: value.version,
-              workstreamId: value.workstreamId
-            })
+          ? follow(client).pipe(
+              // This Agent Manager enables a workflow for a workstream once. So
+              // another of this machine's is one it disabled, or one that was
+              // left when its database was made anew.
+              Effect.catchTag("WorkflowAlreadyEnabled", (error) =>
+                error.replaceable ? follow(client, error.enablementId) : Effect.fail(error)
+              )
+            )
           : client.EndWorkflowSubscription({
               ...fields,
               reason: value.enabled ? "workflow_moved" : "workflow_disabled"
@@ -367,36 +377,15 @@ const make = Effect.gen(function* () {
     Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
   )
 
-  /**
-   * Whether the workflow was enabled for the workstream before and the
-   * Coordinator has still to say that this ended. The new enablement waits for
-   * that: a late call for the old one could take its place there, where it is
-   * refused once the end is known (team-coordinator 0024).
-   */
-  const ending = Effect.fnUntraced(function* ({ workflowId, workstreamId }: WorkflowEnablement) {
-    return (yield* all(true)).some(
-      ({ value }) =>
-        !value.enabled && value.workflowId === workflowId && value.workstreamId === workstreamId
-    )
-  })
-
   const sync = Effect.fn("WorkflowEnablements.sync")(
     function* () {
       let retry = false
-      // What ends goes first, so that what waits for it need not wait longer.
-      const due = (yield* all(true)).toSorted(
-        (a, b) => Number(a.value.enabled) - Number(b.value.enabled)
-      )
-      for (const row of due) {
+      for (const row of yield* all(true)) {
         yield* lock
           .withPermit(
             Effect.gen(function* () {
               const current = yield* get(row.value.id)
               if (current.value.syncing) {
-                if (current.value.enabled && (yield* ending(current.value))) {
-                  retry = true
-                  return
-                }
                 yield* confirm(current)
                 retry ||= (yield* get(row.value.id)).value.syncing
               }

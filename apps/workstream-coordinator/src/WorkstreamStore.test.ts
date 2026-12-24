@@ -1283,6 +1283,7 @@ for (const [name, client] of dialects) {
         const own = yield* events.subscribeWorkflow(managed(newKey()), {
           ...followed,
           enablementId: byHand,
+          replaces: followed.enablementId,
           expectedRevision: 0,
           version: 1,
           workstreamId: workstream.id,

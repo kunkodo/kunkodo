@@ -30,16 +30,16 @@ links:
 
 How an enabled workflow follows its workstream and gets its events, where
 workflows 0004 leaves it open. This restates workflows 0009 for a Coordinator
-that several machines share. What is new is in the next three points and in the
+that several machines share. What is new is in the first six points and in the
 last two: an enablement is its machine's, one at a time follows a workstream for
-a workflow, an orphan gives way, and a teammate's comment starts a run.
+a workflow, an orphan can be replaced, and a teammate's comment starts a run.
 
 - **An enablement belongs to its machine** (0017), and to its workflow, for
   good. Any other is refused with `EnablementMismatch`. The Agent Manager's name
   for itself is recorded and nothing goes by it, so an Agent Manager under a new
   name still writes for the enablements that it kept.
 - **One enablement of a workflow follows a workstream at a time** (0007). A
-  second machine's `SubscribeWorkflow` is refused in its transaction with
+  second one's `SubscribeWorkflow` is refused in its transaction with
   `WorkflowAlreadyEnabled`, which names the member who holds it and the
   machine's label. It is refused also when an enablement comes back to a version
   that events start and another machine took the workflow meanwhile. The Agent
@@ -51,23 +51,35 @@ a workflow, an orphan gives way, and a teammate's comment starts a run.
     and the turn are each on one.
   - **An enablement that follows nothing holds nothing.** Two that followed one
     workstream before this rule go on until one ends.
-- **An enablement nobody can run gives way.** A new one of the same machine
-  takes the place of the one that machine had. An Agent Manager enables a
-  workflow once for a workstream, so the older one was left by an Agent Manager
-  whose database was made anew. So does one of a machine that was revoked, or
-  whose member was, to any machine. The older one is disabled for good in the
-  same transaction, its subscription ended as `workflow_disabled`. A machine
-  that is only off, or whose Agent Manager lost its database and has not enabled
-  the workflow again, still holds it. Its member enables and disables it there,
-  or an admin revokes the machine.
-- **What was disabled never takes a place.** Once the engineer disables a
-  workflow, its enablement only ends. A subscription whose answer was lost is
-  not asked for again: had it been made, the end is refused with its revision
-  and sent again from there. And a new enablement of the same workflow and
-  workstream is told to the Coordinator only after the end of the old one is
-  confirmed. From then on a late call for the old one is refused with
-  `EnablementDisabled`. An end refused because the enablement is another
-  machine's by now is over too: there is nothing of it here to end.
+- **The Coordinator never puts one in the place of another by itself.** The
+  refusal holds whoever asks, for the same machine too. It names the enablement
+  that is there and says whether the caller may replace it (`replaceable`): it
+  is of the caller's machine, or of a machine that was revoked or whose member
+  was. A call that names that very one (`replaces`) then disables it for good in
+  the same transaction, its subscription ended as `workflow_disabled`. If
+  another one is there by then, or the named one is a teammate's, the call is
+  refused like any other. So no call that comes late takes a place, whichever
+  Agent Manager sent it.
+- **The Agent Manager names what it may replace.** It enables a workflow for a
+  workstream once. So another one of its machine is one that it disabled, whose
+  end the Coordinator is still to be told, or was left by an Agent Manager whose
+  database was made anew. It sends the call again with the name it was given. A
+  machine that is only off, or whose Agent Manager lost its database and has not
+  enabled the workflow again, still holds it for everyone else. Its member
+  enables and disables it there, or an admin revokes the machine.
+- **What was disabled only ends.** The Agent Manager does not ask again for a
+  subscription whose answer was lost once the engineer has disabled it. Had it
+  been made, the end is refused with its revision and sent again from there. An
+  end refused because the enablement is another machine's by now is over too:
+  there is nothing of it here to end.
+- **An end settles what waits.** In the transaction that ends a workflow's
+  subscription, or puts another enablement in its place, every event still
+  pending for the enablement becomes undelivered for the same reason,
+  `workflow_disabled` or `workflow_moved`. The Agent Manager's reader may never
+  come by them: its cursor starts at a subscription that was confirmed to it,
+  and one that it never heard of can be from before that. An event whose run was
+  started just before the end, and whose delivery was not reported yet, is
+  recorded as undelivered too, though its run goes on.
 - **The subscriber** is
   `{ type: "workflow", managerId, enablementId, workflowId, version }`. The
   Agent Manager mints the enablement's id and names itself by an id of its own
@@ -157,7 +169,8 @@ a workflow, an orphan gives way, and a teammate's comment starts a run.
   reader that gives a `managerId`, and only its machine's (0018). Records kept
   from before name only their session, and read as its. An Agent Manager from
   before 0.11.0 does not know `WorkflowAlreadyEnabled`: its enablement stays
-  waiting to be confirmed, and starts nothing. It takes any `engineer` comment
+  waiting to be confirmed, and starts nothing. It names none to replace, so an
+  orphan stands in its way until it is updated. It takes any `engineer` comment
   for its own, a teammate's too.
 - **Delivery** is reported with `ReportWorkflowEventDelivery`: `delivered` once
   a run is durably started, or `undelivered` as `workflow_disabled`,
@@ -182,12 +195,18 @@ a workflow, an orphan gives way, and a teammate's comment starts a run.
 - **The refusal answered by the app's call to enable.** The enablement has to be
   on the Agent Manager's disk before the Coordinator is asked, since an answer
   can be lost. The refusal would then have two ways to arrive.
-- **The same machine's older enablement refused too.** After an Agent Manager
-  lost its database, the engineer could not enable the workflow again, and
-  nothing in the app would show what stands in the way.
-- **Finding out about a lost subscription before ending it,** as the Agent
-  Manager did. It asked for the subscription again, for an enablement that the
-  engineer had disabled, and that took the place of the new one.
+- **The same machine's new enablement replacing the older one unasked,** as this
+  entry first had it. An older Agent Manager asks again for the subscription of
+  an enablement that it disabled. That took the place of the new one, which
+  stayed enabled on the machine and followed nothing.
+- **Only an order kept by the Agent Manager:** the new one asked for after the
+  old one's end is confirmed. It does nothing for an older Agent Manager.
+- **The same machine's older one never replaced.** After an Agent Manager lost
+  its database, the engineer could not enable the workflow again, and nothing in
+  the app would show what stands in the way.
+- **The reader going back for events that an ended subscription left.** The
+  Agent Manager would have to learn where a subscription began that it only
+  wants to end, and read all from there to report each event undelivered.
 - **The Coordinator choosing by which enablement is newer.** Ids begin with the
   machine's time. After its clock was set back, a new enablement would lose to
   an orphan.

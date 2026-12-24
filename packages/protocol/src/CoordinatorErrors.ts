@@ -237,10 +237,12 @@ export class EnablementMismatch extends Schema.TaggedError<
 }) {}
 
 /**
- * The workflow is enabled for that workstream already, on another machine, and
- * one event would run it on both (team-coordinator 0007). `holder` is the
- * member who enabled it there and the machine's label, which the Coordinator's
- * own machine has none of. Nothing was written.
+ * Another enablement of the workflow follows that workstream, and one event
+ * would run it twice (team-coordinator 0007). `enablementId` is that one, and
+ * `holder` the member who enabled it and the machine's label, which the
+ * Coordinator's own machine has none of. `replaceable` says that the caller may
+ * put its own in the place of it, by naming it (`replaces`): it is of the
+ * caller's machine, or of one that was revoked. Nothing was written.
  */
 export class WorkflowAlreadyEnabled extends Schema.TaggedError<
   WorkflowAlreadyEnabled,
@@ -248,7 +250,9 @@ export class WorkflowAlreadyEnabled extends Schema.TaggedError<
 >()("WorkflowAlreadyEnabled", {
   workflowId: WorkflowId,
   workstreamId: WorkstreamId,
-  holder: Schema.Struct({ member: NamedMember, machine: Schema.optionalKey(AgentName) })
+  enablementId: EnablementId,
+  holder: Schema.Struct({ member: NamedMember, machine: Schema.optionalKey(AgentName) }),
+  replaceable: Schema.Boolean
 }) {}
 
 /**

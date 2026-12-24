@@ -32,6 +32,7 @@ import { Effect, Option, Schema } from "effect"
 import { type SqlClient, SqlSchema } from "effect/sql"
 import type { makeAppendChange } from "./ChangeLog.ts"
 import type { IdGenerator } from "./IdGenerator.ts"
+import { readableRows } from "./StoreFailure.ts"
 
 /** A target this version knows: the only ones it ever writes. */
 export type KnownTarget = Exclude<SubscriptionTarget, { readonly type: "unknown" }>
@@ -299,6 +300,17 @@ export const makeEventRows = (
     Request: Schema.String,
     Result: EventRow,
     execute: (id) => sql`SELECT record_json AS record, cursor FROM events WHERE id = ${id}`
+  })
+
+  /** Unread, as `findLiveOfSubscriber`. */
+  const findPendingOf = SqlSchema.findAll({
+    Request: Schema.String,
+    Result: Schema.Unknown,
+    execute: (subscriber) => sql`
+      SELECT id, record_json AS record, cursor FROM events
+      WHERE subscriber_key = ${subscriber} AND delivery = 'pending'
+      ORDER BY created_cursor
+    `
   })
 
   const insertEvent = SqlSchema.void({
@@ -711,6 +723,23 @@ export const makeEventRows = (
   })
 
   /**
+   * Ends what an enabled workflow follows, and with it what waits for it: the
+   * events still pending are undelivered for the same reason. Its Agent Manager
+   * need not come by them for that, and may never (team-coordinator 0024).
+   */
+  const endWorkflow = Effect.fnUntraced(function* (
+    enablementId: EnablementId,
+    live: SubscriptionRow | undefined,
+    reason: WorkflowSubscriptionEndReason,
+    now: number
+  ) {
+    const pending = yield* findPendingOf(enablementKey(enablementId))
+    for (const row of yield* readableRows("EventRecord", EventRow)(pending))
+      yield* setDelivery(row, { type: "undelivered", at: now, reason }, now)
+    return live === undefined ? undefined : yield* end(live, reason, now)
+  })
+
+  /**
    * Keeps a reading of a forge item as its next version. Its metadata is
    * logged only when it differs from the last but for when it was read: the
    * log is not a record of polls.
@@ -779,6 +808,7 @@ export const makeEventRows = (
     moveToVersion,
     end,
     endAllOf,
+    endWorkflow,
     recordEvent,
     notify,
     setDelivery,

@@ -105,8 +105,9 @@ Recorded as the epic goes, for the operator's review at the end:
   its write tokens' accounts, whole; trust and the member are settled as an
   event is recorded; a library version has its member.
 - **Workflow subscriptions and events, restated** (0024): an enablement is its
-  machine's; one machine at a time has a workflow enabled for a workstream, and
-  an orphan gives way. Supersedes workflows 0009.
+  machine's; one at a time has a workflow follow a workstream, and gives way
+  only to a call that names it; an end settles its pending events. Supersedes
+  workflows 0009.
 - **The Agent Manager's runs, restated again** (0025): only the enabler's own
   comments start no run. Supersedes 0019.
 

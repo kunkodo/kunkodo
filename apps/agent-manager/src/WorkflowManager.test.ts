@@ -9,7 +9,7 @@ import {
   type AgentEvent,
   type AgentKind,
   ChangeLogId,
-  type EnablementId,
+  EnablementId,
   EnablementMismatch,
   EnablementRevisionConflict,
   type EventEnvelope,
@@ -616,7 +616,9 @@ it.live("says who has a workflow enabled that the Coordinator refuses to enable 
                 new WorkflowAlreadyEnabled({
                   workflowId,
                   workstreamId,
-                  holder: { member: grace, machine: "Laptop" }
+                  enablementId: EnablementId.make("01a29e15-8a35-7399-a92d-bd877c493739"),
+                  holder: { member: grace, machine: "Laptop" },
+                  replaceable: false
                 })
               )
             : Effect.succeed({
@@ -789,7 +791,7 @@ it.live("ends a run that was reserved with more than this Agent Manager knows", 
 
 /** A real Coordinator with two workstreams, and a workflow that a dispute in one starts. */
 const twoWorkstreams = Effect.gen(function* () {
-  const { client, handlers, store } = yield* realCoordinator
+  const { client, handlers, store, sql } = yield* realCoordinator
   const session = { id: authorId, turn: 1 }
   const { workstream: first } = yield* client.CreateSessionWorkstream({
     sessionId: authorId,
@@ -833,8 +835,69 @@ const twoWorkstreams = Effect.gen(function* () {
     )
     yield* add({ type: "review", verdict: "dispute", targets: [entry.id], text: "" }, "review")
   })
-  return { client, handlers, first, second, workflow, dispute }
+  /** Has an enablement follow the first workstream, as a call for it does whenever it arrives. */
+  const follow = (
+    managerId: ManagerId,
+    enablementId: EnablementId,
+    expectedRevision: number,
+    key: string
+  ) =>
+    client.SubscribeWorkflow({
+      managerId,
+      enablementId,
+      workflowId: workflow.id,
+      version: 1,
+      workstreamId: first.id,
+      expectedRevision,
+      idempotencyKey: key
+    })
+  return { client, handlers, first, second, workflow, dispute, follow, sql }
 })
+
+it.live("leaves no event waiting for a workflow disabled before it was known to follow", () =>
+  Effect.gen(function* () {
+    const dir = yield* tempDataDir
+    const real = yield* twoWorkstreams
+    const { SubscribeWorkflow } = real.client
+    const made = yield* Deferred.make<void>()
+    let first: EnablementId | undefined
+    const coordinator = fakeCoordinator(undefined, {
+      ...real.handlers,
+      // The first is made once, and its answer never comes.
+      SubscribeWorkflow: (input) =>
+        Effect.gen(function* () {
+          first ??= input.enablementId
+          if (input.enablementId !== first) return yield* SubscribeWorkflow(input)
+          if (!(yield* Deferred.isDone(made))) {
+            yield* SubscribeWorkflow(input)
+            yield* Deferred.succeed(made, undefined)
+          }
+          return yield* new StoreError({ message: "The answer was lost." })
+        })
+    })
+    yield* Effect.gen(function* () {
+      const workflows = yield* WorkflowManager
+      const { id: projectId } = yield* seedProject()
+      const enable = (idempotencyKey: string) =>
+        workflows.enable({
+          projectId,
+          workstreamId: real.first.id,
+          workflowId: real.workflow.id,
+          version: 1,
+          idempotencyKey
+        })
+      const old = yield* enable("old")
+      yield* Deferred.await(made)
+      yield* real.dispute(real.first.id)
+      yield* workflows.disable(old.id)
+      const renewed = yield* enable("renewed")
+      yield* settledIn(workflows, old.id)
+      assert.isTrue((yield* settledIn(workflows, renewed.id))?.enabled)
+      const deliveries = yield* real.sql`SELECT delivery FROM events`
+      assert.deepStrictEqual(deliveries, [{ delivery: "undelivered" }])
+    }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
+  }).pipe(Effect.provide(NodeServices.layer))
+)
 
 for (const [what, answer] of [
   ["whose calls were lost", undefined],
@@ -884,36 +947,28 @@ for (const [what, answer] of [
         yield* callOf(old.id)
         yield* workflows.disable(old.id)
         const renewed = yield* enable("renewed")
-        if (answer === undefined) {
-          // Twice: the calls of a whole round, with the new one's among them if any.
-          yield* callOf(old.id)
-          yield* callOf(old.id)
-          cutting = false
-        }
-        assert.isFalse((yield* settledIn(workflows, old.id))?.enabled)
+        // It need not wait for the end of the old one.
         assert.isTrue((yield* settledIn(workflows, renewed.id))?.enabled)
 
-        // The Coordinator has the new one, and takes no late call for the old.
+        // A late call for the old one, as an older Agent Manager makes for one it
+        // disabled, takes no place: not before its end is told, nor after.
         const managerId = ManagerId.make((yield* workflows.list()).position.storeId)
-        const follow = (enablementId: EnablementId, expectedRevision: number, key: string) =>
-          SubscribeWorkflow({
-            managerId,
-            enablementId,
-            workflowId: real.workflow.id,
-            version: 1,
-            workstreamId: real.first.id,
-            expectedRevision,
-            idempotencyKey: key
-          })
+        const follow = (id: EnablementId, revision: number, key: string) =>
+          real.follow(managerId, id, revision, key)
         const { subscription } = yield* follow(renewed.id, 1, "is it there")
-        if (answer === undefined) {
-          const late = yield* Effect.flip(follow(old.id, 0, "late"))
-          assert.strictEqual(late._tag, "EnablementDisabled")
-          assert.deepStrictEqual(
-            (yield* follow(renewed.id, 1, "is it there still")).subscription,
-            subscription
-          )
-        }
+        const early = yield* Effect.flip(follow(old.id, 0, "early"))
+        assert.strictEqual(early._tag, "WorkflowAlreadyEnabled")
+        cutting = answer !== undefined
+        assert.isFalse((yield* settledIn(workflows, old.id))?.enabled)
+        const late = yield* Effect.flip(follow(old.id, 0, "late"))
+        assert.strictEqual(
+          late._tag,
+          answer === undefined ? "EnablementDisabled" : "WorkflowAlreadyEnabled"
+        )
+        assert.deepStrictEqual(
+          (yield* follow(renewed.id, 1, "is it there still")).subscription,
+          subscription
+        )
       }).pipe(Effect.provide(at(dir, coordinator)), Effect.scoped)
     }).pipe(Effect.provide(NodeServices.layer))
   )

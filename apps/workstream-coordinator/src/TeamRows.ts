@@ -286,22 +286,25 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
   })
 
   const ownerColumns = sql.literal("members.id, members.name")
-  /** Whose machine it is, with its label; none once it or its member is revoked. */
+  /** Whose machine it is, with its label, and whether neither was revoked. */
   const ownerOf = SqlSchema.findOneOption({
     Request: OwningMachine,
-    Result: Schema.Struct({ ...NamedMember.fields, label: Schema.NullOr(AgentName) }),
+    Result: Schema.Struct({
+      ...NamedMember.fields,
+      label: Schema.NullOr(AgentName),
+      revoked: Schema.NullOr(Timestamp)
+    }),
     execute: (machine) =>
       machine === null
         ? sql`
-            SELECT ${ownerColumns}, NULL AS label FROM local_member
+            SELECT ${ownerColumns}, NULL AS label, members.revoked FROM local_member
             JOIN members ON members.id = local_member.member_id
-            WHERE members.revoked IS NULL
           `
         : sql`
-            SELECT ${ownerColumns}, machines.label FROM machines
-            JOIN members ON members.id = machines.member_id
-            WHERE machines.id = ${machine} AND machines.revoked IS NULL
-              AND members.revoked IS NULL
+            SELECT ${ownerColumns}, machines.label,
+                   COALESCE(machines.revoked, members.revoked) AS revoked
+            FROM machines JOIN members ON members.id = machines.member_id
+            WHERE machines.id = ${machine}
           `
   })
 
@@ -323,9 +326,9 @@ export const makeTeamRows = (sql: SqlClient.SqlClient) => {
     ownerOf: (machine: OwningMachine) =>
       ownerOf(machine).pipe(
         Effect.map(
-          Option.map(({ label, ...member }) => ({
-            member,
-            ...(label === null ? {} : { machine: label })
+          Option.map(({ label, revoked, ...member }) => ({
+            active: revoked === null,
+            holder: { member, ...(label === null ? {} : { machine: label }) }
           }))
         )
       ),
