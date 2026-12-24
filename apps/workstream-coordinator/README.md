@@ -30,8 +30,11 @@ turned on.
    ```
 
 2. Fill in `.env`:
-   - `POSTGRES_PASSWORD`: a new password. `openssl rand -hex 32` prints one of
-     letters and digits.
+   - `POSTGRES_PASSWORD`: a new password. Take what `openssl rand -hex 32`
+     prints: letters and digits, which mean the same everywhere below. Compose
+     reads a `$` in a value as the start of a variable's name, and drops what it
+     takes for one. Put any other password in single quotes,
+     `POSTGRES_PASSWORD='abc$def'`, which keep it as it is.
    - `KUNKODO_COORDINATOR_DATABASE_URL`: the same password, in place of
      `PASSWORD`. Percent-encode any character that is not a letter or a digit:
      `p@ss/word` is written `p%40ss%2Fword`.
@@ -173,19 +176,26 @@ set again in the app, and files that it makes anew.
     --dbname=kunkodo_restored --set=ON_ERROR_STOP=1 \
     --command="UPDATE change_log SET id = uuidv7()"
   docker compose stop coordinator
-  docker compose exec -T postgres dropdb --username=kunkodo kunkodo
   docker compose exec -T postgres psql --username=kunkodo \
-    --dbname=postgres --set=ON_ERROR_STOP=1 \
+    --dbname=postgres --set=ON_ERROR_STOP=1 --single-transaction \
+    --command="ALTER DATABASE kunkodo RENAME TO kunkodo_previous" \
     --command="ALTER DATABASE kunkodo_restored RENAME TO kunkodo"
-  docker compose up --detach
+  docker compose up --detach --wait
 )
 ```
 
 It restores the backup whole, beside the database in use, and only then puts it
-in that one's place. What was written since the backup is then gone. If a step
-fails, it goes no further and the Coordinator is not started. As long as
-`dropdb` has not taken the database in use, `docker compose up --detach` goes on
-with it as it was. After that, the last two commands finish the restore.
+in that one's place: both are renamed, or neither. What was written since the
+backup is not in it. If a step fails before that, it goes no further, and
+`docker compose up --detach` goes on with the database as it was.
+
+The last command waits until the Coordinator is healthy. The database that was
+in use is still there, as `kunkodo_previous`. Once the team has what it needs,
+drop it: the next restore needs the name.
+
+```sh
+docker compose exec -T postgres dropdb --username=kunkodo kunkodo_previous
+```
 
 - **Don't leave out the `UPDATE`.** It gives the change log a new identity.
   Without it, an app that was connected after the backup goes on from where it

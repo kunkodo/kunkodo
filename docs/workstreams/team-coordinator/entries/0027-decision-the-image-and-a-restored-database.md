@@ -47,9 +47,10 @@ What 0002 leaves open about the Docker image, the Compose example and backups.
 - **A backup is `pg_dump`,** kept outside the checkout. The data volume needs
   none: the forges' tokens can be set again, and the rest is made anew.
 - **A backup is restored whole beside the database in use,** and only then takes
-  its place. The commands stop at the first that fails. They end by starting the
-  whole project, since a new one has no Tailscale running, and that machine
-  enrols in the tailnet anew.
+  its place, in one transaction that renames both. The old one is kept until
+  someone drops it. The commands stop at the first that fails. They end by
+  starting the whole project, since a new one has no Tailscale running, and that
+  machine enrols in the tailnet anew.
 - **A restored database is another change log.** Whoever restores it writes a
   new UUIDv7 to `change_log` before the Coordinator starts, with a statement
   that the README gives. This is the one time that the identity of 0011 changes.

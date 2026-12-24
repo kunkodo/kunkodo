@@ -9,7 +9,7 @@ import { homedir } from "node:os"
 import { delimiter, join } from "node:path"
 import packageJson from "../package.json" with { type: "json" }
 import { layerPostgres } from "../src/Postgres.ts"
-import { hasTestPostgres, makePostgresDatabase } from "../src/test/Dialects.ts"
+import { hasTestPostgres, makePostgresDatabase, testPostgres } from "../src/test/Dialects.ts"
 import {
   type BuiltServer,
   CryptoLive,
@@ -138,20 +138,86 @@ it.live("restores a backup beside the database, and goes no further than what fa
     const whole = yield* restoreWith("nothing of it")
     assert.strictEqual(whole.status, 0)
     // The whole project: a new one has no Tailscale running yet.
-    assert.strictEqual(whole.asked.at(-1), "compose up --detach")
-    const dropped = whole.asked.findIndex((command) => / dropdb .* kunkodo$/.test(command))
-    for (const step of ["createdb", "pg_restore", "UPDATE change_log"]) {
+    assert.strictEqual(whole.asked.at(-1), "compose up --detach --wait")
+    // Only what an earlier try left is dropped: never the database in use.
+    assert.deepStrictEqual(
+      whole.asked
+        .filter((command) => command.includes("dropdb"))
+        .map((command) => command.split(" ").at(-1)),
+      ["kunkodo_restored"]
+    )
+    let last = 0
+    for (const step of [
+      "createdb",
+      "pg_restore",
+      "UPDATE change_log",
+      "stop coordinator",
+      "ALTER DATABASE"
+    ]) {
       const at = whole.asked.findIndex((command) => command.includes(step))
-      assert.isTrue(at >= 0 && at < dropped, step)
+      assert.isAbove(at, last, step)
+      last = at
       const { status, asked } = yield* restoreWith(step)
       assert.notStrictEqual(status, 0, step)
       assert.deepStrictEqual(asked, whole.asked.slice(0, at + 1), step)
     }
-    for (const step of ["ALTER DATABASE", "stop coordinator"]) {
-      const { status, asked } = yield* restoreWith(step)
-      assert.notStrictEqual(status, 0, step)
-      assert.notInclude(asked, "compose up --detach", step)
+    // Both renames are one command's one transaction.
+    assert.match(
+      whole.asked[last] ?? "",
+      / --single-transaction .*kunkodo RENAME TO kunkodo_previous.*kunkodo_restored RENAME TO kunkodo$/
+    )
+  })
+)
+
+const Named = Schema.Struct({ datname: Schema.String })
+const nameOf = (url: Redacted.Redacted<string>) => new URL(Redacted.value(url)).pathname.slice(1)
+
+// README.md's own renames, on databases of the test's own.
+it.live.skipIf(!hasTestPostgres)("keeps the database in use when the restored one stays open", () =>
+  Effect.gen(function* () {
+    const inUse = yield* makePostgresDatabase
+    const restored = yield* makePostgresDatabase
+    const names: Record<string, string> = {
+      kunkodo: nameOf(inUse),
+      kunkodo_restored: nameOf(restored),
+      kunkodo_previous: `${nameOf(inUse)}_previous`
     }
+    const renames = [...(yield* readme).matchAll(/"(ALTER DATABASE [^"]+)"/g)].map(([, rename]) =>
+      (rename ?? "").replaceAll(/kunkodo\w*/g, (name) => names[name] ?? name)
+    )
+    assert.lengthOf(renames, 2)
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient
+      const swap = sql.withTransaction(
+        Effect.forEach(renames, (rename) => sql.unsafe(rename), { discard: true })
+      )
+      const databases = SqlSchema.findAll({
+        Request: Schema.Void,
+        Result: Named,
+        execute: () =>
+          sql`SELECT datname FROM pg_database WHERE datname IN ${sql.in(Object.values(names))}`
+      })(undefined).pipe(Effect.map((rows) => rows.map(({ datname }) => datname).toSorted()))
+      const before = [nameOf(inUse), nameOf(restored)].toSorted()
+
+      yield* Effect.gen(function* () {
+        const open = yield* SqlClient.SqlClient
+        yield* open`SELECT 1`
+        yield* Effect.flip(swap)
+      }).pipe(Effect.provide(layerPostgres(restored)), Effect.scoped)
+      assert.deepStrictEqual(yield* databases, before)
+
+      yield* swap
+      yield* Effect.addFinalizer(() =>
+        Effect.orDie(sql.unsafe(`DROP DATABASE ${names["kunkodo_previous"]} WITH (FORCE)`))
+      )
+      const after = yield* databases
+      // For the test's own databases to be dropped by their names.
+      yield* sql.unsafe(`CREATE DATABASE ${names["kunkodo_restored"]}`)
+      assert.deepStrictEqual(
+        after,
+        [names["kunkodo"] ?? "", names["kunkodo_previous"] ?? ""].toSorted()
+      )
+    }).pipe(Effect.scoped, Effect.provide(layerPostgres(yield* testPostgres)))
   })
 )
 
