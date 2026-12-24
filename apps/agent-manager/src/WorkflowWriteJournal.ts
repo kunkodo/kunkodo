@@ -1,6 +1,7 @@
 import { ForgeItemRef, type WorkflowRunContext, WriteWorkflowPointerInput } from "@kunkodo/protocol"
 import { Clock, Context, Effect, Latch, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { storeFailures } from "./StoreFailure.ts"
 import { WorkflowEventOrigin, type WorkflowStateWrite } from "./WorkflowEventOrigin.ts"
 
@@ -13,6 +14,7 @@ const Row = Schema.Struct({
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const scope = yield* workflowCoordinatorScope
   const events = yield* WorkflowEventOrigin
   const changed = yield* Latch.make(false)
   const lookup = SqlSchema.findOneOption({
@@ -85,7 +87,8 @@ const make = Effect.gen(function* () {
     ) {
       const encoded = yield* Schema.encodeEffect(PointerJson)(pointer)
       const sentAt = yield* Clock.currentTimeMillis
-      yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase, sent_at) VALUES (${key}, ${encoded}, 'pending', ${sentAt})
+      yield* sql`INSERT INTO workflow_outside_writes (key, pointer, phase, sent_at, coordinator_scope)
+        VALUES (${key}, ${encoded}, 'pending', ${sentAt}, ${scope})
         ON CONFLICT (key) DO NOTHING`
       if (state !== undefined)
         yield* events.recordStateWrite(run.workflowId, key, state.write, state.at)
@@ -113,7 +116,7 @@ const make = Effect.gen(function* () {
     Request: Schema.Void,
     Result: Schema.Struct({ key: Schema.String }),
     execute: () =>
-      sql`SELECT key FROM workflow_outside_writes WHERE phase = 'confirmed' ORDER BY key`
+      sql`SELECT key FROM workflow_outside_writes WHERE phase = 'confirmed' AND coordinator_scope = ${scope} ORDER BY key`
   })(undefined)
 
   return {

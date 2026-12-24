@@ -143,7 +143,7 @@ export interface WorkstreamDetail {
 }
 
 const StoredLinks = Schema.fromJsonString(Schema.Array(Link))
-const WorkstreamRow = Schema.Struct({ ...Workstream.fields, links: StoredLinks })
+export const WorkstreamRow = Schema.Struct({ ...Workstream.fields, links: StoredLinks })
 
 const StoredEntry = Schema.fromJsonString(Entry)
 const EntryRow = Schema.Struct({ id: EntryId, entry: StoredEntry })
@@ -157,7 +157,7 @@ const toAttachment = ({ sessionId, workstreamId, attachedAt }: AttachmentRow): A
   attachedAt
 })
 
-const workstreamColumns = (sql: SqlClient.SqlClient) => sql`
+export const workstreamColumns = (sql: SqlClient.SqlClient) => sql`
   id, title, brief, stage, links_json AS links, created_at AS "createdAt", updated_at AS "updatedAt"
 `
 

@@ -1,6 +1,7 @@
 import { type AgentEvent, canonicalItemUrl, WorkflowId } from "@kunkodo/protocol"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 export { hasOwnWorkflowComment, workflowCommentMarker } from "@kunkodo/protocol"
@@ -29,6 +30,7 @@ const stateItem = (url: string) => canonicalItemUrl(url).replace(/\/pulls?\/(\d+
  */
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const scope = yield* workflowCoordinatorScope
   const receipt = SqlSchema.findOneOption({
     Request: Schema.Struct({
       workflowId: WorkflowId,
@@ -40,7 +42,7 @@ const make = Effect.gen(function* () {
     Result: Schema.Struct({ found: Schema.Literal(1) }),
     execute: ({ workflowId, item, state, status, at }) => sql`
       SELECT 1 AS found FROM workflow_state_writes
-      WHERE workflow_id = ${workflowId} AND item = ${item}
+      WHERE coordinator_scope = ${scope} AND workflow_id = ${workflowId} AND item = ${item}
         AND state = ${state} AND status IS ${status}
         AND at <= ${at} AND (ended_at IS NULL OR ${at} < ended_at)
       LIMIT 1
@@ -48,8 +50,10 @@ const make = Effect.gen(function* () {
   })
   const recordStateWrite = Effect.fn("WorkflowEventOrigin.recordStateWrite")(
     function* (workflowId: WorkflowId, key: string, write: WorkflowStateWrite, at: number) {
-      yield* sql`INSERT INTO workflow_state_writes (workflow_id, write_key, item, state, status, at)
-      VALUES (${workflowId}, ${key}, ${stateItem(write.itemUrl)}, ${write.state}, ${write.status ?? null}, ${at})
+      yield* sql`INSERT INTO workflow_state_writes
+        (workflow_id, write_key, item, state, status, at, coordinator_scope)
+      VALUES (${workflowId}, ${key}, ${stateItem(write.itemUrl)}, ${write.state},
+        ${write.status ?? null}, ${at}, ${scope})
       ON CONFLICT (write_key) DO UPDATE
         SET at = excluded.at, unmade_at = NULL, ended_at = NULL`
     },
@@ -95,18 +99,18 @@ const make = Effect.gen(function* () {
       if (event.type !== "forge_state_changed") return
       const status = event.status ?? null
       yield* sql`UPDATE workflow_state_writes AS receipt SET ended_at = ${createdAt}
-        WHERE item = ${stateItem(event.item.url)} AND ended_at IS NULL AND at <= ${createdAt}
+        WHERE coordinator_scope = ${scope} AND item = ${stateItem(event.item.url)} AND ended_at IS NULL AND at <= ${createdAt}
           AND (state <> ${event.state} OR status IS NOT ${status})
           AND (
             NOT EXISTS (
               SELECT 1 FROM workflow_state_writes AS own
-              WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+              WHERE own.coordinator_scope = ${scope} AND own.workflow_id = receipt.workflow_id AND own.item = receipt.item
                 AND own.state = ${event.state} AND own.status IS ${status}
                 AND own.ended_at IS NULL AND own.at < receipt.at
             )
             OR EXISTS (
               SELECT 1 FROM workflow_state_writes AS own
-              WHERE own.workflow_id = receipt.workflow_id AND own.item = receipt.item
+              WHERE own.coordinator_scope = ${scope} AND own.workflow_id = receipt.workflow_id AND own.item = receipt.item
                 AND own.state = ${event.state} AND own.status IS ${status}
                 AND own.at > receipt.at AND own.at <= ${createdAt}
             )

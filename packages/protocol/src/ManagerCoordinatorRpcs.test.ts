@@ -25,6 +25,7 @@ describe("ManagerCoordinatorRpcs", () => {
       "ReportEventDelivery",
       "ReportForgeAccounts",
       "ReportWorkflowEventDelivery",
+      "ReportWorkflowExportPin",
       "Subscribe",
       "SubscribeWorkflow",
       "TranscriptAttachments",

@@ -19,6 +19,7 @@ import { Context, Effect, Latch, Layer, Option, Schema, Stream } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
 import { ownTransaction } from "./ChangeLog.ts"
 import { makeSessionMachines, OwningMachine } from "./SessionMachines.ts"
+import { takeTranscriptExportRevision } from "./TranscriptExportRevision.ts"
 import { storeFailures } from "./StoreFailure.ts"
 
 const StoredUpdate = Schema.fromJsonString(SessionUpdate)
@@ -100,7 +101,8 @@ export class TranscriptStore extends Context.Service<
           cursor: TranscriptUpdate.fields.cursor,
           timestamp: TranscriptUpdate.fields.timestamp,
           update_json: Schema.String,
-          cut: TranscriptUpdate.fields.cut
+          cut: TranscriptUpdate.fields.cut,
+          export_revision: Schema.Natural
         }),
         execute: (row) => sql`
           INSERT INTO transcript_updates ${sql.insert(row)}
@@ -120,6 +122,10 @@ export class TranscriptStore extends Context.Service<
           if (Option.isNone(yield* attached(sessionId)))
             return yield* new SessionNotAttached({ sessionId })
           const { cursor: through } = yield* head(sessionId)
+          const revision =
+            updates[updates.length - 1]!.cursor > through
+              ? (yield* takeTranscriptExportRevision(sql)).revision
+              : 0
           let previous = updates[0].cursor - 1
           if (previous > through) return yield* new InvalidTranscriptBatch({ reason: "cursor_gap" })
           for (const { cursor, timestamp, updateJson, cut } of updates) {
@@ -135,7 +141,8 @@ export class TranscriptStore extends Context.Service<
               cursor,
               timestamp,
               update_json: updateJson,
-              cut
+              cut,
+              export_revision: revision
             })
           }
           if (previous > through) yield* sql.afterCommit(wake(sessionId))

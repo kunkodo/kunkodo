@@ -817,6 +817,8 @@ its client (client decision 0002). Settings come from `Config`
   each change log. It also uploads attached sessions' transcripts to the
   Coordinator, resuming from the Coordinator’s confirmed heads (0022), reports
   its write tokens' accounts there, and runs a workflow on a teammate's comment.
+  It reports pinned versions for export and stores workflow state for the active
+  Coordinator separately, so a local enablement stays local (0026).
 - **Agents' environment** (`src/drivers/AgentEnvironment.ts`): an agent gets the
   Agent Manager's environment without the marks of another agent session and
   without what only started the Agent Manager (`ELECTRON_RUN_AS_NODE`, and the

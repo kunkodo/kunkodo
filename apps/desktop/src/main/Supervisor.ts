@@ -323,12 +323,12 @@ export class Supervisor extends Context.Service<
  */
 export class CoordinatorSupervisor extends Context.Service<
   CoordinatorSupervisor,
-  Pick<typeof Supervisor.Service, "token" | "status" | "start">
+  Pick<typeof Supervisor.Service, "token" | "status" | "start" | "stop">
 >()("kunkodo/desktop/CoordinatorSupervisor") {
   static readonly layer = Layer.effect(
     CoordinatorSupervisor,
-    Effect.map(Supervisor, ({ token, status, start }) =>
-      CoordinatorSupervisor.of({ token, status, start })
+    Effect.map(Supervisor, ({ token, status, start, stop }) =>
+      CoordinatorSupervisor.of({ token, status, start, stop })
     )
   )
 }

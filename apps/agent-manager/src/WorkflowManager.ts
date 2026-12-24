@@ -1,4 +1,5 @@
 import { WorkflowOutsideWrites, WorkflowWriteRuntime } from "./WorkflowOutsideWrites.ts"
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import { createHash } from "node:crypto"
 import {
@@ -55,7 +56,7 @@ const make = Effect.gen(function* () {
   const cursors = yield* CoordinatorEventStore
   const origins = yield* WorkflowEventOrigin
   const signals = yield* WorkflowSignals
-  const storeId = enablements.managerId
+  const storeId = enablements.storeId
 
   const submit = Effect.fn("WorkflowManager.submit")(function* (id: WorkflowRunId) {
     const row = yield* store.byId(id)
@@ -366,6 +367,7 @@ const make = Effect.gen(function* () {
     disable: enablements.disable,
     chooseVersion: enablements.chooseVersion,
     enablements: enablements.list,
+    listSoloPins: enablements.listSoloPins,
     enablementAnswer: enablements.answer
   }
 })
@@ -402,6 +404,14 @@ export class WorkflowManager extends Context.Service<
     Layer.provide([WorkflowStore.projection, WorkflowAgentSteps.steps, WorkflowOutsideWrites]),
     Layer.provide([WorkflowAgentSteps.layer, WorkflowEnablements.layer, WorkflowEventOrigin.layer]),
     Layer.provide(WorkflowStore.layer),
-    Layer.provide(WorkflowEngine.layer)
+    Layer.provide(
+      Layer.unwrap(
+        Effect.map(workflowCoordinatorScope, (scope) =>
+          scope === ""
+            ? WorkflowEngine.layer
+            : WorkflowEngine.layerWithPrefix(`kunkodo_workflow_${scope}`)
+        )
+      )
+    )
   )
 }

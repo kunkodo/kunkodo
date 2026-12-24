@@ -1,3 +1,13 @@
+import {
+  ExportWorkstreamInput,
+  FinishWorkstreamImportInput,
+  ImportWorkstreamPageInput,
+  TransferPage,
+  WorkflowExportPin,
+  WorkstreamImportReceipt,
+  WorkstreamTransferId,
+  WorkstreamTransferRefused
+} from "./WorkstreamTransfer.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
 import { ChangeCursor, ChangeEnvelope, ChangePage, ChangeRange } from "./Change.ts"
@@ -350,6 +360,34 @@ const TeamRpcs = RpcGroup.make(
   })
 )
 
+const TransferRpcs = RpcGroup.make(
+  Rpc.make("RecordSoloWorkflowExportPins", {
+    payload: { pins: Schema.Array(WorkflowExportPin).check(Schema.isMaxLength(100)) },
+    success: Schema.Struct({}),
+    error: Schema.Union([TeamAccessDenied, StoreError])
+  }),
+  Rpc.make("ExportWorkstream", {
+    payload: ExportWorkstreamInput,
+    success: TransferPage,
+    error: Schema.Union([WorkstreamNotFound, WorkstreamTransferRefused, StoreError])
+  }),
+  Rpc.make("ImportWorkstreamPage", {
+    payload: ImportWorkstreamPageInput,
+    success: Schema.Struct({}),
+    error: Schema.Union([WorkstreamTransferRefused, StoreError])
+  }),
+  Rpc.make("CancelWorkstreamImport", {
+    payload: { transferId: WorkstreamTransferId },
+    success: Schema.Struct({}),
+    error: StoreError
+  }),
+  Rpc.make("FinishWorkstreamImport", {
+    payload: FinishWorkstreamImportInput,
+    success: WorkstreamImportReceipt,
+    error: Schema.Union([WorkstreamTransferRefused, StoreError])
+  })
+)
+
 const ChangeRpcs = RpcGroup.make(
   // Both start strictly after `afterCursor` (default 0). The head covers the
   // whole log, even when the page is empty or limited.
@@ -376,5 +414,6 @@ export const ClientCoordinatorRpcs = HealthRpcs.merge(
   IntegrationRpcs,
   WorkflowRpcs,
   TeamRpcs,
-  ChangeRpcs
+  ChangeRpcs,
+  TransferRpcs
 )

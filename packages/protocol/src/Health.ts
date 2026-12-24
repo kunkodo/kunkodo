@@ -37,6 +37,7 @@ export const ManagerCoordinatorHealth = Schema.Struct({
   ...CoordinatorHealth.fields,
   headCursor: Schema.optionalKey(Schema.Natural),
   time: Schema.optionalKey(Timestamp),
-  memberId: Schema.optionalKey(MemberId)
+  memberId: Schema.optionalKey(MemberId),
+  workflowExportPins: Schema.optionalKey(Schema.Literal(true))
 })
 export type ManagerCoordinatorHealth = typeof ManagerCoordinatorHealth.Type

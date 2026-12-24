@@ -110,6 +110,9 @@ Recorded as the epic goes, for the operator's review at the end:
   workflows 0009.
 - **The Agent Manager's runs, restated again** (0025): only the enabler's own
   comments start no run. Supersedes 0019.
+- **Copying a workstream and switching Coordinators** (0026): paged export,
+  atomic import, the desktop's join and leave sequence, and workflow state
+  scoped to the selected Coordinator.
 
 ## Steps
 

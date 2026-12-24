@@ -20,6 +20,7 @@ import { Integrations } from "./Integrations.ts"
 import { machineOf } from "./SessionMachines.ts"
 import type { Idempotency, ManagerWrite } from "./WorkstreamStore.ts"
 import { WorkflowStore } from "./WorkflowStore.ts"
+import { WorkstreamTransfer } from "./WorkstreamTransfer.ts"
 import { WorkstreamStore } from "./WorkstreamStore.ts"
 
 /** The most changes one `ReadChanges` returns. The client asks again. */
@@ -82,6 +83,11 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
     const workflows = yield* WorkflowStore
     const team = yield* TeamStore
     const transcripts = yield* TranscriptStore
+    const transfer = yield* WorkstreamTransfer
+    const transferOwner = Effect.map(principal.pipe(Effect.mapError(memberRefused)), (who) => ({
+      machine: machineOf(who),
+      authorize: memberOf(team, who)
+    }))
     const asMember = <A, E>(
       key: string,
       call: (
@@ -104,6 +110,39 @@ export const ClientRpcHandlersLive = ClientServerRpcs.toLayer(
       })
     const health = yield* healthOf
     return ClientServerRpcs.of({
+      RecordSoloWorkflowExportPins: ({ pins }) =>
+        Effect.gen(function* () {
+          const who = yield* principal
+          if (who.type !== "local") return yield* new TeamAccessDenied({ reason: "local_required" })
+          for (const pin of pins) {
+            yield* transfer.reportPin(null, Effect.asVoid(memberOf(team, who)), pin).pipe(
+              Effect.catchTag("EnablementMismatch", () =>
+                Effect.fail(
+                  new StoreError({
+                    message: "The workflow enablement belongs to another machine."
+                  })
+                )
+              )
+            )
+          }
+          return {}
+        }),
+      ExportWorkstream: (input) =>
+        Effect.flatMap(transferOwner, ({ authorize }) =>
+          transfer.read(input, Effect.asVoid(authorize))
+        ),
+      ImportWorkstreamPage: (input) =>
+        Effect.as(
+          Effect.flatMap(transferOwner, (owner) => transfer.stage(owner, input)),
+          {}
+        ),
+      FinishWorkstreamImport: (input) =>
+        Effect.flatMap(transferOwner, (owner) => transfer.finish(owner, input)),
+      CancelWorkstreamImport: ({ transferId }) =>
+        Effect.as(
+          Effect.flatMap(transferOwner, (owner) => transfer.cancel(owner, transferId)),
+          {}
+        ),
       Health: () => Effect.succeed(health),
       Shutdown: () =>
         Effect.gen(function* () {
@@ -216,6 +255,7 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
     const feed = yield* ChangeFeed
     const jiraSites = yield* JiraSites
     const health = yield* healthOf
+    const transfer = yield* WorkstreamTransfer
     const connection = principal.pipe(Effect.mapError(memberRefused))
 
     const asMachine = <A, E>(
@@ -227,6 +267,13 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
       )
 
     return ManagerServerRpcs.of({
+      ReportWorkflowExportPin: (input) =>
+        Effect.as(
+          Effect.flatMap(connection, (who) =>
+            transfer.reportPin(machineOf(who), Effect.asVoid(memberOf(team, who)), input)
+          ),
+          {}
+        ),
       ListTranscriptSessions: ({ afterSessionId }) =>
         Effect.gen(function* () {
           const who = yield* connection
@@ -280,7 +327,12 @@ export const ManagerRpcHandlersLive = ManagerServerRpcs.toLayer(
               ({ id }) => id
             )
           }).pipe(
-            Effect.map((known) => ({ ...health, ...known, time })),
+            Effect.map((known) => ({
+              ...health,
+              ...known,
+              time,
+              workflowExportPins: true as const
+            })),
             // The store logged why. The service itself is up.
             Effect.catchTag("StoreError", () => Effect.succeed({ ...health, time }))
           )

@@ -25,7 +25,13 @@ export const clientFor = (config: HostConfig) =>
       token: tokenFrom(config.clientToken),
       coordinator: {
         url: coordinatorRpcUrl(config.coordinator.url),
-        token: tokenFrom(config.coordinator.clientToken)
+        token: tokenFrom(config.coordinator.clientToken).pipe(
+          Effect.map((secret) =>
+            config.coordinator.machineId === undefined
+              ? secret
+              : { machineId: config.coordinator.machineId, secret }
+          )
+        )
       }
     },
     config.wrapCollection

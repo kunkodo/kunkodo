@@ -246,7 +246,9 @@ stop with `Shutdown`.
   (`SessionNotOnMachine`, and `headCursor` and `time` on its `Health`), with
   transcript uploads and member reads, `ReportForgeAccounts`, a `member` on
   forge events' authors and on workflow versions, `memberId` on the manager
-  group's `Health`, and `WorkflowAlreadyEnabled` from `SubscribeWorkflow`.
+  group's `Health`, and `WorkflowAlreadyEnabled` from `SubscribeWorkflow`. It
+  exports workstreams in bounded pages and imports them in one transaction after
+  every page is staged (team-coordinator 0026).
 
 - **Access:** `@kunkodo/local-server` uses proofs specific to the Coordinator.
   `KUNKODO_COORDINATOR_LISTEN_HOST` defaults to `127.0.0.1`.

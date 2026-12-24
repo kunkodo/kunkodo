@@ -1,3 +1,4 @@
+import { WorkflowExportPin } from "./WorkstreamTransfer.ts"
 import {
   ForgeTokenInput,
   ForgeTokenRejected,
@@ -17,7 +18,8 @@ import {
   QuestionRequestId,
   ProjectId,
   SessionId,
-  UserMessageId
+  UserMessageId,
+  WorkstreamId
 } from "./Ids.ts"
 import {
   AgentCliMissing,
@@ -355,6 +357,14 @@ const WorkflowRpcs = RpcGroup.make(
       includeDisabled: Schema.optionalKey(Schema.Boolean)
     },
     success: WorkflowEnablementPage,
+    error: StoreError
+  }),
+  Rpc.make("ListSoloWorkflowExportPins", {
+    payload: { workstreamId: WorkstreamId, after: Schema.optionalKey(Schema.Natural) },
+    success: Schema.Struct({
+      pins: Schema.Array(WorkflowExportPin).check(Schema.isMaxLength(100)),
+      next: Schema.optionalKey(Schema.Natural)
+    }),
     error: StoreError
   }),
   Rpc.make("StartWorkflowRun", {

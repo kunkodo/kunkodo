@@ -204,10 +204,12 @@ it.live("checks Health on both groups and stops on authenticated Shutdown", () =
     assert.notStrictEqual(expected.version, "0.0.0")
     yield* Effect.gen(function* () {
       const client = yield* RpcClient.make(ManagerCoordinatorRpcs)
-      const { changeLogId, headCursor, time, memberId, ...health } = yield* client.Health()
+      const { changeLogId, headCursor, time, memberId, workflowExportPins, ...health } =
+        yield* client.Health()
       assert.deepStrictEqual(health, expected)
       assert.isDefined(changeLogId)
       assert.isDefined(memberId)
+      assert.isTrue(workflowExportPins)
       // Its first member is in the log.
       assert.strictEqual(headCursor, 1)
       assert.isAtMost(Math.abs(Date.now() - (time ?? 0)), 60_000)

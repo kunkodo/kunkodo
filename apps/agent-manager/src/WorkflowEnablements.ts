@@ -1,3 +1,4 @@
+import { workflowCoordinatorScope } from "./WorkflowCoordinatorScope.ts"
 import { WorkflowSignals } from "./WorkflowSignals.ts"
 import {
   ChooseWorkflowVersionInput,
@@ -11,7 +12,8 @@ import {
   WorkflowEnablement,
   WorkflowId,
   WorkflowRequestError,
-  WorkflowVersionNumber
+  WorkflowVersionNumber,
+  WorkstreamId
 } from "@kunkodo/protocol"
 import { Context, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { SqlClient, SqlSchema } from "effect/sql"
@@ -51,13 +53,24 @@ const heldBy = ({ held }: WorkflowAlreadyEnabled) => {
 
 const problem = (message: string) => new WorkflowRequestError({ message })
 
+const toPin = ({ value, operation }: Pick<EnablementRow, "value" | "operation">) => ({
+  enablementId: value.id,
+  workflowId: value.workflowId,
+  workstreamId: value.workstreamId,
+  version: value.version,
+  operation,
+  active: value.enabled
+})
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient
+  const scope = yield* workflowCoordinatorScope
   const coordinator = yield* CoordinatorConnection
   const sessions = yield* SessionStore
   const projects = yield* ProjectStore
   const ids = yield* IdGenerator
   const managerId = ManagerId.make(yield* sessions.storeId)
+  const storeId = scope === "" ? managerId : ManagerId.make(`${managerId}_${scope}`)
   const cursors = yield* CoordinatorEventStore
   const lock = yield* Semaphore.make(1)
   const signals = yield* WorkflowSignals
@@ -69,7 +82,7 @@ const make = Effect.gen(function* () {
     execute: (
       id
     ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version
-      FROM workflow_enablements WHERE id = ${id}`
+      FROM workflow_enablements WHERE id = ${id} AND coordinator_scope = ${scope}`
   })
   const findKey = SqlSchema.findOneOption({
     Request: IdempotencyKey,
@@ -77,7 +90,7 @@ const make = Effect.gen(function* () {
     execute: (
       key
     ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version
-      FROM workflow_enablements WHERE request_key = ${key}`
+      FROM workflow_enablements WHERE request_key = ${key} AND coordinator_scope = ${scope}`
   })
   const all = SqlSchema.findAll({
     Request: Schema.Boolean,
@@ -85,7 +98,7 @@ const make = Effect.gen(function* () {
     execute: (
       onlySyncing
     ) => sql`SELECT value, definition, revision, operation, followed, request_key, request_version
-      FROM workflow_enablements WHERE
+      FROM workflow_enablements WHERE coordinator_scope = ${scope} AND
       (${onlySyncing ? 1 : 0} = 0 OR json_extract(value, '$.syncing') = 1) ORDER BY id`
   })
   const write = SqlSchema.void({
@@ -99,8 +112,8 @@ const make = Effect.gen(function* () {
       request_key,
       request_version
     }) => sql`
-      INSERT INTO workflow_enablements (id, value, definition, revision, operation, followed, request_key, request_version)
-      VALUES (json_extract(${value}, '$.id'), ${value}, ${definition}, ${revision}, ${operation}, ${followed}, ${request_key}, ${request_version})
+      INSERT INTO workflow_enablements (id, value, definition, revision, operation, followed, request_key, request_version, coordinator_scope)
+      VALUES (json_extract(${value}, '$.id'), ${value}, ${definition}, ${revision}, ${operation}, ${followed}, ${request_key}, ${request_version}, ${scope})
       ON CONFLICT (id) DO UPDATE SET value = excluded.value, definition = excluded.definition,
         revision = excluded.revision, operation = excluded.operation, followed = excluded.followed
     `
@@ -390,6 +403,45 @@ const make = Effect.gen(function* () {
     Effect.catchDefect(() => Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" })))
   )
 
+  const unreported = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ value: EnablementJson, operation: Schema.Natural }),
+    execute: () => sql`
+      SELECT value, operation FROM workflow_enablements
+      WHERE coordinator_scope = ${scope} AND exported < operation
+      ORDER BY rowid LIMIT ${pageRows}
+    `
+  })
+
+  const exportPins = Effect.fn("WorkflowEnablements.exportPins")(
+    function* () {
+      const pending = yield* unreported(undefined)
+      if (pending.length === 0) return false
+      return yield* coordinator
+        .manager((client) =>
+          Effect.gen(function* () {
+            if ((yield* client.Health()).workflowExportPins !== true) return false
+            for (const { value, operation } of pending) {
+              yield* client.ReportWorkflowExportPin(toPin({ value, operation }))
+              yield* sql`
+              UPDATE workflow_enablements SET exported = ${operation}
+              WHERE id = ${value.id} AND operation = ${operation}
+            `
+            }
+            return pending.length === pageRows
+          })
+        )
+        .pipe(
+          // The connection callback has no service requirements, and its SQL
+          // errors still belong to this store.
+          Effect.catchDefect(() =>
+            Effect.fail(new CoordinatorConnectionError({ step: "unconfirmed" }))
+          )
+        )
+    },
+    Effect.catchTags(storeFailures("WorkflowEnablements.exportPins"))
+  )
+
   const sync = Effect.fn("WorkflowEnablements.sync")(
     function* () {
       let retry = false
@@ -415,7 +467,12 @@ const make = Effect.gen(function* () {
             })
           )
       }
-      return retry
+      const morePins = yield* exportPins().pipe(
+        Effect.catch((error) =>
+          Effect.logDebug("Workflow export index will retry", error._tag).pipe(Effect.as(true))
+        )
+      )
+      return retry || morePins
     },
     Effect.catchTags(storeFailures("WorkflowEnablements.sync"))
   )
@@ -425,7 +482,7 @@ const make = Effect.gen(function* () {
     Result: Schema.Struct({ cursor: Schema.Natural, value: EnablementJson }),
     execute: ({ after, includeDisabled }) => sql`
       SELECT rowid AS cursor, value FROM workflow_enablements
-      WHERE rowid > ${after} AND
+      WHERE rowid > ${after} AND coordinator_scope = ${scope} AND
         (${includeDisabled ? 1 : 0} = 1 OR json_extract(value, '$.enabled') = 1)
       ORDER BY rowid LIMIT ${pageRows}
     `
@@ -441,7 +498,7 @@ const make = Effect.gen(function* () {
       const rows = yield* listPage({ after, includeDisabled })
       return {
         enablements: rows.map(({ value }) => value),
-        position: { storeId: managerId, cursor: yield* feed.headCursor },
+        position: { storeId, cursor: yield* feed.headCursor },
         next: rows.length === pageRows ? rows.at(-1)!.cursor : null
       }
     },
@@ -449,11 +506,40 @@ const make = Effect.gen(function* () {
     Effect.catchTags(storeFailures("WorkflowEnablements.list"))
   )
 
+  const soloPins = SqlSchema.findAll({
+    Request: Schema.Struct({ workstreamId: WorkstreamId, after: Schema.Natural }),
+    Result: Schema.Struct({
+      cursor: Schema.Natural,
+      value: EnablementJson,
+      operation: Schema.Natural
+    }),
+    execute: ({ workstreamId, after }) => sql`
+      SELECT rowid AS cursor, value, operation FROM workflow_enablements
+      WHERE coordinator_scope = '' AND json_extract(value, '$.workstreamId') = ${workstreamId}
+        AND rowid > ${after}
+      ORDER BY rowid LIMIT ${pageRows}
+    `
+  })
+  const listSoloPins = Effect.fn("WorkflowEnablements.listSoloPins")(
+    function* ({
+      workstreamId,
+      after = 0
+    }: {
+      readonly workstreamId: WorkstreamId
+      readonly after?: number
+    }) {
+      const rows = yield* soloPins({ workstreamId, after })
+      const last = rows.length === pageRows ? rows.at(-1) : undefined
+      return { pins: rows.map(toPin), ...(last === undefined ? {} : { next: last.cursor }) }
+    },
+    Effect.catchTags(storeFailures("WorkflowEnablements.listSoloPins"))
+  )
+
   /** An enablement as a client is answered: with the feed's position when it was read. */
   const answer = Effect.fn("WorkflowEnablements.answer")(
     function* (id: EnablementId) {
       const { value } = yield* get(id)
-      const position = { storeId: managerId, cursor: yield* feed.headCursor }
+      const position = { storeId, cursor: yield* feed.headCursor }
       return { enablement: value, position }
     },
     sql.withTransaction,
@@ -462,11 +548,13 @@ const make = Effect.gen(function* () {
 
   return {
     managerId,
+    storeId,
     enable,
     disable,
     chooseVersion,
     get,
     sync,
+    listSoloPins,
     withLock: lock.withPermits(1),
     find: (id: EnablementId) =>
       find(id).pipe(Effect.catchTags(storeFailures("WorkflowEnablements.find"))),

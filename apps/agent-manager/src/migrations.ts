@@ -534,5 +534,39 @@ export const migrations = Migrator.fromRecord({
     `
     yield* sql`DROP INDEX sessions_pending_closure`
     yield* sql`ALTER TABLE sessions DROP COLUMN closure_reported`
+    yield* sql`
+      CREATE TABLE workflow_enablements_scoped (
+        id TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL,
+        definition TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0,
+        operation INTEGER NOT NULL DEFAULT 0,
+        followed INTEGER NOT NULL DEFAULT 0,
+        request_key TEXT NOT NULL,
+        request_version INTEGER NOT NULL,
+        retiring INTEGER NOT NULL DEFAULT 0,
+        coordinator_scope TEXT NOT NULL DEFAULT '',
+        exported INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (coordinator_scope, request_key)
+      ) STRICT
+    `
+    yield* sql`
+      INSERT INTO workflow_enablements_scoped
+        (rowid, id, value, definition, revision, operation, followed, request_key, request_version, retiring)
+      SELECT rowid, id, value, definition, revision, operation, followed, request_key, request_version, retiring
+      FROM workflow_enablements
+    `
+    yield* sql`DROP TABLE workflow_enablements`
+    yield* sql`ALTER TABLE workflow_enablements_scoped RENAME TO workflow_enablements`
+    yield* sql`ALTER TABLE workflow_run_updates ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+    yield* sql`ALTER TABLE workflow_runs ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+    yield* sql`ALTER TABLE workflow_outside_writes ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+    yield* sql`ALTER TABLE workflow_state_writes ADD COLUMN coordinator_scope TEXT NOT NULL DEFAULT ''`
+
+    yield* sql`
+      CREATE UNIQUE INDEX workflow_live_enablements ON workflow_enablements (
+        coordinator_scope, json_extract(value, '$.workflowId'), json_extract(value, '$.workstreamId')
+      ) WHERE json_extract(value, '$.enabled') = 1
+    `
   })
 })

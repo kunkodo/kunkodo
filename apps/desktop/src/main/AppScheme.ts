@@ -181,3 +181,26 @@ export const proxyApp =
     headers.delete("content-length")
     return new Response(answer.body, { status: answer.status, headers })
   }
+
+/** Both copies of the page policy admit only the currently joined team address. */
+export const allowJoinedCoordinator =
+  (serve: (request: Request) => Promise<Response>, joinedUrl: () => string | undefined) =>
+  async (request: Request): Promise<Response> => {
+    const url = joinedUrl()
+    const response = await serve(request)
+    if (url === undefined || !(response.headers.get("Content-Type") ?? "").startsWith("text/html"))
+      return response
+
+    const sockets = new URL(url)
+    sockets.protocol = sockets.protocol === "https:" ? "wss:" : "ws:"
+    const original = "connect-src http://127.0.0.1:* ws://127.0.0.1:*"
+    const allowed = `${original} ${url} ${sockets.origin}`
+    const headers = new Headers(response.headers)
+    headers.delete("Content-Length")
+    const policy = headers.get("Content-Security-Policy")
+    if (policy !== null) headers.set("Content-Security-Policy", policy.replace(original, allowed))
+    return new Response(
+      request.method === "HEAD" ? null : (await response.text()).replace(original, allowed),
+      { status: response.status, headers }
+    )
+  }

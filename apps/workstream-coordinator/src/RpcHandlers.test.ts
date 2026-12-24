@@ -96,7 +96,8 @@ describe("Coordinator RPC handlers", () => {
         changeLogId,
         headCursor,
         memberId,
-        time: 10
+        time: 10,
+        workflowExportPins: true
       })
       assert.strictEqual((yield* client.ReadChanges({ limit: 1 })).changeLogId, changeLogId)
       const shutdown = yield* Shutdown

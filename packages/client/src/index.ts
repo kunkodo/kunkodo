@@ -118,3 +118,5 @@ export {
   type WorkflowActionState,
   type WorkflowReceipt
 } from "./WorkflowActions.ts"
+
+export { transferWorkstream, type WorkstreamImportResult } from "./WorkstreamTransfer.ts"

@@ -1,6 +1,14 @@
 import type { Notice } from "@kunkodo/ui"
-import { AbsolutePath, SessionId } from "@kunkodo/protocol"
+import {
+  AbsolutePath,
+  CoordinatorUrl,
+  Enrollment,
+  SessionId,
+  WorkstreamId,
+  WorkstreamTransferId
+} from "@kunkodo/protocol"
 import { Schema } from "effect"
+import type { PreloadApi } from "../shared/PreloadApi.ts"
 import { channels, isAppPage } from "../shared/channels.ts"
 import { cacheSchemaVersion, isCollectionId } from "../shared/collections.ts"
 
@@ -56,7 +64,15 @@ export interface DesktopHandlers {
   /** The client token, or a rejection that says why there is none. */
   readonly clientToken: () => Promise<string>
   readonly status: () => unknown
-  readonly coordinatorToken: () => Promise<string>
+  readonly coordinatorToken: PreloadApi["coordinatorToken"]
+  readonly coordinatorAddress: PreloadApi["coordinatorAddress"]
+  readonly joinCoordinator: PreloadApi["joinCoordinator"]
+  readonly leaveCoordinator: PreloadApi["leaveCoordinator"]
+  readonly localWorkstreams: PreloadApi["localWorkstreams"]
+  readonly importWorkstream: (
+    workstreamId: WorkstreamId,
+    transferId: string
+  ) => ReturnType<PreloadApi["importWorkstream"]>
   readonly coordinatorStatus: () => unknown
   /** Starts the Agent Manager, as the menu does (`Supervisor.start`). */
   readonly startAgentManager: () => Promise<void>
@@ -85,13 +101,48 @@ export class NotTheAppsPage extends Error {
  */
 const fromApp = (event: IpcEvent) => isAppPage(event.senderFrame?.url)
 
+const decodeJoin = Schema.decodeUnknownOption(
+  Schema.Struct({
+    code: Enrollment.fields.code,
+    label: Schema.optionalKey(Enrollment.fields.label),
+    name: Enrollment.fields.name,
+    url: CoordinatorUrl
+  })
+)
+const isWorkstreamId = Schema.is(WorkstreamId)
+const isTransferId = Schema.is(WorkstreamTransferId)
+
 export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) => {
   ipc.handle(channels.clientToken, (event) =>
     fromApp(event) ? handlers.clientToken() : Promise.reject(new NotTheAppsPage())
   )
-  ipc.handle(channels.coordinatorToken, (event) =>
-    fromApp(event) ? handlers.coordinatorToken() : Promise.reject(new NotTheAppsPage())
+  ipc.handle(channels.coordinatorToken, async (event, url) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    if (url !== undefined && !isWebAddress(url)) throw new Error("Expected a Coordinator address.")
+    return handlers.coordinatorToken(url)
+  })
+  ipc.handle(channels.coordinatorAddress, (event) =>
+    fromApp(event) ? handlers.coordinatorAddress() : Promise.reject(new NotTheAppsPage())
   )
+  ipc.handle(channels.joinCoordinator, async (event, input) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    const target = decodeJoin(input)
+    if (target._tag === "None")
+      throw new Error("Expected a Coordinator address and an enrolment code.")
+    await handlers.joinCoordinator(target.value)
+  })
+  ipc.handle(channels.leaveCoordinator, (event) =>
+    fromApp(event) ? handlers.leaveCoordinator() : Promise.reject(new NotTheAppsPage())
+  )
+  ipc.handle(channels.localWorkstreams, (event) =>
+    fromApp(event) ? handlers.localWorkstreams() : Promise.reject(new NotTheAppsPage())
+  )
+  ipc.handle(channels.importWorkstream, async (event, workstreamId, transferId) => {
+    if (!fromApp(event)) throw new NotTheAppsPage()
+    if (!isWorkstreamId(workstreamId) || !isTransferId(transferId))
+      throw new Error("Expected a workstream id and an import request id.")
+    return handlers.importWorkstream(workstreamId, transferId)
+  })
   ipc.handle(channels.coordinatorStatus, (event) =>
     fromApp(event) ? handlers.coordinatorStatus() : Promise.reject(new NotTheAppsPage())
   )
@@ -136,6 +187,11 @@ export const registerDesktopIpc = (ipc: IpcMainLike, handlers: DesktopHandlers) 
   return () => {
     ipc.removeHandler(channels.clientToken)
     ipc.removeHandler(channels.coordinatorToken)
+    ipc.removeHandler(channels.coordinatorAddress)
+    ipc.removeHandler(channels.joinCoordinator)
+    ipc.removeHandler(channels.leaveCoordinator)
+    ipc.removeHandler(channels.localWorkstreams)
+    ipc.removeHandler(channels.importWorkstream)
     ipc.removeHandler(channels.coordinatorStatus)
     ipc.removeHandler(channels.agentManagerStatus)
     ipc.removeHandler(channels.startAgentManager)

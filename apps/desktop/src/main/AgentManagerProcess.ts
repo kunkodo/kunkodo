@@ -67,7 +67,8 @@ export const environmentFor = (
     service,
     coordinatorPort
   }: Pick<typeof DesktopConfig.Service, "dataRoot" | "port" | "service" | "coordinatorPort">,
-  path?: string
+  path?: string,
+  joinedCoordinator?: { readonly url: string; readonly machineId: string }
 ): Record<string, string> => {
   const kept: Record<string, string> = {}
   for (const [name, value] of Object.entries(environment)) {
@@ -76,6 +77,7 @@ export const environmentFor = (
       name.startsWith("ELECTRON_") ||
       name === "KUNKODO_AGENT_MANAGER_PORT" ||
       name === "KUNKODO_COORDINATOR_URL" ||
+      name === "KUNKODO_COORDINATOR_WORKFLOW_MACHINE" ||
       (service === "agent-manager" && coordinatorSettings.has(name))
     )
       continue
@@ -87,7 +89,17 @@ export const environmentFor = (
     ELECTRON_RUN_AS_NODE: "1",
     KUNKODO_DATA_DIR: dataRoot,
     KUNKODO_COORDINATOR_PORT: String(coordinatorPort),
-    ...(service === "agent-manager" ? { KUNKODO_AGENT_MANAGER_PORT: String(port) } : {})
+    ...(service === "agent-manager"
+      ? {
+          KUNKODO_AGENT_MANAGER_PORT: String(port),
+          ...(joinedCoordinator === undefined
+            ? {}
+            : {
+                KUNKODO_COORDINATOR_URL: joinedCoordinator.url,
+                KUNKODO_COORDINATOR_WORKFLOW_MACHINE: joinedCoordinator.machineId
+              })
+        }
+      : {})
   }
 }
 
@@ -147,7 +159,8 @@ export class AgentManagerProcess extends Context.Service<
       environment,
       platform,
       bash,
-      path
+      path,
+      joinedCoordinator
     }: {
       /** Electron's binary. */
       readonly execPath: string
@@ -160,6 +173,9 @@ export class AgentManagerProcess extends Context.Service<
        * the app's own.
        */
       readonly path?: Effect.Effect<string> | undefined
+      readonly joinedCoordinator?: () =>
+        | { readonly url: string; readonly machineId: string }
+        | undefined
     }
   ) =>
     Layer.effect(
@@ -193,7 +209,7 @@ export class AgentManagerProcess extends Context.Service<
                 )
                 const child = spawn(command, args, {
                   cwd: config.serviceDir,
-                  env: environmentFor(environment, config, found),
+                  env: environmentFor(environment, config, found, joinedCoordinator?.()),
                   detached: true,
                   stdio: ["ignore", output, output],
                   windowsHide: true

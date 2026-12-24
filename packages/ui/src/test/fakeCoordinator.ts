@@ -254,6 +254,11 @@ export const coordinatorStore = (
   }
 
   const handlers: Handlers = {
+    ExportWorkstream: () => Effect.die("Not faked"),
+    RecordSoloWorkflowExportPins: () => Effect.die("Not faked"),
+    ImportWorkstreamPage: () => Effect.die("Not faked"),
+    FinishWorkstreamImport: () => Effect.die("Not faked"),
+    CancelWorkstreamImport: () => Effect.die("Not faked"),
     Health: () => Effect.die("Not faked"),
     Shutdown: () => Effect.die("Not faked"),
     ListMembers: () => Effect.die("Not faked"),

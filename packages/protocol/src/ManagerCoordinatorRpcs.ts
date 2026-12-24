@@ -1,3 +1,4 @@
+import { WorkflowExportPin } from "./WorkstreamTransfer.ts"
 import { ForgeAccount, ForgeHost, maxForgeAccounts } from "./Integration.ts"
 import { Schema } from "effect"
 import { Rpc, RpcGroup } from "effect/rpc"
@@ -528,6 +529,11 @@ export const ManagerCoordinatorRpcs = RpcGroup.make(
   // disabled: each has to be the same machine's, or of a machine or member that
   // was revoked (team-coordinator 0024). An Agent Manager from before 0.11.0
   // names none, and so replaces none.
+  Rpc.make("ReportWorkflowExportPin", {
+    payload: WorkflowExportPin,
+    success: Schema.Struct({}),
+    error: Schema.Union([EnablementMismatch, StoreError])
+  }),
   Rpc.make("SubscribeWorkflow", {
     payload: {
       ...enablementChangeFields,

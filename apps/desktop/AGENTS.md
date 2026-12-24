@@ -24,9 +24,10 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
     loopback at port 5173 (`devServerOrigin`). The proxy joins the server's
     origin and the path as text, never resolving one against the other, and
     follows no redirect.
-  - The policy lets the page connect to `http://127.0.0.1:*` and
-    `ws://127.0.0.1:*` only (client decision 0012), which covers both services.
-    `index.html` has it in a `<meta>` tag too; a test keeps the two the same.
+  - The policy lets the page connect to `http://127.0.0.1:*`,
+    `ws://127.0.0.1:*`, and the currently joined Coordinator's origins (client
+    decision 0012, team-coordinator 0026). `index.html` has it in a `<meta>` tag
+    too. The main process adds the joined address in both places.
 - **Two services, one supervisor each** (`src/main/Supervisor.ts`, `Supervisor`
   and `CoordinatorSupervisor`, configured per service by `DesktopConfig.ts`).
   Each has its own bundled program, port, private data directory under the data
@@ -87,10 +88,11 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   at the other (workstream-coordinator-core 0004). The page gets each as a
   string, `clientToken()` for the Agent Manager and `coordinatorToken()` for the
   Coordinator, read with `readClientToken` each time, only after the main
-  process has proved that service and checked its version; then the page proves
-  it again for its own connection. The preload passes each service's address in
-  its own argument (`agentManagerUrlArgument`, `coordinatorUrlArgument`). The
-  page keeps the tokens `Redacted`. Never log them.
+  process has proved the local service and checked its version. For a team, the
+  preload gives the page the enrolled machine's id and secret. The page proves
+  the credential for its own connection. The preload takes the Agent Manager's
+  address from an argument and reads the selected Coordinator's address through
+  IPC. The page keeps the credentials `Redacted`.
 - **IPC** (`src/main/DesktopIpc.ts`, `src/shared/channels.ts`). Every handler
   takes requests only from a frame at `kunkodo://app`, and only of the shape
   that the preload sends (Schema). Each service's status, as the main process
@@ -142,8 +144,12 @@ page through one narrow function of the preload (`src/shared/PreloadApi.ts`).
   never a link (`ensurePrivateDirectorySync`); the Agent Manager's log is opened
   without following a link, as 0600 (`openPrivateAppend`), and so is the
   Coordinator's. An inherited `KUNKODO_COORDINATOR_URL` is dropped: the page and
-  the Agent Manager use one Coordinator, and the app says which. The ports
-  default to 7420 and 7430. Not packaged (development, and the tests), the
+  the Agent Manager use the Coordinator selected in `desktop/coordinator.json`.
+  Joining enrolls the machine, writes its credential in the Agent Manager's
+  directory and restarts the Agent Manager with the selected URL. The page
+  proves the same credential. While joined, the local Coordinator starts only to
+  read candidates or export a selected workstream (team-coordinator 0026). The
+  ports default to 7420 and 7430. Not packaged (development, and the tests), the
   defaults are `<data root>-development` and ports 7421 and 7431, so a
   development build never runs its services on the engineer's real data.
 - **Build:** everything but Electron is bundled into `out/`

@@ -1,0 +1,84 @@
+import {
+  Enrollment,
+  enrollmentPath,
+  MachineCredential,
+  type CoordinatorUrl
+} from "@kunkodo/protocol"
+import { Effect, Schema } from "effect"
+
+export class JoinCoordinatorFailed extends Schema.TaggedError<
+  JoinCoordinatorFailed,
+  { readonly brand: unique symbol }
+>()("JoinCoordinatorFailed", {
+  reason: Schema.Literals(["refused", "unconfirmed", "settings", "running_service"])
+}) {
+  override get message() {
+    switch (this.reason) {
+      case "refused":
+        return "The Coordinator refused the enrolment code. Ask for a new code."
+      case "unconfirmed":
+        return "The Coordinator did not confirm enrolment. Treat the code as used. Ask for a new code and have an admin revoke any machine left by this attempt."
+      case "settings":
+        return "The machine enrolled, but its settings could not be saved. Get a new code after an admin revokes the machine left by this attempt."
+      case "running_service":
+        return "A local service could not stop. Check its status before moving to another Coordinator."
+    }
+  }
+}
+
+const unconfirmed = () => new JoinCoordinatorFailed({ reason: "unconfirmed" })
+const CredentialJson = Schema.fromJsonString(MachineCredential)
+
+/** The one-time code is submitted once, to the address the engineer entered. */
+export const enrollCoordinator = Effect.fn("enrollCoordinator")(function* (
+  url: CoordinatorUrl,
+  enrollment: typeof Enrollment.Type,
+  fetchRequest: typeof fetch = fetch
+) {
+  const body = yield* Schema.encodeEffect(Schema.fromJsonString(Enrollment))(enrollment).pipe(
+    Effect.mapError(() => new JoinCoordinatorFailed({ reason: "refused" }))
+  )
+  const response = yield* Effect.tryPromise({
+    try: (signal) =>
+      fetchRequest(`${url}${enrollmentPath}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        redirect: "error",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+      }),
+    catch: unconfirmed
+  })
+  if (response.status === 401) {
+    yield* Effect.tryPromise({
+      try: () => response.body?.cancel() ?? Promise.resolve(),
+      catch: unconfirmed
+    }).pipe(
+      // A refusal is definite even if the other side closed while we discarded its body.
+      Effect.ignore
+    )
+    return yield* new JoinCoordinatorFailed({ reason: "refused" })
+  }
+  if (!response.ok || response.body === null) return yield* unconfirmed()
+  const reader = response.body.getReader()
+  const text = yield* Effect.tryPromise({
+    try: async () => {
+      const decoder = new TextDecoder()
+      let size = 0
+      let json = ""
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) return json + decoder.decode()
+          size += value.byteLength
+          if (size > 1024) throw unconfirmed()
+          json += decoder.decode(value, { stream: true })
+        }
+      } finally {
+        await reader.cancel()
+      }
+    },
+    catch: unconfirmed
+  })
+  return yield* Schema.decodeEffect(CredentialJson)(text).pipe(Effect.mapError(unconfirmed))
+})

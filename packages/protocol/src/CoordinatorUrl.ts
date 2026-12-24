@@ -15,7 +15,8 @@ const isCoordinatorUrl = (text: string) => {
     url !== null &&
     (/^(https|wss):$/.test(url.protocol) ||
       (/^(http|ws):$/.test(url.protocol) && loopback.has(url.hostname))) &&
-    url.host !== "" &&
+    text.length <= 2081 &&
+    /^[a-z0-9._-]+$|^\[[a-f0-9:]+\]$/i.test(url.hostname) &&
     url.username === "" &&
     url.password === "" &&
     url.pathname === "/" &&

@@ -29,6 +29,16 @@ const registered = (
     },
     clientToken: () => Promise.resolve("the-token"),
     coordinatorToken: async () => `coordinator-${++coordinatorReads}`,
+    coordinatorAddress: async () => ({ url: "http://127.0.0.1:7430" }),
+    joinCoordinator: async () => undefined,
+    leaveCoordinator: async () => undefined,
+    localWorkstreams: async () => ({ workstreams: [] }),
+    importWorkstream: async (workstreamId) => ({
+      workstreamId,
+      cursor: 1,
+      sessions: [],
+      workflows: []
+    }),
     coordinatorStatus: () => ({ state: "running", version: "0.2.0" }),
     status: () => ({ state: "running", version: "1.0.0" }),
     notify: (notice) => notices.push(notice),
@@ -192,7 +202,7 @@ describe("registerDesktopIpc", () => {
 
   it("takes everything back when disposed", () => {
     const { channels: registeredChannels, dispose } = registered()
-    expect(registeredChannels()).toHaveLength(11)
+    expect(registeredChannels()).toHaveLength(16)
     dispose()
     expect(registeredChannels()).toEqual([])
   })

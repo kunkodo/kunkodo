@@ -1,3 +1,4 @@
+import type { MachineId } from "@kunkodo/protocol"
 import type { Store, WrapCollection } from "@kunkodo/client"
 
 /**
@@ -89,6 +90,7 @@ export interface HostConfig {
    */
   readonly coordinator: {
     readonly url: string
+    readonly machineId?: MachineId
     readonly clientToken: () => Promise<string>
   }
   /** Present only when running inside the desktop shell. */

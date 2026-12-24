@@ -11,17 +11,26 @@ import { openFakeJira } from "../../workstream-coordinator/e2e/support/FakeJiraS
 import { credentials, jiraCloudId } from "../../workstream-coordinator/src/test/FakeJira.ts"
 import { makeRepository } from "../../agent-manager/e2e/support/BuiltServer.ts"
 import { installFakeCodex } from "../../agent-manager/e2e/support/FakeCodexHome.ts"
+import { NodeFileSystem } from "@effect/platform-node"
+import { CoordinatorClient, coordinatorRpcUrl } from "@kunkodo/client"
+import {
+  enrollAdmin,
+  start as startTeam,
+  tempRoot as teamRoot
+} from "../../workstream-coordinator/e2e/support/BuiltServer.ts"
 import { assert, it } from "@effect/vitest"
 import {
   Attachment,
+  ManagerId,
   makeLink,
   SessionId,
   subscriberSession,
   Workstream,
   WorkstreamId
 } from "@kunkodo/protocol"
-import { Effect, Redacted, Schema, type Scope, Stream } from "effect"
+import { Context, Effect, Layer, Redacted, Schema, type Scope, Stream } from "effect"
 import { existsSync, mkdirSync, symlinkSync } from "node:fs"
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
 import {
@@ -1478,4 +1487,176 @@ e2e("shows turn evidence, stale review and a local push in the log and chat", (p
     assert.strictEqual(repository.pushedHead(), repository.sha)
     assert.isFalse(fake.journal().some(({ event }) => event === "forbidden"))
   })
+)
+
+e2e(
+  "joins a team, imports from the parked solo Coordinator, and returns to solo",
+  (place) =>
+    Effect.gen(function* () {
+      const team = yield* startTeam(yield* teamRoot, "", {
+        KUNKODO_COORDINATOR_LISTEN_HOST: "127.0.0.1",
+        KUNKODO_COORDINATOR_PUBLIC_ADDRESSES: "team.example"
+      })
+      const admin = yield* enrollAdmin(team)
+      const teamUrl = `http://127.0.0.1:${team.port}`
+      const teamClient = Context.get(
+        yield* Layer.build(
+          CoordinatorClient.layer({
+            url: coordinatorRpcUrl(teamUrl),
+            token: { machineId: admin.machineId, secret: Redacted.make(admin.secret) }
+          })
+        ),
+        CoordinatorClient
+      )
+      const { code } = yield* teamClient.Invite({ name: "Grace", idempotencyKey: "invite-desktop" })
+      assert.isString(code)
+      const { workstream: teamOnly } = yield* teamClient.CreateWorkstream({
+        title: "Already on the team",
+        idempotencyKey: "team-only"
+      })
+
+      const fake = installFakeCodex(place.folder)
+      const opened = yield* openApp(place, fake.environment)
+      yield* live(opened)
+      const solo = yield* coordinatorLive(place)
+      const source = yield* connectCoordinator(place)
+      const { workstream } = yield* source.CreateWorkstream({
+        title: "Desktop import",
+        idempotencyKey: "desktop-import"
+      })
+      const soloManager = yield* connect(place)
+      const originalManager = (yield* soloManager.ListWorkflowEnablements({})).position.storeId
+      const { path: repository } = makeRepository(join(place.folder, "transfer-repository"))
+      const project = yield* soloManager.RegisterProject({ path: repository, name: "Transfer" })
+      const definition = {
+        trigger: { type: "manual" },
+        steps: [
+          {
+            id: "work",
+            type: "agent",
+            agent: "codex",
+            mode: "workspace",
+            prompt: "say Done.",
+            session: "new"
+          }
+        ]
+      }
+      yield* soloManager.CreateSession({
+        projectId: project.id,
+        agent: "codex",
+        mode: "full-access",
+        checkout: "shared",
+        firstPrompt: {
+          prompt: [
+            {
+              type: "text",
+              text: `mcp write_workflow ${JSON.stringify({
+                name: "Pinned locally",
+                definition
+              })}`
+            }
+          ],
+          idempotencyKey: "pin-local",
+          workstream: { type: "none" }
+        }
+      })
+      yield* until(Effect.map(source.ListWorkflows({}), ({ workflows }) => workflows.length === 1))
+      const {
+        workflows: [pinned]
+      } = yield* source.ListWorkflows({})
+      assert(pinned !== undefined)
+      const { enablement } = yield* soloManager.EnableWorkflow({
+        workflowId: pinned.id,
+        workstreamId: workstream.id,
+        projectId: project.id,
+        version: 1,
+        idempotencyKey: "enable-local"
+      })
+      assert.isTrue(enablement.enabled)
+      yield* attempt("join the team", () =>
+        opened.page.evaluate(
+          ({ url, inviteCode }) => window.kunkodo.joinCoordinator({ url, code: inviteCode }),
+          { url: teamUrl, inviteCode: code! }
+        )
+      )
+      yield* until(Effect.map(opened.shows("connection"), (value) => value === "Connected"))
+      const address = yield* attempt("read the team address", () =>
+        opened.page.evaluate(() => window.kunkodo.coordinatorAddress())
+      )
+      assert.strictEqual(address.url, teamUrl)
+      yield* until(
+        Effect.map(cachedRow(place, "workstreams", teamOnly.id), (row) => row !== undefined)
+      )
+      assert.isString(address.machineId)
+      const { machines } = yield* teamClient.ListMembers({})
+      assert.deepInclude(
+        machines.find(({ id }) => id === address.machineId)!,
+        {
+          managerId: ManagerId.make(originalManager),
+          label: hostname()
+        }
+      )
+      const teamManager = yield* connect(place)
+      const joined = yield* teamManager.ListWorkflowEnablements({})
+      assert.notStrictEqual(joined.position.storeId, originalManager)
+      assert.isEmpty(joined.enablements)
+      assert.isEmpty(yield* coordinatorsAt(place))
+      assert.isTrue(existsSync(join(place.dataRoot, "agent-manager", "machine-credential.json")))
+
+      const local = yield* attempt("list import candidates", () =>
+        opened.page.evaluate(() => window.kunkodo.localWorkstreams())
+      )
+      assert.deepEqual(local.workstreams, [workstream])
+      const imported = yield* attempt("import the workstream", () =>
+        opened.page.evaluate(
+          (id) => window.kunkodo.importWorkstream(id, crypto.randomUUID()),
+          workstream.id
+        )
+      )
+      assert.strictEqual(imported.workstreamId, workstream.id)
+      assert.deepInclude(imported.workflows[0]!, {
+        name: "Pinned locally",
+        version: 1,
+        enablements: 1
+      })
+      const reenabled = yield* teamManager.EnableWorkflow({
+        workflowId: pinned.id,
+        workstreamId: workstream.id,
+        projectId: project.id,
+        version: 1,
+        idempotencyKey: "enable-local"
+      })
+      assert.isTrue(reenabled.enablement.enabled)
+      assert.notStrictEqual(reenabled.enablement.id, enablement.id)
+      assert.deepEqual(
+        (yield* teamClient.GetWorkstream({ workstreamId: workstream.id })).workstream,
+        workstream
+      )
+      assert.isEmpty(yield* coordinatorsAt(place))
+
+      yield* attempt("quit while joined", () => opened.app.close())
+      const reopened = yield* openApp(place)
+      yield* until(Effect.map(reopened.shows("connection"), (value) => value === "Connected"))
+      const persisted = yield* attempt("read the persisted Coordinator address", () =>
+        reopened.page.evaluate(() => window.kunkodo.coordinatorAddress())
+      )
+      assert.deepEqual(persisted, address)
+      assert.isEmpty(yield* coordinatorsAt(place))
+      yield* attempt("leave the team", () =>
+        reopened.page.evaluate(() => window.kunkodo.leaveCoordinator())
+      )
+      yield* until(Effect.map(reopened.shows("connection"), (value) => value === "Connected"))
+      assert.strictEqual((yield* coordinatorLive(place)).changeLogId, solo.changeLogId)
+      assert.strictEqual(
+        (yield* (yield* connect(place)).ListWorkflowEnablements({})).position.storeId,
+        originalManager
+      )
+      assert.isFalse(existsSync(join(place.dataRoot, "agent-manager", "machine-credential.json")))
+      const soloAgain = yield* (yield* connect(place)).ListWorkflowEnablements({})
+      assert.deepEqual(
+        soloAgain.enablements.map(({ id }) => id),
+        [enablement.id]
+      )
+    }).pipe(Effect.provide(NodeFileSystem.layer)),
+  120_000
 )

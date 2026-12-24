@@ -75,6 +75,11 @@ export const coordinatorLayerWith = (handlers: Partial<Handlers> = {}) =>
   Layer.effect(CoordinatorClient, RpcTest.makeClient(ClientCoordinatorRpcs)).pipe(
     Layer.provide(
       ClientCoordinatorRpcs.toLayer({
+        ExportWorkstream: unused,
+        RecordSoloWorkflowExportPins: unused,
+        ImportWorkstreamPage: unused,
+        FinishWorkstreamImport: unused,
+        CancelWorkstreamImport: unused,
         Health: unused,
         Shutdown: unused,
         ListMembers: unused,
@@ -132,6 +137,11 @@ export const fakeCoordinator = Effect.fn("fakeCoordinator")(function* (
     ).pipe(
       Layer.provide(
         ClientCoordinatorRpcs.toLayer({
+          ExportWorkstream: unused,
+          RecordSoloWorkflowExportPins: unused,
+          ImportWorkstreamPage: unused,
+          FinishWorkstreamImport: unused,
+          CancelWorkstreamImport: unused,
           Health: unused,
           Shutdown: unused,
           ListMembers: unused,

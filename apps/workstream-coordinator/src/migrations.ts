@@ -530,7 +530,42 @@ export const migrationSteps = {
         timestamp BIGINT NOT NULL,
         update_json TEXT NOT NULL,
         cut BIGINT CHECK (cut > 0),
+        export_revision BIGINT NOT NULL DEFAULT 0,
         PRIMARY KEY (session_id, cursor)
+      )
+    `
+    yield* sql`
+      CREATE TABLE workflow_export_pins (
+        enablement_id TEXT PRIMARY KEY NOT NULL,
+        machine_id TEXT REFERENCES machines(id),
+        workstream_id TEXT NOT NULL,
+        workflow_id TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        operation BIGINT NOT NULL,
+        active INTEGER NOT NULL CHECK (active IN (0, 1))
+      )
+    `
+    yield* sql`CREATE INDEX workflow_export_pins_workstream ON workflow_export_pins (workstream_id)`
+    yield* sql`CREATE TABLE workflow_export_revision (revision BIGINT NOT NULL)`
+    yield* sql`INSERT INTO workflow_export_revision (revision) VALUES (0)`
+    yield* sql`CREATE TABLE transcript_export_revision (revision BIGINT NOT NULL)`
+    yield* sql`INSERT INTO transcript_export_revision (revision) VALUES (0)`
+    yield* sql`
+      CREATE TABLE workstream_imports (
+        id TEXT PRIMARY KEY NOT NULL,
+        owner TEXT NOT NULL UNIQUE,
+        header_json TEXT NOT NULL,
+        updated_at BIGINT NOT NULL,
+        receipt_json TEXT
+      )
+    `
+    yield* sql`
+      CREATE TABLE workstream_import_pages (
+        import_id TEXT NOT NULL REFERENCES workstream_imports(id) ON DELETE CASCADE,
+        page_index BIGINT NOT NULL,
+        complete INTEGER NOT NULL CHECK (complete IN (0, 1)),
+        records_json TEXT NOT NULL,
+        PRIMARY KEY (import_id, page_index)
       )
     `
     // The accounts that each machine's write tokens are for, as it last
