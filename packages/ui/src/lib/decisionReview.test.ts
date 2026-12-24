@@ -78,7 +78,7 @@ describe("review reasons", () => {
     expect(
       reasonText({ type: "agent_supersede", decisionId: entryId(2) }, entryId(3), find)
     ).toEqual({
-      text: "An agent superseded a decision you had approved:",
+      text: "An agent superseded an approved decision:",
       source: { id: entryId(2), name: "Poll" }
     })
     expect(reasonText({ type: "unvouched_event" }, entryId(1), find)).toEqual({

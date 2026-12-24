@@ -21,6 +21,7 @@ import {
   trustText,
   trustWarns
 } from "../../lib/forge.ts"
+import { AuthorName } from "../team/AuthorName.tsx"
 import { ForgeAuthorLine, ForgeItemBadges, ForgeItemLink } from "../workstream/ForgeItem.tsx"
 import { WebLink } from "../workstream/WebLink.tsx"
 import { Markdown } from "./Markdown.tsx"
@@ -233,7 +234,9 @@ export function EventCard({
       {heading(disputed ? "Decision disputed" : "Decision superseded")}
       <p className="flex flex-wrap items-baseline gap-x-1 text-sm">
         <Icon aria-hidden className="size-3.5 shrink-0 self-center text-muted-foreground" />
-        <span className="font-medium">{event.author.name}</span>
+        <span className="font-medium">
+          <AuthorName author={event.author} />
+        </span>
         <span>{disputed ? "disputed" : "superseded"}</span>
         <DecisionLink
           workstreamId={event.workstreamId}

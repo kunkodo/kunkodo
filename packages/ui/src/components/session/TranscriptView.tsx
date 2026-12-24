@@ -10,9 +10,11 @@ import type {
 } from "@kunkodo/protocol"
 import { Link } from "@tanstack/react-router"
 import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual"
+import { Scissors } from "lucide-react"
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { modeName, modelName } from "../../lib/options.ts"
 import { answerEntry, words, type AnswerFeedback } from "../../lib/transcript.ts"
+import { byteCount } from "../../lib/team.ts"
 import { Button } from "../ui/button.tsx"
 import type { ForgeItemLookup } from "../../hooks/useForge.ts"
 import { EventCard } from "./EventCard.tsx"
@@ -84,6 +86,13 @@ interface TranscriptViewProps {
   readonly disabled?: boolean | undefined
   /** No answer can be sent now; answers can still be begun. */
   readonly blocked?: boolean | undefined
+  /** Whose prompts these are: the reader's own unless it says otherwise. */
+  readonly speaker?: string | undefined
+  /**
+   * The machine the session is on, for the Coordinator's copy of its
+   * transcript: requests are answered there, and it has what was cut here.
+   */
+  readonly copiedFrom?: string | undefined
   readonly onPermission: (
     entry: Extract<TranscriptEntry, { type: "permission" }>,
     outcome: PermissionOutcome
@@ -134,14 +143,28 @@ function PlanRow({
   )
 }
 
+/** Says that the Coordinator's copy of an entry is not whole (team-coordinator 0005). */
+function CutMark({ bytes, place }: { readonly bytes: number; readonly place: string }) {
+  return (
+    <p className="mt-1.5 flex items-center gap-1.5 text-xs text-amber-800 dark:text-amber-400">
+      <Scissors aria-hidden className="size-3 shrink-0" />
+      <span>
+        Cut in this copy: {byteCount(bytes)} left out. The whole of it is on {place}.
+      </span>
+    </p>
+  )
+}
+
 /** What started the run whose step this session is, where it was no event. */
 function RunStart({
-  trigger
+  trigger,
+  speaker
 }: {
+  readonly speaker: string
   readonly trigger: Exclude<WorkflowTrigger, { readonly type: "event" }>
 }) {
   if (trigger.type === "manual")
-    return <p className="text-xs text-muted-foreground">You started this run by hand.</p>
+    return <p className="text-xs text-muted-foreground">{speaker} started this run by hand.</p>
   if (trigger.type === "unknown")
     return (
       <p className="text-xs text-muted-foreground">
@@ -178,6 +201,8 @@ function TranscriptRow({
   sessionId,
   disabled,
   blocked,
+  speaker = "You",
+  copiedFrom,
   onPermission,
   onQuestion
 }: Omit<TranscriptViewProps, "items" | "pointers" | "startAt"> & {
@@ -200,7 +225,7 @@ function TranscriptRow({
       const said = (
         <div className="ml-auto w-fit max-w-full space-y-1 rounded-lg bg-muted px-3 py-2">
           <p className="text-xs font-medium text-muted-foreground">
-            {step ? "Workflow step" : "You"}
+            {step ? "Workflow step" : speaker}
             {label && ` · ${label}`}
           </p>
           {entry.content === null ? (
@@ -225,7 +250,7 @@ function TranscriptRow({
               sessionId={sessionId}
             />
           ) : (
-            <RunStart trigger={trigger} />
+            <RunStart trigger={trigger} speaker={speaker} />
           )}
           {said}
         </div>
@@ -283,6 +308,7 @@ function TranscriptRow({
           modes={options?.modes}
           disabled={disabled}
           blocked={blocked}
+          waitingAt={copiedFrom}
           onAnswer={(outcome) => onPermission(entry, outcome)}
         />
       )
@@ -294,6 +320,7 @@ function TranscriptRow({
           feedback={feedback[entry.id]}
           disabled={disabled}
           blocked={blocked}
+          waitingAt={copiedFrom}
           onAnswer={(outcome) => onQuestion(entry, outcome)}
         />
       )
@@ -554,6 +581,11 @@ export function TranscriptView({
                   tabIndex={-1}
                 >
                   <TranscriptRow entry={entry} waiting={waiting} {...rowProps} />
+                  {rowProps.copiedFrom === undefined ||
+                  entry.type === "pointer" ||
+                  entry.cut === undefined ? null : (
+                    <CutMark bytes={entry.cut} place={rowProps.copiedFrom} />
+                  )}
                 </li>
               )
             })}
@@ -562,7 +594,7 @@ export function TranscriptView({
       </div>
       {items.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-1.5">
-          {firstRequest !== undefined && (
+          {firstRequest !== undefined && rowProps.copiedFrom === undefined && (
             <Button
               type="button"
               variant="outline"

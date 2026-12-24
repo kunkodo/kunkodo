@@ -1573,12 +1573,43 @@ e2e(
         idempotencyKey: "enable-local"
       })
       assert.isTrue(enablement.enabled)
-      yield* attempt("join the team", () =>
-        opened.page.evaluate(
-          ({ url, inviteCode }) => window.kunkodo.joinCoordinator({ url, code: inviteCode }),
-          { url: teamUrl, inviteCode: code! }
-        )
+      const { page } = opened
+      const settings = (name: string) => page.getByRole("region", { name, exact: true })
+      const joinWith = (codeTyped: string) =>
+        attempt("join the team from Settings", async () => {
+          const section = settings("Coordinator")
+          await section.getByLabel("Address").fill(teamUrl)
+          await section.getByLabel("Code").fill(codeTyped)
+          await section.getByRole("button", { name: "Join", exact: true }).click()
+        })
+      yield* attempt("open the form to join", async () => {
+        await page.getByRole("link", { name: "Settings" }).click()
+        const section = settings("Coordinator")
+        await section.getByText("This machine uses its own Workstream Coordinator.").waitFor()
+        await section.getByRole("button", { name: "Join a team Coordinator…" }).click()
+      })
+      // A code the team never gave: refused, dropped, and the solo Coordinator kept.
+      yield* joinWith("x".repeat(22))
+      yield* attempt("see the code refused", () =>
+        settings("Coordinator")
+          .getByText(/refused the code/)
+          .waitFor()
       )
+      assert.strictEqual(
+        yield* attempt("read the code's field", () =>
+          settings("Coordinator").getByLabel("Code").inputValue()
+        ),
+        ""
+      )
+      yield* joinWith(code!)
+      yield* attempt("see the team's Coordinator in Settings", async () => {
+        await settings("Coordinator").getByText(teamUrl).waitFor({ timeout: 60_000 })
+        // Grace, as invited, on this machine: a member, who changes nobody.
+        const members = settings("Members and machines")
+        await members.getByText("Grace", { exact: true }).waitFor()
+        await members.getByText("This machine", { exact: true }).waitFor()
+        await members.getByText(/Only an admin can invite people/).waitFor()
+      })
       yield* until(Effect.map(opened.shows("connection"), (value) => value === "Connected"))
       const address = yield* attempt("read the team address", () =>
         opened.page.evaluate(() => window.kunkodo.coordinatorAddress())
@@ -1603,23 +1634,16 @@ e2e(
       assert.isEmpty(yield* coordinatorsAt(place))
       assert.isTrue(existsSync(join(place.dataRoot, "agent-manager", "machine-credential.json")))
 
-      const local = yield* attempt("list import candidates", () =>
-        opened.page.evaluate(() => window.kunkodo.localWorkstreams())
-      )
-      assert(local.status === "done")
-      assert.deepEqual(local.value.workstreams, [workstream])
-      const imported = yield* attempt("import the workstream", () =>
-        opened.page.evaluate(
-          (id) => window.kunkodo.importWorkstream(id, crypto.randomUUID()),
-          workstream.id
-        )
-      )
-      assert(imported.status === "done")
-      assert.strictEqual(imported.value.workstreamId, workstream.id)
-      assert.deepInclude(imported.value.workflows[0]!, {
-        name: "Pinned locally",
-        version: 1,
-        enablements: 1
+      yield* attempt("import the workstream from Settings", async () => {
+        const section = settings("Import workstreams")
+        await section.getByRole("button", { name: "Show this machine's workstreams" }).click()
+        await section.getByRole("checkbox", { name: /Desktop import/ }).check({ timeout: 45_000 })
+        await section.getByRole("button", { name: "Import 1 workstream" }).click()
+        // The enablement stays behind, by the session that wrote its version.
+        await section
+          .getByRole("list", { name: "What did not move" })
+          .getByText(/Wrote version 1 of the workflow “Pinned locally”/)
+          .waitFor({ timeout: 60_000 })
       })
       const reenabled = yield* teamManager.EnableWorkflow({
         workflowId: pinned.id,
@@ -1644,9 +1668,15 @@ e2e(
       )
       assert.deepEqual(persisted, address)
       assert.isEmpty(yield* coordinatorsAt(place))
-      yield* attempt("leave the team", () =>
-        reopened.page.evaluate(() => window.kunkodo.leaveCoordinator())
-      )
+      yield* attempt("leave the team from Settings", async () => {
+        await reopened.page.getByRole("link", { name: "Settings" }).click()
+        const section = reopened.page.getByRole("region", { name: "Coordinator", exact: true })
+        await section.getByRole("button", { name: "Leave the team…" }).click()
+        await section.getByRole("button", { name: "Leave the team", exact: true }).click()
+        await section
+          .getByText("This machine uses its own Workstream Coordinator.")
+          .waitFor({ timeout: 60_000 })
+      })
       yield* until(Effect.map(reopened.shows("connection"), (value) => value === "Connected"))
       assert.strictEqual((yield* coordinatorLive(place)).changeLogId, solo.changeLogId)
       assert.strictEqual(

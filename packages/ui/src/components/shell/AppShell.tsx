@@ -19,6 +19,7 @@ import { cleanMemory } from "../../lib/memory.ts"
 import type { InboxAlerts } from "../../lib/needsInput.ts"
 import { groupSessions, sessionTitle } from "../../lib/sessions.ts"
 import {
+  teamAddress,
   useCoordinatorUnavailable,
   useWorkstreamProjects,
   useWorkstreams
@@ -133,12 +134,13 @@ function CoordinatorStatus({
   const problem = connectionProblem(
     useStore(client.connection),
     useStore(desktop?.coordinator ?? noStatus),
-    "coordinator"
+    "coordinator",
+    teamAddress(client.target)
   )
   return (
     <CoordinatorNotice
       problem={problem}
-      onStart={desktop?.startCoordinator}
+      onStart={client.canStart ? desktop?.startCoordinator : undefined}
       onRetry={client.reconnect}
     />
   )

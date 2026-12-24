@@ -1,0 +1,106 @@
+import type {
+  CoordinatorMoveHost,
+  CoordinatorMoveOutcome,
+  WorkstreamImportResult
+} from "@kunkodo/client"
+import type { Workstream } from "@kunkodo/protocol"
+import { useDraft } from "../AppMemory.tsx"
+import { moveProblem } from "../lib/team.ts"
+
+/** How one workstream's import stands. */
+export type ImportItem =
+  | { readonly status: "waiting" | "importing" }
+  | { readonly status: "done"; readonly result: WorkstreamImportResult }
+  | { readonly status: "refused"; readonly problem: string }
+  /** No answer: it may have been imported. The transfer is kept, to ask the same again. */
+  | { readonly status: "unconfirmed"; readonly problem: string; readonly transferId: string }
+
+export interface ImportState {
+  /** This machine's own workstreams, once they were asked for. */
+  readonly workstreams?: ReadonlyArray<Workstream>
+  readonly reading: boolean
+  readonly problem?: string
+  readonly chosen: ReadonlyArray<string>
+  readonly items: Readonly<Record<string, ImportItem>>
+}
+
+const nothing: ImportState = { reading: false, chosen: [], items: {} }
+
+const lost = () => ({ status: "unconfirmed" }) as const
+
+export const isImporting = ({ items }: ImportState): boolean =>
+  Object.values(items).some(({ status }) => status === "waiting" || status === "importing")
+
+/**
+ * Importing workstreams from this machine's own Coordinator, one after
+ * another, since a machine has one import at a time (team-coordinator 0026).
+ * How it goes is kept while the page is open, so that Settings can be left
+ * meanwhile. One without an answer ends the run: the next would replace what
+ * Retry asks for.
+ */
+export const useImport = (
+  host: Pick<CoordinatorMoveHost, "localWorkstreams" | "importWorkstream"> | undefined
+) => {
+  const [state, setState] = useDraft<ImportState>("coordinator:import", nothing)
+  const settle = (id: string, item: ImportItem | undefined) =>
+    setState((before) => {
+      const { [id]: _before, ...rest } = before.items
+      return {
+        ...before,
+        items: item === undefined ? rest : { ...rest, [id]: item },
+        chosen:
+          item?.status === "done" ? before.chosen.filter((other) => other !== id) : before.chosen
+      }
+    })
+  /** Resolves to whether the next one may go. */
+  const send = async (id: string, transferId: string): Promise<boolean> => {
+    if (host === undefined) return false
+    settle(id, { status: "importing" })
+    const outcome: CoordinatorMoveOutcome<WorkstreamImportResult> = await host
+      .importWorkstream(id, transferId)
+      .catch(lost)
+    const problem = moveProblem("import", outcome) ?? ""
+    settle(
+      id,
+      outcome.status === "done"
+        ? { status: "done", result: outcome.value }
+        : outcome.status === "refused"
+          ? { status: "refused", problem }
+          : { status: "unconfirmed", problem, transferId }
+    )
+    return outcome.status !== "unconfirmed"
+  }
+  return {
+    state,
+    async list() {
+      if (host === undefined || state.reading) return
+      setState(({ problem: _gone, ...before }) => ({ ...before, reading: true }))
+      const outcome = await host.localWorkstreams().catch(lost)
+      const problem = moveProblem("list", outcome)
+      setState((before) => ({
+        ...before,
+        reading: false,
+        ...(problem === undefined ? {} : { problem }),
+        ...(outcome.status === "done" ? { workstreams: outcome.value.workstreams } : {})
+      }))
+    },
+    choose(id: string, chosen: boolean) {
+      setState((before) => ({
+        ...before,
+        chosen: [...before.chosen.filter((other) => other !== id), ...(chosen ? [id] : [])]
+      }))
+    },
+    async start(ids: ReadonlyArray<string>) {
+      if (ids.length === 0 || isImporting(state)) return
+      for (const id of ids) settle(id, { status: "waiting" })
+      let next = 0
+      while (next < ids.length && (await send(ids[next]!, crypto.randomUUID()))) next++
+      // Those not reached stay chosen, with nothing to say of them.
+      for (const id of ids.slice(next + 1)) settle(id, undefined)
+    },
+    retry(id: string) {
+      const item = state.items[id]
+      if (item?.status === "unconfirmed" && !isImporting(state)) void send(id, item.transferId)
+    }
+  }
+}

@@ -106,17 +106,25 @@ const unavailable = async (): Promise<never> => {
 
 export function fakeChat(
   rows: readonly TranscriptEntry[] = [],
-  transcript: TranscriptStatus = { plans: {} }
+  transcript: TranscriptStatus = { plans: {} },
+  /** The Coordinator's copy of a session on another machine, with where its feed is. */
+  remote?: { readonly status: FeedStatus }
 ) {
   const entries = listOf("transcript", rows)
+  const status = remote?.status ?? "live"
   const progress = settable<ReturnType<FakeChat["progress"]["getSnapshot"]>>({
-    status: "live",
-    position: { cursor: 0, inFlight: [], status: transcript }
+    status,
+    position: {
+      cursor: 0,
+      inFlight: [],
+      status: transcript,
+      ...(remote === undefined ? {} : { remote: true })
+    }
   })
   const state = settable<ReturnType<FakeChat["state"]["getSnapshot"]>>({
-    status: "live",
+    status,
     transcript,
-    readOnly: false
+    readOnly: remote !== undefined
   })
   const chat: FakeChat = {
     entries: entries.collection as unknown as FakeChat["entries"],
@@ -224,7 +232,11 @@ export const fakeClient = (options: FakeClientOptions = {}) => {
         return found
       })
   } satisfies Pick<AppClient, "getSession">
-  const coordinator = fakeCoordinator(options.coordinator, options.sessions)
+  const coordinator = fakeCoordinator(
+    options.coordinator,
+    options.sessions,
+    (id) => sessions.collection.has(id) || options.sessions?.some((row) => row.id === id) === true
+  )
   const workflow = options.workflows
   const enablements = listOf("workflow-enablement", workflow?.enablements ?? [])
   const runs = listOf(

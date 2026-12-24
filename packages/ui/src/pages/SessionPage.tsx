@@ -1,12 +1,6 @@
-import {
-  type EntryRow,
-  type PendingAction,
-  sessionPointers,
-  type TranscriptEntry
-} from "@kunkodo/client"
+import type { PendingAction, TranscriptEntry } from "@kunkodo/client"
 import type {
   CreatedSession,
-  EntryId,
   PermissionOutcome,
   Project,
   QuestionOutcome,
@@ -23,7 +17,9 @@ import { useAppMemory, useKeyed } from "../AppMemory.tsx"
 import { connectionNoticeId } from "../components/connection/ConnectionNotice.tsx"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
+import { SessionLayout } from "../components/session/SessionLayout.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
+import { UsageLine } from "../components/session/UsageLine.tsx"
 import { transcriptCursorOf } from "../components/workstream/Evidence.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { SessionFollowing } from "../components/workstream/SessionFollowing.tsx"
@@ -34,6 +30,8 @@ import { useNotConnected } from "../hooks/useConnection.ts"
 import { useForgeItems } from "../hooks/useForge.ts"
 import { useProjects, useSessionSummaries } from "../hooks/useLists.ts"
 import { usePageTitle } from "../hooks/usePageTitle.ts"
+import { useDecisionNames, useSessionPointers } from "../hooks/useSessionRecords.ts"
+import { useSessionPlaces, useSharesTranscript } from "../hooks/useTeam.ts"
 import {
   type KnownStart,
   useCoordinatorProblem,
@@ -42,12 +40,12 @@ import {
   useWorkstreamsBlocked
 } from "../hooks/useWorkstreams.ts"
 import { describeError, isTagged } from "../lib/errors.ts"
-import { entryName } from "../lib/links.ts"
 import { forgetResolvedQuestions } from "../lib/memory.ts"
 import { activityOf, sessionTitle } from "../lib/sessions.ts"
 import { transcriptItems, type AnswerFeedback } from "../lib/transcript.ts"
 import { groupWorkstreams, startFailure } from "../lib/workstreams.ts"
 import { Page } from "./Page.tsx"
+import { RemoteSession } from "./RemoteSession.tsx"
 
 const empty: readonly TranscriptEntry[] = []
 
@@ -55,7 +53,8 @@ export type SessionShown = "session" | "loading" | "missing"
 
 /**
  * The session page around its chat: the chat once the session is known, else
- * why not. "Missing" only once the Agent Manager said it has no such session.
+ * why not. "Missing" only once the Agent Manager said it has no such session
+ * and the Coordinator's record has it in no workstream.
  */
 export function SessionView({
   children,
@@ -80,7 +79,10 @@ export function SessionView({
       {shown === "session" ? (
         children
       ) : shown === "missing" ? (
-        <Page title="No such session" description="The Agent Manager has no session by this id." />
+        <Page
+          title="No such session"
+          description="The Agent Manager has no session by this id, and the Workstream Coordinator knows of none on another machine."
+        />
       ) : (
         // Failed, until asked again: then loading once more, on the same
         // heading element, so that focus stays on Retry.
@@ -110,35 +112,6 @@ export function SessionView({
           )}
         </Page>
       )}
-    </div>
-  )
-}
-
-/**
- * The parts of a session's page, one above the other: the header, bounded,
- * then the transcript, which keeps at least a few lines in a small window,
- * then the rest. The page scrolls when even that does not fit.
- */
-export function SessionLayout({
-  header,
-  status,
-  transcript,
-  footer
-}: {
-  readonly header: ReactNode
-  readonly status?: ReactNode
-  readonly transcript: ReactNode
-  readonly footer: ReactNode
-}) {
-  return (
-    <div className="flex h-full min-h-0 flex-col">
-      {header}
-      {status}
-      {/* 200px: 160 for reading, and the transcript's row of controls (37px). */}
-      <div data-slot="session-transcript" className="flex min-h-50 flex-1 flex-col">
-        {transcript}
-      </div>
-      {footer}
     </div>
   )
 }
@@ -380,26 +353,7 @@ function SessionChat({
       }
       footer={
         <>
-          {usage && (
-            <div
-              role="group"
-              aria-label="Usage"
-              className="flex shrink-0 flex-wrap justify-end gap-x-3 px-4 py-1.5 text-xs text-muted-foreground"
-            >
-              {(usage.used !== undefined || usage.size !== undefined) && (
-                <span>
-                  Context: {usage.used?.toLocaleString() ?? "—"}
-                  {usage.size === undefined ? "" : ` / ${usage.size.toLocaleString()}`} tokens
-                </span>
-              )}
-              {usage.cost && (
-                <span>
-                  Cost: {usage.cost.amount.toLocaleString(undefined, { maximumFractionDigits: 6 })}{" "}
-                  {usage.cost.currency}
-                </span>
-              )}
-            </div>
-          )}
+          <UsageLine usage={usage} />
           <Composer
             draftKey={session.id}
             disabledReason={
@@ -429,31 +383,6 @@ function SessionChat({
       }
     />
   )
-}
-
-/** The outside actions recorded for the session, from the Coordinator's entries, in log order. */
-const useSessionPointers = (sessionId: SessionSummary["id"]) => {
-  const { client } = useApp()
-  const { data } = useLiveQuery(() => client.coordinator.entries)
-  return useMemo(
-    () => sessionPointers(sessionId, (data as ReadonlyArray<EntryRow> | undefined) ?? []),
-    [data, sessionId]
-  )
-}
-
-/** A decision's name from the Coordinator's entries, for an event's card. */
-const useDecisionNames = () => {
-  const { client } = useApp()
-  const { data } = useLiveQuery(() => client.coordinator.entries)
-  return useMemo(() => {
-    const byId = new Map(
-      ((data as ReadonlyArray<EntryRow> | undefined) ?? []).map((entry) => [entry.id, entry])
-    )
-    return (id: EntryId) => {
-      const entry = byId.get(id)
-      return entry === undefined ? undefined : entryName(entry)
-    }
-  }, [data])
 }
 
 /**
@@ -498,6 +427,7 @@ function SessionWorkstreamBar({
   const { workstreams } = useWorkstreams()
   const unavailable = useCoordinatorProblem()
   const blocked = useWorkstreamsBlocked()
+  const sharing = useSharesTranscript(sessionId)
   const list = useMemo(
     () => groupWorkstreams(workstreams).flatMap((group) => group.workstreams),
     [workstreams]
@@ -523,6 +453,7 @@ function SessionWorkstreamBar({
       workstreams={list}
       unavailable={unavailable}
       blocked={blocked}
+      sharing={sharing}
       shows={(answer) => answer.cursor <= cursor}
       onChange={(input) =>
         input.type === "attach"
@@ -591,11 +522,33 @@ const asSummary = (session: Session): SessionSummary => ({
 })
 
 /**
+ * A session of this machine, or its read-only copy where the client found that
+ * the Agent Manager no longer has what the list last said.
+ */
+function KnownSession({
+  session,
+  project
+}: {
+  readonly session: SessionSummary
+  readonly project: Project | undefined
+}) {
+  const { client } = useApp()
+  const { readOnly } = useStore(client.session(session.id).state)
+  return readOnly ? (
+    <RemoteSession sessionId={session.id} />
+  ) : (
+    <SessionChat session={session} project={project} />
+  )
+}
+
+/**
  * A session's page. The session comes from the list; one this page created
  * shows at once from `CreateSession`'s answer, and one the list does not have
- * (yet) is asked of the Agent Manager directly: only its answer that there is
- * no such session makes the page say so. A list that is slow or reconnecting
- * shows the session as loading, never as missing.
+ * (yet) is asked of the Agent Manager directly. Only its answer that it has no
+ * such session opens the Coordinator's copy, read-only, of one that is or was
+ * in a workstream (team-coordinator 0008), or makes the page say that there is
+ * none. A list that is slow or reconnecting shows the session as loading,
+ * never as missing or as another machine's.
  */
 export function SessionPage() {
   const { client } = useApp()
@@ -614,17 +567,32 @@ export function SessionPage() {
   const found = created ?? asked.data
   const session = listed ?? (found === undefined ? undefined : asSummary(found))
   const project = projects.find((candidate) => candidate.id === session?.projectId)
-  const missing =
-    session === undefined && isTagged(asked.error) && asked.error._tag === "SessionNotFound"
-  const shown: SessionShown = session !== undefined ? "session" : missing ? "missing" : "loading"
+  // Kept while the Agent Manager is asked again, which clears the query's error.
+  const [absent, setAbsent] = useState<string>()
+  if (
+    absent !== sessionId &&
+    session === undefined &&
+    isTagged(asked.error) &&
+    asked.error._tag === "SessionNotFound"
+  )
+    setAbsent(sessionId)
+  const notHere = session === undefined && absent === sessionId
+  const places = useSessionPlaces()
+  const elsewhere = notHere && places.place(sessionId as SessionId).attached
+  const missing = notHere && !elsewhere && places.live
+  const coordinatorProblem = useCoordinatorProblem()
+  const shown: SessionShown =
+    session !== undefined || elsewhere ? "session" : missing ? "missing" : "loading"
   // The last failure stays while asking again: a new fetch clears the
   // query's own error, and with it the note and its button.
   const [failure, setFailure] = useState<unknown>()
   if (asked.error !== null && asked.error !== failure) setFailure(asked.error)
   if (asked.error === null && asked.data !== undefined && failure !== undefined)
     setFailure(undefined)
-  const note =
-    failure !== undefined && !missing && session === undefined
+  const failed = failure !== undefined && !notHere && session === undefined
+  const note = notHere
+    ? `This machine does not have it. Kunkodo cannot tell yet whether another one does. ${coordinatorProblem ?? "Waiting for the Workstream Coordinator's record to catch up."}`
+    : failed
       ? `The session list does not have it yet, and the Agent Manager could not be asked: ${describeError(failure)}`
       : undefined
   const unavailable = useNotConnected()
@@ -637,11 +605,15 @@ export function SessionPage() {
     <SessionView
       shown={shown}
       note={note}
-      onRetry={() => void asked.refetch()}
+      onRetry={failed ? () => void asked.refetch() : undefined}
       retrying={asked.isFetching}
       unavailable={unavailable}
     >
-      {session && <SessionChat key={session.id} session={session} project={project} />}
+      {session !== undefined ? (
+        <KnownSession key={session.id} session={session} project={project} />
+      ) : elsewhere ? (
+        <RemoteSession key={sessionId} sessionId={sessionId as SessionId} />
+      ) : null}
     </SessionView>
   )
 }

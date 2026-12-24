@@ -42,6 +42,20 @@ const words: Record<Service, ServiceWords> = {
   }
 }
 
+/** The Coordinator a team shares, at its address (team-coordinator 0008). */
+const teamWords = (address: string): ServiceWords => ({
+  name: "team's Workstream Coordinator",
+  without: `It is at ${address}. ${words.coordinator.without}`,
+  retrying: `It is at ${address}. ${words.coordinator.retrying}`
+})
+
+/** Why a revoked machine is not connected, and the one way on: nothing here tries again. */
+const revoked = (address: string | undefined): ConnectionProblem => ({
+  title: "This machine was revoked.",
+  detail: `The team's Workstream Coordinator${address === undefined ? "" : ` at ${address}`} no longer takes this machine, so Kunkodo does not try again. Sessions still work; workstreams show what was last read. To go on, leave the team in Settings, or leave it and join again with a new code from an admin.`,
+  bad: true
+})
+
 const unproven = (
   name: string
 ): Record<Extract<Connection, { status: "unproven" }>["step"], string> => ({
@@ -55,17 +69,21 @@ const unproven = (
  * Manager unless `service` says otherwise), in plain words, or `undefined`
  * while it is connected. What the desktop app's main process says comes
  * first: it knows why there is nothing to connect to. Both services have
- * the same states (workstream-coordinator-core 0027).
+ * the same states (workstream-coordinator-core 0027). A team's Coordinator, at
+ * the `team` address, is not the main process's to start, so what that says
+ * is about another one.
  */
 export const connectionProblem = (
   connection: Connection,
   status: AgentManagerStatus | undefined,
-  service: Service = "agentManager"
+  service: Service = "agentManager",
+  team?: string
 ): ConnectionProblem | undefined => {
   if (connection.status === "live") return undefined
-  if (connection.status === "revoked") return { title: "This machine was revoked.", bad: true }
-  const { name, without, retrying } = words[service]
-  switch (status?.state) {
+  if (connection.status === "revoked") return revoked(team)
+  const { name, without, retrying } = team === undefined ? words[service] : teamWords(team)
+  const local = team === undefined ? status : undefined
+  switch (local?.state) {
     case "stopped":
       return {
         title: `The ${name} is stopped.`,
@@ -79,7 +97,7 @@ export const connectionProblem = (
     case "failed":
       return {
         title: `The ${name} is not running.`,
-        detail: service === "agentManager" ? status.problem : `${status.problem} ${without}`,
+        detail: service === "agentManager" ? local.problem : `${local.problem} ${without}`,
         bad: true,
         action: "start"
       }
@@ -89,7 +107,7 @@ export const connectionProblem = (
     case "restarting":
       return {
         title: `Replacing the ${name}…`,
-        detail: `Version ${status.from} is being replaced by this app's own.`,
+        detail: `Version ${local.from} is being replaced by this app's own.`,
         bad: false
       }
     case "stopping":
@@ -100,7 +118,11 @@ export const connectionProblem = (
   }
   switch (connection.status) {
     case "connecting":
-      return { title: `Connecting to the ${name}…`, bad: false }
+      return {
+        title: `Connecting to the ${name}…`,
+        ...(team === undefined ? {} : { detail: `At ${team}.` }),
+        bad: false
+      }
     case "retrying":
       return {
         title: `The ${name} does not answer.`,
@@ -252,20 +274,33 @@ export interface CoordinatorUnavailable {
 
 /**
  * Why the workstream features are read-only, or `undefined` while the page
- * is connected to the Coordinator: still connecting, or not connected. They
- * show what the cache last read meanwhile, marked as such (0027).
+ * is connected to the Coordinator, a team's at the `team` address: still
+ * connecting, not connected, or revoked. They show what the cache last read
+ * meanwhile, marked as such (0027).
  */
 export const coordinatorUnavailable = (
-  connection: Connection
-): CoordinatorUnavailable | undefined =>
-  connection.status === "live"
-    ? undefined
-    : connection.status === "connecting"
-      ? {
-          line: "Connecting…",
-          why: "Connecting to the Workstream Coordinator. Workstreams show what was last read, and cannot be changed until it connects; sessions still work."
-        }
-      : {
-          line: "Coordinator unavailable",
-          why: "The Workstream Coordinator is unavailable. Workstreams show what was last read, and cannot be changed until it is back; sessions still work."
-        }
+  connection: Connection,
+  team?: string
+): CoordinatorUnavailable | undefined => {
+  const name =
+    team === undefined ? "Workstream Coordinator" : `team's Workstream Coordinator at ${team}`
+  switch (connection.status) {
+    case "live":
+      return undefined
+    case "connecting":
+      return {
+        line: "Connecting…",
+        why: `Connecting to the ${name}. Workstreams show what was last read, and cannot be changed until it connects; sessions still work.`
+      }
+    case "revoked":
+      return {
+        line: "Machine revoked",
+        why: `The ${name} revoked this machine. Workstreams show what was last read, and cannot be changed; sessions still work.`
+      }
+    default:
+      return {
+        line: "Coordinator unavailable",
+        why: `The ${name} is unavailable. Workstreams show what was last read, and cannot be changed until it is back; sessions still work.`
+      }
+  }
+}

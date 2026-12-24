@@ -1,6 +1,7 @@
 import {
   type CheckerSettingsState,
   type CoordinatorClient,
+  type CoordinatorMoveHost,
   IntegrationActionFailed,
   type IntegrationsState
 } from "@kunkodo/client"
@@ -16,9 +17,19 @@ import { Redacted } from "effect"
 import { useState } from "react"
 import { expect, fn, mocked, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
-import { claudeOptions, codexOptions, defaults, now, readyStatus } from "../test/fixtures.ts"
+import {
+  claudeOptions,
+  codexOptions,
+  defaults,
+  now,
+  readyStatus,
+  session,
+  sessionId
+} from "../test/fixtures.ts"
 import { appStory, loadedApp, type AppParameters } from "../test/appStory.tsx"
-import { holdReplies } from "../test/fakeCoordinator.ts"
+import { type FakeCoordinatorOptions, holdReplies } from "../test/fakeCoordinator.ts"
+import { ada, solo, team } from "../test/teamFixtures.ts"
+import { workstreams } from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import type { IntegrationsSectionProps } from "../components/integrations/IntegrationsSection.tsx"
 import { failingGitea, githubIntegration, rateLimitedGitea } from "../test/forgeFixtures.ts"
@@ -1546,5 +1557,173 @@ IntegrationsInApp.test(
       email: "cy@example.com",
       cloudId: "c-cloud"
     })
+  }
+)
+
+const teamRegion = (canvas: Pick<ReturnType<typeof within>, "findByRole">, name: string) =>
+  canvas.findByRole("region", { name }, { timeout: 5000 })
+
+const moved = {
+  joinCoordinator: fn<CoordinatorMoveHost["joinCoordinator"]>(),
+  leaveCoordinator: fn<CoordinatorMoveHost["leaveCoordinator"]>(),
+  localWorkstreams: fn<CoordinatorMoveHost["localWorkstreams"]>(),
+  importWorkstream: fn<CoordinatorMoveHost["importWorkstream"]>()
+}
+const inATeam = (coordinator: FakeCoordinatorOptions = {}) =>
+  ({
+    path: "/settings",
+    client: () => ({
+      sessions: [session(1, { title: "Build the store" })],
+      coordinator: {
+        team: { ...team, invitations: [] },
+        workstreams: [workstreams[1]!],
+        ...coordinator
+      }
+    }),
+    host: [undefined, { coordinatorMove: moved }]
+  }) satisfies AppParameters
+
+/** The whole app's Settings on a machine in a team: its Coordinator, and who uses it. */
+export const TeamInApp = meta.story({
+  ...appStory,
+  parameters: { app: inATeam() },
+  async play({ canvas }) {
+    const section = await teamRegion(canvas, "Coordinator")
+    await within(section).findByDisplayValue("Ada Lovelace")
+    section.scrollIntoView({ block: "start" })
+  }
+})
+
+TeamInApp.test(
+  "renames the engineer, and the members show the new name",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const section = within(await teamRegion(canvas, "Coordinator"))
+    const field = section.getByRole("textbox", { name: "Your name" })
+    await userEvent.clear(field)
+    await userEvent.type(field, "Ada King")
+    await userEvent.click(section.getByRole("button", { name: "Save" }))
+    await section.findByText("Saved.")
+    const members = within(await teamRegion(canvas, "Members and machines"))
+    await members.findByText("Ada King")
+    // Typed again after it was saved: a draft of its own, that nothing takes back.
+    await userEvent.type(field, " L")
+    await expect(field).toHaveValue("Ada King L")
+  }
+)
+
+TeamInApp.test(
+  "invites a person with a code shown once, and withdraws it",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const members = within(await teamRegion(canvas, "Members and machines"))
+    await userEvent.click(members.getByRole("button", { name: "Invite a person…" }))
+    await userEvent.type(members.getByRole("textbox", { name: "Their name" }), "Barbara Liskov")
+    await userEvent.click(members.getByRole("button", { name: "Make a code" }))
+    await members.findByText("q3Zt0vN8yX1mKf7LwR2uBg")
+    // Elsewhere and back: the code went with the form, and the invitation stays.
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    const again = within(await teamRegion(canvas, "Members and machines"))
+    const withdraw = await again.findByRole("button", {
+      name: "Withdraw the invitation for Barbara Liskov"
+    })
+    await expect(again.queryByText("q3Zt0vN8yX1mKf7LwR2uBg")).toBeNull()
+    await userEvent.click(withdraw)
+    await waitFor(() => expect(again.queryByText("Barbara Liskov")).toBeNull())
+  }
+)
+
+TeamInApp.test(
+  "revokes a machine, and gates what an admin alone can do by the role as it changes",
+  noSnapshot,
+  async ({ canvas, loaded, userEvent }) => {
+    const members = within(await teamRegion(canvas, "Members and machines"))
+    await userEvent.click(members.getByRole("button", { name: "Revoke the machine grace-macbook" }))
+    await userEvent.click(members.getByRole("button", { name: "Revoke grace-macbook" }))
+    await members.findByText("No enrolled machine")
+    // Another admin makes this one a member: what only an admin does goes at once.
+    loadedApp(loaded).coordinator.append({ type: "member", member: { ...ada, role: "member" } })
+    await waitFor(() => expect(members.queryByRole("button", { name: /Revoke|Invite/ })).toBeNull())
+    await expect(members.getByText(/Only an admin can invite/)).toBeVisible()
+  }
+)
+
+TeamInApp.test(
+  "imports what was chosen, one after another, and says what did not move",
+  noSnapshot,
+  async ({ canvas, userEvent }) => {
+    const [core, packaging, inbox] = workstreams
+    mocked(moved.localWorkstreams).mockResolvedValue({
+      status: "done",
+      value: { workstreams: [core!, packaging!, inbox!] }
+    })
+    const first = Promise.withResolvers<Awaited<ReturnType<typeof moved.importWorkstream>>>()
+    mocked(moved.importWorkstream).mockReturnValueOnce(first.promise)
+    const section = within(await teamRegion(canvas, "Import workstreams"))
+    await userEvent.click(section.getByRole("button", { name: "Show this machine's workstreams" }))
+    // The team has this one: it is not offered.
+    await expect(await section.findByRole("checkbox", { name: /Desktop packaging/ })).toBeDisabled()
+    await userEvent.click(section.getByRole("checkbox", { name: /Workstream Coordinator core/ }))
+    await userEvent.click(section.getByRole("checkbox", { name: /Inbox and checker/ }))
+    await userEvent.click(section.getByRole("button", { name: "Import 2 workstreams" }))
+    await expect(moved.importWorkstream).toHaveBeenCalledOnce()
+    // Left meanwhile: it goes on, and is there on coming back.
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    mocked(moved.importWorkstream).mockResolvedValueOnce({ status: "unconfirmed" })
+    first.resolve({
+      status: "done",
+      value: {
+        workstreamId: core!.id,
+        cursor: 9,
+        sessions: [{ sessionId: sessionId(1), follows: [], events: 2 }],
+        workflows: []
+      }
+    })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    const again = within(await teamRegion(canvas, "Import workstreams"))
+    const left = await again.findByRole("list", { name: "What did not move" })
+    await expect(left).toHaveTextContent(/Build the store.*2 earlier events stay/)
+    // Without an answer, Retry asks for the very same transfer.
+    mocked(moved.importWorkstream).mockResolvedValueOnce({
+      status: "refused",
+      reason: "record_conflict"
+    })
+    await userEvent.click(await again.findByRole("button", { name: "Retry" }))
+    await again.findByText(/already has one of its sessions or entries/)
+    const [, sent, retried] = mocked(moved.importWorkstream).mock.calls
+    await expect(retried).toEqual(sent)
+  }
+)
+
+TeamInApp.test(
+  "keeps why a join failed when the page is left, and never the code",
+  {
+    ...noSnapshot,
+    parameters: { ...noSnapshot.parameters, app: { ...inATeam({ team: solo }) } }
+  },
+  async ({ canvas, userEvent }) => {
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof moved.joinCoordinator>>>()
+    mocked(moved.joinCoordinator).mockReturnValueOnce(answer.promise)
+    const section = within(await teamRegion(canvas, "Coordinator"))
+    // Nothing to import into while on this machine's own.
+    await expect(canvas.queryByRole("region", { name: "Import workstreams" })).toBeNull()
+    await userEvent.click(section.getByRole("button", { name: "Join a team Coordinator…" }))
+    await userEvent.type(section.getByRole("textbox", { name: "Address" }), "https://team.example")
+    await userEvent.type(section.getByRole("textbox", { name: "Code" }), "q3Zt0vN8yX1mKf7LwR2uBg")
+    await userEvent.click(section.getByRole("button", { name: "Join" }))
+    await userEvent.click(canvas.getByRole("link", { name: "Projects" }))
+    await canvas.findByRole("heading", { name: "Projects", level: 1 })
+    answer.resolve({ status: "unconfirmed" })
+    await userEvent.click(canvas.getByRole("link", { name: "Settings" }))
+    const again = within(await teamRegion(canvas, "Coordinator"))
+    await again.findByText(/not known whether this machine was enrolled/)
+    await userEvent.click(again.getByRole("button", { name: "Join a team Coordinator…" }))
+    await expect(again.getByRole("textbox", { name: "Address" })).toHaveValue(
+      "https://team.example"
+    )
+    await expect(again.getByRole("textbox", { name: "Code" })).toHaveValue("")
   }
 )

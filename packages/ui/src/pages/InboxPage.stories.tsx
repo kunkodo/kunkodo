@@ -8,6 +8,7 @@ import { type FakeCoordinatorOptions, holdReplies, loseRequests } from "../test/
 import { now, project, session } from "../test/fixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
 import { staleCheck } from "../test/evidenceFixtures.ts"
+import { adasLaptop, gracesLaptop, team } from "../test/teamFixtures.ts"
 import {
   checkedEntries,
   checkerSession,
@@ -98,7 +99,7 @@ WithItems.test(
     await expect(item.getByRole("checkbox", { name: "Keep second timestamps" })).toBeChecked()
     await expect(item.getByText("The checker could not corroborate it.")).toBeVisible()
     await expect(
-      item.getByText("An agent superseded a decision you had approved:", { exact: false })
+      item.getByText("An agent superseded an approved decision:", { exact: false })
     ).toBeVisible()
     await expect(item.getByText(/legacy_status/)).toBeVisible()
     // The check's results, and the decisions to the log.
@@ -306,7 +307,7 @@ ReviewReplyLost.test(
     const entry = await entryOnPage(11)
     await userEvent.click(entry.getByRole("button", { name: "Retry" }))
     await expect(await entry.findByRole("alert")).toHaveTextContent(
-      /reviewed some of these decisions since/
+      /some of these decisions were reviewed since/
     )
     await expect(entry.queryByRole("button", { name: "Retry" })).toBeNull()
     await expect(entry.getByText("Declared")).toBeVisible()
@@ -395,7 +396,9 @@ ReviewFailed.test(
     const other = await entryOnPage(11)
     await userEvent.click(other.getByRole("button", { name: "Retry" }))
     await waitFor(() =>
-      expect(other.getByRole("alert")).toHaveTextContent(/reviewed some of these decisions since/)
+      expect(other.getByRole("alert")).toHaveTextContent(
+        /some of these decisions were reviewed since/
+      )
     )
     await expect(other.queryByRole("button", { name: "Retry" })).toBeNull()
     await expect(entry.getByText("Disputed")).toBeVisible()
@@ -860,7 +863,7 @@ StaleItem.test(
     await expect(
       item.getByText(/The checker found that turn 8 of/, { selector: "span" })
     ).toHaveTextContent(
-      "The checker found that turn 8 of Build the store upended decisions you had approved, in"
+      "The checker found that turn 8 of Build the store upended approved decisions, in"
     )
     await expect(item.getByText("Upended")).toBeVisible()
     await expect(item.getByText("Stale")).toBeVisible()
@@ -892,5 +895,64 @@ StaleItem.test(
     await expect(sidebar.getByRole("link", { name: /Inbox/ })).toHaveTextContent(
       `${count - 1} ${count - 1 === 1 ? "item" : "items"}`
     )
+  }
+)
+
+const adasSession = coreAttachments.map((attachment) => ({
+  ...attachment,
+  machineId: attachment.sessionId === reporting.id ? adasLaptop.id : gracesLaptop.id
+}))
+
+/**
+ * On a team, from another machine of the engineer's own: its sessions'
+ * decisions wait here too, named by that machine, and a teammate's do not.
+ */
+export const FromMyOtherMachine = meta.story({
+  ...appStory,
+  parameters: { app: at({ team, attachments: adasSession }, { sessions: [] }) },
+  async play({ canvas }) {
+    await heading(canvas)
+    const item = await checkedItem(canvas)
+    await item.findByRole("link", { name: "your session on ada-travel" })
+  }
+})
+
+FromMyOtherMachine.test(
+  "leaves out the decisions of a session no machine of the engineer's has",
+  noSnapshot,
+  async ({ canvas }) => {
+    const items = within(canvas.getByRole("region", { name: "Decisions to review" }))
+    await expect(items.queryByText("Retry reads three times")).toBeNull()
+    await expect(items.queryByText(/grace-macbook/)).toBeNull()
+  }
+)
+
+/** The team revoked this machine: the inbox as last read, with why. */
+export const Revoked = meta.story({
+  ...appStory,
+  parameters: { app: at({ team, attachments: adasSession }) },
+  async play({ canvas, loaded }) {
+    await heading(canvas)
+    await checkedItem(canvas)
+    const app = loadedApp(loaded)
+    app.coordinator.loseConnection()
+    app.coordinator.setConnection({ status: "revoked" })
+    await canvas.findByText(/^This machine was revoked by the Workstream Coordinator/)
+  }
+})
+
+Revoked.test(
+  "reviews nothing, and marks the sidebar's count and leaves the badge at it",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    const item = await checkedItem(canvas)
+    await expect(item.getByRole("button", { name: /^Approve/ })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    )
+    const link = canvas.getByRole("link", { name: /^Inbox \d/ })
+    await expect(link).toHaveTextContent(/may be out of date/)
+    const shown = Number(/(\d+)\?/.exec(link.textContent ?? "")?.[1])
+    await expect(loadedApp(loaded).host.badges.at(-1)).toBe(shown)
   }
 )

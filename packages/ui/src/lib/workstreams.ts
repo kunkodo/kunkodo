@@ -122,7 +122,7 @@ const rejection = (cause: unknown): string => {
     case "SessionNotAttached":
       return "The Workstream Coordinator refused it: the session is in no workstream."
     case "ReviewConflict":
-      return "Not saved: you or another client reviewed some of these decisions since you opened them. Dismiss this one and review them anew."
+      return "Not saved: some of these decisions were reviewed since you opened them, by a teammate or in another window. Dismiss this one and review them anew."
     case "IdempotencyKeyReused":
       return "The Workstream Coordinator refused it: its key was used for another change."
     case "StoreError":

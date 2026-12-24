@@ -1,4 +1,4 @@
-import type { ForgeItemMetadata, ForgeItemRef } from "@kunkodo/protocol"
+import type { ForgeItemMetadata, ForgeItemRef, NamedMember } from "@kunkodo/protocol"
 import { cn } from "cn"
 import { ShieldAlert, ShieldCheck, UserRound } from "lucide-react"
 import {
@@ -9,6 +9,7 @@ import {
   trustText,
   trustWarns
 } from "../../lib/forge.ts"
+import { AuthorName } from "../team/AuthorName.tsx"
 import { Badge } from "./DecisionParts.tsx"
 import { WebLink } from "./WebLink.tsx"
 
@@ -98,7 +99,7 @@ export function ForgeAuthorLine({
     readonly provider?: string
     readonly login: string | null
     readonly trust: string
-    readonly member?: { readonly name: string }
+    readonly member?: NamedMember
   }
 }) {
   const { label, tone } = trustText(author.trust)
@@ -118,7 +119,15 @@ export function ForgeAuthorLine({
       )}
       <Badge className={cn("inline-flex items-center gap-1", trustStyle[tone])}>
         <Icon aria-hidden className="size-3" />
-        {author.member?.name ?? label}
+        {author.member === undefined ? (
+          label
+        ) : (
+          <span>
+            <AuthorName
+              author={{ type: "person", name: author.member.name, memberId: author.member.id }}
+            />
+          </span>
+        )}
       </Badge>
     </p>
   )

@@ -15,6 +15,7 @@ import { WorkstreamWorkflowRuns } from "../components/workflow/WorkflowRunList.t
 import { WorkstreamProjects } from "../components/workstream/WorkstreamProjects.tsx"
 import { WorkstreamSessions } from "../components/workstream/WorkstreamSessions.tsx"
 import { useSessionSummaries } from "../hooks/useLists.ts"
+import { useSessionPlaces } from "../hooks/useTeam.ts"
 import {
   useCoordinator,
   useCoordinatorProblem,
@@ -42,7 +43,8 @@ function WorkstreamContent({
   const workstreamId = workstream.id
   const { entries, decisions, evidenceByDecision, ready } = useWorkstreamHistory(workstreamId)
   const attached = useWorkstreamSessions(workstreamId)
-  const { sessions } = useSessionSummaries()
+  const { sessions, ready: sessionsReady } = useSessionSummaries()
+  const { place } = useSessionPlaces()
   const blocked = useWorkstreamsBlocked()
   const touched = useWorkstreamProjects()
   const [, setDecisionDraft] = useDraft<DecisionDraft | undefined>(
@@ -72,7 +74,15 @@ function WorkstreamContent({
         <h2 id="workstream-sessions" className="text-sm font-semibold">
           Sessions
         </h2>
-        <WorkstreamSessions lines={attached.sessions} sessions={sessions} ready={attached.ready} />
+        <WorkstreamSessions
+          lines={attached.sessions.map((line) => ({
+            ...line,
+            owner: place(line.sessionId).owner
+          }))}
+          sessions={sessions}
+          ready={attached.ready}
+          listed={sessionsReady}
+        />
       </section>
       <WorkstreamWorkflowRuns workstreamId={workstreamId} />
       <section aria-labelledby="workstream-log" className="flex flex-col gap-2">

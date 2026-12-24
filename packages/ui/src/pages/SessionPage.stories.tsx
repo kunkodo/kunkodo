@@ -6,6 +6,7 @@ import { expect, waitFor, within } from "storybook/test"
 import preview from "../../.storybook/preview.ts"
 import { Composer } from "../components/session/Composer.tsx"
 import { SessionHeader } from "../components/session/SessionHeader.tsx"
+import { SessionLayout } from "../components/session/SessionLayout.tsx"
 import { TranscriptView } from "../components/session/TranscriptView.tsx"
 import {
   appStory,
@@ -40,8 +41,9 @@ import {
   workstreams
 } from "../test/workstreamFixtures.ts"
 import { noSnapshot } from "../test/storyTest.ts"
+import { grace, gracesLaptop, team } from "../test/teamFixtures.ts"
 import { runId, workflowRun } from "../test/workflowFixtures.ts"
-import { SessionLayout, SessionView } from "./SessionPage.tsx"
+import { SessionView } from "./SessionPage.tsx"
 import { findOption } from "../test/options.ts"
 
 // The stories of the whole app open a session's page, the first session's
@@ -2005,3 +2007,160 @@ WorkflowSession.test(
     await canvas.findByRole("heading", { name: "Check release" })
   }
 )
+
+// A session of a teammate's: not in this machine's list, attached from hers,
+// with the transcript that her machine copied to the Coordinator.
+const teammates = (
+  chat: () => FakeChatControls,
+  coordinator: FakeCoordinatorOptions = {}
+): AppParameters => ({
+  path: `/sessions/${sessionId(9)}`,
+  client: () => ({
+    projects: [project(1, { name: "kunkodo" })],
+    sessions: [session(1, { title: "Build the store" })],
+    coordinator: {
+      team,
+      workstreams,
+      attachments: [
+        {
+          sessionId: sessionId(9),
+          workstreamId: coreWorkstream.id,
+          attachedAt: now,
+          machineId: gracesLaptop.id
+        }
+      ],
+      ...coordinator
+    }
+  }),
+  chats: () => ({ [sessionId(9)]: chat() })
+})
+const said = (text: string, cursor: number): TranscriptEntry => ({
+  ...stamp(`said-${cursor}`, cursor),
+  type: "user_message",
+  messageId: `said-${cursor}` as UserMessageId,
+  content: [{ type: "text", text }]
+})
+const copied = { plans: {}, title: "Widen the cursors", state: "running" } as const
+
+/**
+ * A teammate's session, read from the Coordinator's copy: whose it is and
+ * where, their prompts by their name, and one update cut in the copy. There is
+ * no prompt box, and nothing to change.
+ */
+export const TeammatesSession = meta.story({
+  ...appStory,
+  parameters: {
+    app: teammates(() =>
+      fakeChat(
+        [
+          said("Widen every cursor to 64 bits, and test it on Postgres.", 1),
+          { ...tool({ title: "Dump the change log" }), cursor: 2, through: 4, cut: 212_480 },
+          agentText("The migration widens three columns.", 5)
+        ],
+        { ...copied, usage: { used: 42_000, size: 200_000 }, cuts: { 3: 212_480 } },
+        { status: "live" }
+      )
+    )
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Widen the cursors", level: 1 }, { timeout: 5000 })
+    await canvas.findByText(/Cut in this copy: 208 KB left out/)
+  }
+})
+
+TeammatesSession.test(
+  "names the teammate, and offers no prompt, attachment, follow or session action",
+  noSnapshot,
+  async ({ canvas }) => {
+    await expect(canvas.getByText(/^Grace Hopper · grace-macbook · Working when/)).toBeVisible()
+    await expect(canvas.getByText("Grace Hopper", { exact: true })).toBeVisible()
+    await expect(
+      within(canvas.getByRole("banner")).getByRole("link", { name: coreWorkstream.title })
+    ).toBeVisible()
+    await expect(canvas.queryByRole("textbox", { name: "Prompt" })).toBeNull()
+    await expect(canvas.queryByRole("group", { name: "Workstream" })).toBeNull()
+    await expect(canvas.queryByRole("group", { name: "Following" })).toBeNull()
+    for (const name of [/Rename/, /Close session/, /Move/, /Detach/, /^Mode/, /^Model/])
+      await expect(canvas.queryByRole("button", { name })).toBeNull()
+  }
+)
+
+/** A teammate's agent waiting for them: its request to read, and no way to answer it here. */
+export const TeammatesRequests = meta.story({
+  ...appStory,
+  parameters: {
+    app: teammates(() =>
+      fakeChat([permission, question], { ...copied, state: "requires_action" }, { status: "live" })
+    )
+  },
+  async play({ canvas }) {
+    await canvas.findByRole("heading", { name: "Widen the cursors", level: 1 }, { timeout: 5000 })
+    await canvas.findByText("Which color?")
+  }
+})
+
+TeammatesRequests.test("offers no answer", noSnapshot, async ({ canvas }) => {
+  await expect(canvas.getAllByText(/It can be answered on grace-macbook/)).toHaveLength(2)
+  for (const name of ["Allow once", "Send answer", "Dismiss", "Go to request"])
+    await expect(canvas.queryByRole("button", { name })).toBeNull()
+})
+
+/** A session of a teammate's whose transcript the Coordinator does not have. */
+export const TeammatesSessionNotCopied = meta.story({
+  ...appStory,
+  parameters: { app: teammates(() => fakeChat([], { plans: {} }, { status: "missing" })) },
+  async play({ canvas }) {
+    await canvas.findByText(/has no transcript of this session/, {}, { timeout: 5000 })
+  }
+})
+
+/**
+ * Not on this machine, and the Coordinator away with nothing read: whether
+ * another machine has it is not known, which is neither missing nor a
+ * teammate's.
+ */
+export const WhereaboutsUnknown = meta.story({
+  ...appStory,
+  parameters: {
+    app: teammates(() => fakeChat(), { connection: { status: "retrying" } })
+  },
+  async play({ canvas }) {
+    await canvas.findByText(/cannot tell yet whether another one does/, {}, { timeout: 5000 })
+  }
+})
+
+WhereaboutsUnknown.test(
+  "opens it once the Coordinator's record has it",
+  noSnapshot,
+  async ({ canvas, loaded }) => {
+    await expect(canvas.queryByText("No such session")).toBeNull()
+    loadedApp(loaded).coordinator.regainConnection()
+    await canvas.findByRole(
+      "heading",
+      { name: "Grace Hopper's session on grace-macbook", level: 1 },
+      { timeout: 10_000 }
+    )
+  }
+)
+
+/** What this machine's session follows on a teammate's word, by their name. */
+export const FollowingOnATeammatesWord = meta.story({
+  ...appStory,
+  parameters: {
+    app: following({
+      team,
+      subscriptions: sessionSubscriptions.map((row) => ({
+        ...row,
+        createdBy:
+          row.createdBy.type === "person"
+            ? { type: "person", name: "Grace", memberId: grace.id }
+            : row.createdBy
+      }))
+    })
+  },
+  async play({ canvas, userEvent }) {
+    const bar = within(await followingBar(canvas))
+    await userEvent.click(await bar.findByRole("button", { name: "Show" }))
+    await bar.findByText("· followed on Grace Hopper's word")
+  }
+})

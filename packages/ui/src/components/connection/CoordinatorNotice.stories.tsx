@@ -152,3 +152,34 @@ export const NotProven = meta.story({
     problem: connectionProblem({ status: "unproven", step: "listener" }, undefined, "coordinator")
   }
 })
+
+const team = "https://coordinator.team.example"
+// What the main process says of this machine's own Coordinator, which a team's replaces.
+const parked = { state: "checking" } as const
+
+/** Connecting to a team's Coordinator, by its address. */
+export const TeamConnecting = meta.story({
+  args: { problem: connectionProblem({ status: "connecting" }, parked, "coordinator", team) }
+})
+
+/** A team's Coordinator that does not answer: named by its address, with Retry and never Start. */
+export const TeamRetrying = meta.story({
+  args: { problem: connectionProblem({ status: "retrying" }, parked, "coordinator", team) }
+})
+
+TeamRetrying.test("offers no Start", noSnapshot, async ({ canvas }) => {
+  await expect(canvas.getByRole("button", { name: "Retry now" })).toBeEnabled()
+  await expect(canvas.queryByRole("button", { name: "Start Coordinator" })).toBeNull()
+})
+
+/** The team revoked this machine: why, and the ways on, with nothing to try again. */
+export const Revoked = meta.story({
+  args: { problem: connectionProblem({ status: "revoked" }, parked, "coordinator", team) },
+  async play({ canvas }) {
+    await expect(region(canvas)).toHaveTextContent("This machine was revoked.")
+  }
+})
+
+Revoked.test("offers neither Retry nor Start", noSnapshot, async ({ canvas }) => {
+  await expect(canvas.queryByRole("button")).toBeNull()
+})

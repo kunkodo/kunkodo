@@ -29,6 +29,16 @@ interface RequestProps {
   readonly disabled?: boolean | undefined
   /** Nothing can be sent now, as without a connection; answers can still be begun. */
   readonly blocked?: boolean | undefined
+  /** Another machine's request: where it waits, in place of the ways to answer it. */
+  readonly waitingAt?: string | undefined
+}
+
+function WaitingAt({ place }: { readonly place: string }) {
+  return (
+    <p className="text-xs font-medium text-muted-foreground">
+      Not answered yet. It can be answered on {place}.
+    </p>
+  )
 }
 
 function RequestStatus({
@@ -64,6 +74,7 @@ export function PermissionCard({
   feedback,
   disabled,
   blocked,
+  waitingAt,
   modes,
   onAnswer
 }: RequestProps & {
@@ -131,7 +142,8 @@ export function PermissionCard({
               <ToolContents content={tool.content ?? []} complete />
             </>
           )}
-      {outcome === undefined && (
+      {outcome === undefined && waitingAt !== undefined && <WaitingAt place={waitingAt} />}
+      {outcome === undefined && waitingAt === undefined && (
         <div className="flex flex-wrap gap-2">
           {request.options.map((option) => {
             const mode = isPlan
@@ -291,6 +303,7 @@ export function QuestionCard({
   feedback,
   disabled,
   blocked,
+  waitingAt,
   onAnswer
 }: RequestProps & {
   readonly entry: QuestionEntry
@@ -317,7 +330,24 @@ export function QuestionCard({
       <h2 id={id} className="font-medium">
         {questions.length === 1 ? questions[0].header || "Question" : "Questions from the agent"}
       </h2>
-      {outcome === undefined && (
+      {outcome === undefined && waitingAt !== undefined && (
+        <>
+          <ul className="space-y-1">
+            {questions.map(({ question, options }, i) => (
+              <li key={i}>
+                {question}
+                {options.length === 0 ? null : (
+                  <span className="block text-xs text-muted-foreground">
+                    {options.map(({ label }) => label).join(" · ")}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <WaitingAt place={waitingAt} />
+        </>
+      )}
+      {outcome === undefined && waitingAt === undefined && (
         <form
           className="space-y-3"
           onSubmit={(event) => {

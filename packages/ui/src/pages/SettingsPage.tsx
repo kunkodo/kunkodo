@@ -1,4 +1,5 @@
-import type { AgentDefaults, AgentOptions, AgentStatus } from "@kunkodo/protocol"
+import type { TeamActionResult, TeamSubmission } from "@kunkodo/client"
+import type { AgentDefaults, AgentOptions, AgentStatus, EntryId } from "@kunkodo/protocol"
 import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useId } from "react"
 import {
@@ -10,6 +11,13 @@ import {
   IntegrationsSection,
   type IntegrationsSectionProps
 } from "../components/integrations/IntegrationsSection.tsx"
+import { SessionName } from "../components/session/SessionName.tsx"
+import {
+  CoordinatorSection,
+  type CoordinatorSectionProps
+} from "../components/team/CoordinatorSection.tsx"
+import { ImportSection, type ImportSectionProps } from "../components/team/ImportSection.tsx"
+import { MembersSection, type MembersSectionProps } from "../components/team/MembersSection.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { Label } from "../components/ui/label.tsx"
@@ -25,10 +33,19 @@ import { useDraft } from "../AppMemory.tsx"
 import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hooks/queries.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
 import { useIntegrations } from "../hooks/useForge.ts"
-import { useCoordinatorProblem } from "../hooks/useWorkstreams.ts"
+import { useImport } from "../hooks/useImport.ts"
+import { useSessionSummaries } from "../hooks/useLists.ts"
+import { useDecisionNames } from "../hooks/useSessionRecords.ts"
+import { useNow, useTeam } from "../hooks/useTeam.ts"
+import {
+  coordinatorCatchingUp,
+  useCoordinatorProblem,
+  useWorkstreams
+} from "../hooks/useWorkstreams.ts"
 import { agentName, agents, type KnownAgent } from "../lib/agents.ts"
 import { describeError } from "../lib/errors.ts"
 import { configValueName } from "../lib/options.ts"
+import { activityOf } from "../lib/sessions.ts"
 import { Page } from "./Page.tsx"
 
 export interface AgentSettings {
@@ -56,6 +73,11 @@ export interface SettingsViewProps {
   /** The Workstream Coordinator's integrations, and their tokens. */
   readonly integrations?: IntegrationsSectionProps | undefined
   readonly writeTokens?: IntegrationsSectionProps | undefined
+  /** The Coordinator this machine uses, and who uses it with the engineer. */
+  readonly coordinator?: CoordinatorSectionProps | undefined
+  readonly members?: MembersSectionProps | undefined
+  /** Bringing workstreams over; only on a machine that joined a team. */
+  readonly imports?: ImportSectionProps | undefined
 }
 
 const statusText = (status: AgentStatus): string =>
@@ -221,7 +243,9 @@ const retry = (onRetry: SettingsViewProps["onRetry"], agent: KnownAgent) =>
 
 /**
  * Settings: for each agent, whether its CLI is ready, and the mode that a new
- * session gets when none is chosen (client 0009); and the checker's. A loosening mode may be
+ * session gets when none is chosen (client 0009); the checker's; the
+ * Coordinator this machine uses, its members and machines, and importing
+ * (team-coordinator 0008); and the integrations' tokens. A loosening mode may be
  * the default, with the warning shown. A choice not saved yet is marked, and
  * kept while the page is open.
  */
@@ -232,12 +256,15 @@ export function SettingsView({
   unavailable,
   checker,
   integrations,
-  writeTokens
+  writeTokens,
+  coordinator,
+  members,
+  imports
 }: SettingsViewProps) {
   return (
     <Page
       title="Settings"
-      description="Each agent's CLI, the mode its new sessions start in, the checker, and integration tokens."
+      description="Each agent's CLI, the mode its new sessions start in, the checker, the Workstream Coordinator and its members, and integration tokens."
     >
       {agents.map((agent) => (
         <AgentSection
@@ -252,10 +279,100 @@ export function SettingsView({
       {checker === undefined ? null : (
         <CheckerSettingsSection {...checker} agents={settings} unavailable={unavailable} />
       )}
+      {coordinator === undefined ? null : <CoordinatorSection {...coordinator} />}
+      {members === undefined ? null : <MembersSection {...members} />}
+      {imports === undefined ? null : <ImportSection {...imports} />}
       {integrations === undefined ? null : <IntegrationsSection {...integrations} />}
       {writeTokens === undefined ? null : <IntegrationsSection {...writeTokens} writes />}
     </Page>
   )
+}
+
+/** The Coordinator's own sections: which it is, who uses it, and importing into a team's. */
+const useTeamSettings = (): Pick<SettingsViewProps, "coordinator" | "members" | "imports"> => {
+  const { client, config } = useApp()
+  const { coordinator } = client
+  const { members, machines, invitations, names, self, live, actions } = useTeam()
+  const now = useNow()
+  const connection = useStore(coordinator.connection)
+  const { sessions } = useSessionSummaries()
+  const { workstreams, ready: workstreamsReady } = useWorkstreams()
+  const decisionName = useDecisionNames()
+  const problem = useCoordinatorProblem()
+  const { address, machineId } = coordinator.target
+  const joined = machineId !== undefined
+  const move = config.desktop?.coordinatorMove
+  const imports = useImport(move)
+  const unavailable = problem ?? (live ? undefined : coordinatorCatchingUp)
+  const engineer = self === undefined ? undefined : names.member(self.memberId)
+  const rename = actions.find((action) => action.method === "RenameSelf")
+  // How each change went is in the client's own record of it (`teamActions`).
+  const submit = (submission: TeamSubmission) => void coordinator.submitTeamAction(submission)
+  const sendAgain = async (key: string) => {
+    const result = await coordinator.retryTeamAction(key)
+    return result as TeamActionResult<"Invite"> | undefined
+  }
+  const dismiss = (key: string) => coordinator.dismissTeamAction(key)
+  return {
+    coordinator: {
+      address,
+      joined,
+      connection,
+      self:
+        self === undefined || engineer === undefined
+          ? undefined
+          : { id: self.memberId, name: engineer.name },
+      rename,
+      names,
+      onRename: (name) =>
+        submit({ method: "RenameSelf", input: { name, idempotencyKey: crypto.randomUUID() } }),
+      onRetry: (key) => void sendAgain(key),
+      onDismiss: dismiss,
+      unavailable,
+      move: move && { onJoin: move.joinCoordinator, onLeave: move.leaveCoordinator },
+      // A turn that waits for an answer is cut off as well.
+      working: sessions.filter((session) =>
+        ["working", "needs-input"].includes(activityOf(session))
+      ).length
+    },
+    members: {
+      members,
+      machines,
+      invitations,
+      names,
+      self,
+      machineId,
+      address: joined ? address : undefined,
+      now,
+      actions,
+      onInvite: coordinator.invite,
+      onAction: submit,
+      onRetry: sendAgain,
+      onDismiss: dismiss,
+      onCopy: config.desktop?.copyText,
+      unavailable
+    },
+    ...(move === undefined || !joined
+      ? {}
+      : {
+          imports: {
+            state: imports.state,
+            present: (id) =>
+              workstreams.some((workstream) => workstream.id === id)
+                ? true
+                : workstreamsReady
+                  ? false
+                  : "unknown",
+            onList: () => void imports.list(),
+            onChoose: imports.choose,
+            onImport: (ids) => void imports.start(ids),
+            onRetry: imports.retry,
+            unavailable: problem ?? (workstreamsReady ? undefined : coordinatorCatchingUp),
+            session: (sessionId) => <SessionName sessionId={sessionId} />,
+            decisionName: (id) => decisionName(id as EntryId)
+          }
+        })
+  }
 }
 
 export function SettingsPage() {
@@ -293,6 +410,7 @@ export function SettingsPage() {
   const integrations = useIntegrations()
   const pendingIntegrations = useStore(coordinator.pendingIntegrations)
   const coordinatorProblem = useCoordinatorProblem()
+  const team = useTeamSettings()
   // Read each time the page opens and each time the connection comes back:
   // another client may have changed them. The engineer's edits are the
   // form's, and stay over what is read.
@@ -320,6 +438,7 @@ export function SettingsPage() {
         onRemoveToken: coordinator.removeForgeToken,
         onReload: coordinator.refreshIntegrations
       }}
+      {...team}
       writeTokens={{
         state: {
           status: writeState.status,

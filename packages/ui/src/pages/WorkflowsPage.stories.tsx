@@ -14,6 +14,7 @@ import { appStory, loadedApp } from "../test/appStory.tsx"
 import { workstream } from "../test/fakeCoordinator.ts"
 import type { FakeClientOptions } from "../test/fakeClient.ts"
 import { noSnapshot } from "../test/storyTest.ts"
+import { grace, team } from "../test/teamFixtures.ts"
 import {
   agentStep,
   enablement,
@@ -1310,3 +1311,29 @@ Enabled.test(
     await expect(Object.fromEntries(focused)).toEqual({ "Start run": true, Disable: true })
   }
 )
+
+/** A version a teammate's agent wrote: whose it was, before anyone enables it. */
+export const WrittenForATeammate = meta.story({
+  ...appStory,
+  parameters: {
+    app: {
+      path,
+      client: () => {
+        const options = clientOptions(
+          {},
+          library.map(({ workflow, version }) => ({
+            workflow,
+            // Under the name she had then.
+            version: { ...version, member: { id: grace.id, name: "Grace" } }
+          }))
+        )
+        return { ...options, coordinator: { ...options.coordinator, team } }
+      }
+    }
+  },
+  play: async ({ canvas }) => {
+    await expect(await canvas.findByText(/^Written by Codex for/)).toHaveTextContent(
+      "Written by Codex for Grace Hopper (was Grace)."
+    )
+  }
+})

@@ -119,6 +119,10 @@ Recorded as the epic goes, for the operator's review at the end:
 - **Reading the team in the client** (0028): member identity, attachment
   ownership, the three team projections and confirmation by receipt and feed,
   with the one-time code limited to the action's caller.
+- **The team on screen** (0029): the sections of Settings, where a code goes,
+  imports one after another, another machine's session only once this one's
+  Agent Manager lacks it, and where it is said that teammates will read a
+  transcript.
 
 ## Steps
 
@@ -229,6 +233,10 @@ Each service's version is raised once for the epic: the Agent Manager from
 - **The image in a registry** (0002): built from a checkout until there are
   releases.
 - **Sign-in with an identity provider** beside enrolment (0003).
+- **A teammate's session by its title** (0029): in a workstream and in the log
+  it goes by its member and machine, since only its transcript says its title.
+  Its agent is not said at all, so the modes and models in its transcript are
+  shown by their ids. The attachment could carry both.
 - **A transcript span opened from another machine** at its turn, from the
   uploaded transcript (evidence-pointers-jira's backlog; 0005).
 

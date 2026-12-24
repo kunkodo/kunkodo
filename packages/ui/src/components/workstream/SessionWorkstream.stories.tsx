@@ -241,3 +241,28 @@ export const Unconfirmed = meta.story({
     await canvas.findByText("Sent. The Workstream Coordinator's feed has not shown it yet.")
   }
 })
+
+/** Adding a session to its first workstream on a team's Coordinator: teammates will read it. */
+export const FirstOnATeam = meta.story({
+  args: { membership: { state: "none" }, sharing: true },
+  async play({ canvas, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Add to a workstream…" }))
+    await canvas.findByText(/Your teammates will be able to read/)
+  }
+})
+
+/** Whether teammates would read it is not known yet: adding waits, and says why. */
+export const FirstSharingUnknown = meta.story({
+  args: { membership: { state: "none" }, sharing: "unknown" },
+  async play({ canvas, canvasElement, userEvent }) {
+    await userEvent.click(canvas.getByRole("button", { name: "Add to a workstream…" }))
+    await choose(canvasElement, userEvent, "Desktop packaging")
+  }
+})
+
+FirstSharingUnknown.test("adds nothing yet", noSnapshot, async ({ canvas, args, userEvent }) => {
+  const add = canvas.getByRole("button", { name: "Add" })
+  await expect(add).toHaveAttribute("aria-disabled", "true")
+  await userEvent.click(add)
+  await expect(args.onChange).not.toHaveBeenCalled()
+})

@@ -13,6 +13,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useParams, useRouter } from "@tanstack/react-router"
 import { type FormEvent, useEffect, useId, useMemo, useRef, useState } from "react"
 import { AgentStatusWarning, LoosensWarning, ModeOption } from "../components/agents/Warnings.tsx"
+import { SharingNote } from "../components/team/SharingNote.tsx"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
 import { Button } from "../components/ui/button.tsx"
 import { Input } from "../components/ui/input.tsx"
@@ -31,6 +32,7 @@ import { agentDefaultsQuery, agentOptionsQuery, agentStatusQuery } from "../hook
 import { recheckAgents } from "../hooks/useAgentStatus.ts"
 import { useNotConnected } from "../hooks/useConnection.ts"
 import { useProjects } from "../hooks/useLists.ts"
+import { useSharesTranscript } from "../hooks/useTeam.ts"
 import { useCoordinatorProblem, useWorkstreams } from "../hooks/useWorkstreams.ts"
 import {
   agentName,
@@ -79,6 +81,8 @@ export interface WorkstreamChoices {
    * the Agent Manager reaches it when the session starts (0016, 0027).
    */
   readonly unavailable?: string | undefined
+  /** Whether teammates will read the session's transcript there (team-coordinator 0005). */
+  readonly sharing?: boolean | "unknown" | undefined
 }
 
 type WorkstreamChoice = "new" | "existing" | "none"
@@ -186,7 +190,7 @@ function WorkstreamPicker({
   readonly onExisting: (workstreamId: WorkstreamId | null) => void
   readonly disabled: boolean
 }) {
-  const { list, ready, unavailable } = workstreams
+  const { list, ready, unavailable, sharing = false } = workstreams
   const noneToChoose = list.length === 0
   const offline = unavailable !== undefined
   const listNote = offline
@@ -287,6 +291,7 @@ function WorkstreamPicker({
           />
         </div>
       ) : null}
+      {choice === "none" || sharing === false ? null : <SharingNote sharing={sharing} starting />}
     </fieldset>
   )
 }
@@ -742,7 +747,8 @@ const useWorkstreamChoices = (): WorkstreamChoices => {
     () => groupWorkstreams(workstreams).flatMap((group) => group.workstreams),
     [workstreams]
   )
-  return { list, ready, unavailable }
+  const sharing = useSharesTranscript()
+  return { list, ready, unavailable, sharing }
 }
 
 /** Errors of `CreateSession` that say the agent's status has changed since it was read. */

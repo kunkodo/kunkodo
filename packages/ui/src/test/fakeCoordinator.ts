@@ -32,6 +32,14 @@ import {
   IdempotencyKeyReused,
   type Integration,
   type HostWithoutToken,
+  type Invitation,
+  InvitationId,
+  type Machine,
+  type MachineId,
+  type Member,
+  type MemberId,
+  TeamAccessDenied,
+  TeamRecordNotFound,
   ReviewConflict,
   SessionNotAttached,
   SessionNotFound,
@@ -72,7 +80,21 @@ export const workstream = (n: number, fields: Partial<Workstream> = {}): Workstr
   ...fields
 })
 
+/** Who uses the in-memory Coordinator, as its members' record has them. */
+export interface FakeTeam {
+  readonly members: ReadonlyArray<Member>
+  readonly machines?: ReadonlyArray<Machine>
+  readonly invitations?: ReadonlyArray<Invitation>
+  /** The connection's member; and its enrolled machine, on a team's Coordinator. */
+  readonly self: { readonly memberId: MemberId; readonly machineId?: MachineId }
+  /** The member of the Coordinator's own machine: the first one unless it says otherwise. */
+  readonly localMemberId?: MemberId
+}
+
+export const teamAddress = "https://coordinator.team.example"
+
 export interface FakeCoordinatorOptions {
+  readonly team?: FakeTeam
   readonly workflowVersions?: ReadonlyArray<{
     readonly workflow: Workflow
     readonly version: WorkflowVersion
@@ -105,7 +127,6 @@ export interface FakeCoordinatorOptions {
   readonly dropFeedsOn?: ReadonlyArray<keyof Handlers>
 }
 
-const engineer = { type: "person", name: "Engineer" } as const
 const offline = () => new StoreError({ message: "offline" })
 const hostKey = ({ provider, host }: HostWithoutToken) => JSON.stringify([provider, host])
 
@@ -123,6 +144,17 @@ export const coordinatorStore = (
   const integrations = new Map((options.integrations ?? []).map((row) => [hostKey(row), row]))
   const answers = new Map<string, { readonly call: string; readonly answer: unknown }>()
   let ids = 1000
+  const team = options.team
+  const members = new Map<string, Member>()
+  const machines = new Map<string, Machine>()
+  const invitations = new Map<string, Invitation>()
+  /** The engineer as an author: by their member, where the Coordinator has one. */
+  const person = (): Entry["author"] => {
+    const member = team && members.get(team.self.memberId)
+    return member === undefined
+      ? { type: "person", name: "Engineer" }
+      : { type: "person", name: member.name, memberId: member.id }
+  }
   // Unreachable: the feeds stay as they were, never live, until it is back.
   let unreachable = options.connection !== undefined && options.connection.status !== "live"
   // Whether a feed has tried to read since the Coordinator went, and who waits for one.
@@ -145,10 +177,16 @@ export const coordinatorStore = (
     if (change.type === "session_detached") attachments.delete(change.sessionId)
     if (change.type === "subscription")
       subscriptions.set(change.subscription.id, { subscription: change.subscription, cursor })
+    if (change.type === "member") members.set(change.member.id, change.member)
+    if (change.type === "machine") machines.set(change.machine.id, change.machine)
+    if (change.type === "invitation") invitations.set(change.invitation.id, change.invitation)
     if (change.type === "event") events.set(change.record.id, { record: change.record, cursor })
     for (const listener of listeners) Queue.offerUnsafe(listener, envelope)
     return cursor
   }
+  for (const member of team?.members ?? []) append({ type: "member", member })
+  for (const machine of team?.machines ?? []) append({ type: "machine", machine })
+  for (const invitation of team?.invitations ?? []) append({ type: "invitation", invitation })
   for (const { workflow, version } of options.workflowVersions ?? [])
     append({ type: "workflow_version", workflow, version })
   for (const row of options.workstreams ?? []) append({ type: "workstream", workstream: row })
@@ -253,6 +291,28 @@ export const coordinatorStore = (
       : Effect.succeed(row)
   }
 
+  /** A change by an admin, checked as the store checks it. */
+  const asAdmin = <A, E>(write: () => Effect.Effect<A, E>) =>
+    Effect.suspend((): Effect.Effect<A, E | TeamAccessDenied> =>
+      team !== undefined && members.get(team.self.memberId)?.role === "admin"
+        ? write()
+        : Effect.fail(new TeamAccessDenied({ reason: "admin_required" }))
+    )
+  const keepsAnAdmin = ({ id, role }: Member) =>
+    role !== "admin" ||
+    [...members.values()].some(
+      (other) => other.id !== id && other.role === "admin" && other.revoked === undefined
+    )
+      ? Effect.void
+      : Effect.fail(new TeamAccessDenied({ reason: "last_admin" }))
+  const active = (id: string) => {
+    const member = members.get(id)
+    return member === undefined || member.revoked !== undefined
+      ? Effect.fail(new TeamRecordNotFound({ record: "member" }))
+      : Effect.succeed(member)
+  }
+  const keepMember = (member: Member) => ({ member, cursor: append({ type: "member", member }) })
+
   const handlers: Handlers = {
     ExportWorkstream: () => Effect.die("Not faked"),
     RecordSoloWorkflowExportPins: () => Effect.die("Not faked"),
@@ -261,19 +321,107 @@ export const coordinatorStore = (
     CancelWorkstreamImport: () => Effect.die("Not faked"),
     Health: () => Effect.die("Not faked"),
     Shutdown: () => Effect.die("Not faked"),
-    ListMembers: () => Effect.succeed({ members: [], machines: [] }),
-    Invite: () => Effect.die("Not faked"),
-    WithdrawInvitation: () => Effect.die("Not faked"),
-    ChangeMemberRole: () => Effect.die("Not faked"),
-    RevokeMachine: () => Effect.die("Not faked"),
-    RevokeMember: () => Effect.die("Not faked"),
-    RenameSelf: () => Effect.die("Not faked"),
+    ListMembers: () =>
+      Effect.sync(() => {
+        const self = team && members.get(team.self.memberId)
+        return {
+          members: [...members.values()],
+          machines: [...machines.values()],
+          ...(team === undefined || self === undefined
+            ? {}
+            : {
+                self: { ...team.self, role: self.role },
+                localMemberId: team.localMemberId ?? team.members[0]!.id
+              })
+        }
+      }),
+    Invite: ({ name, idempotencyKey }) =>
+      Effect.suspend(() => {
+        const before = answers.has(idempotencyKey)
+        return once("Invite", idempotencyKey, () =>
+          Effect.sync(() => {
+            const self = person()
+            // By the clock, as the page reads whether it has expired.
+            const created = Date.now()
+            const invitation: Invitation = {
+              id: InvitationId.make(uuid("01a28010", ++ids)),
+              ...(self.memberId === undefined ? {} : { invitedBy: self.memberId }),
+              ...(name === undefined && self.memberId !== undefined
+                ? { memberId: self.memberId, name: self.name }
+                : { name: name ?? "Someone" }),
+              role: "member",
+              created,
+              expires: created + 86_400_000
+            }
+            return { invitation, cursor: append({ type: "invitation", invitation }) }
+          })
+        ).pipe(
+          // Only the first answer has the code.
+          Effect.map((receipt) =>
+            before ? receipt : { ...receipt, code: "q3Zt0vN8yX1mKf7LwR2uBg" }
+          )
+        )
+      }),
+    WithdrawInvitation: ({ invitationId, idempotencyKey }) =>
+      once("WithdrawInvitation", idempotencyKey, () =>
+        asAdmin(() =>
+          Effect.suspend(() => {
+            const before = invitations.get(invitationId)
+            if (before === undefined || before.used !== undefined)
+              return Effect.fail(new TeamRecordNotFound({ record: "invitation" }))
+            const invitation = { ...before, expires: before.created }
+            return Effect.succeed({
+              invitation,
+              cursor: append({ type: "invitation", invitation })
+            })
+          })
+        )
+      ),
+    ChangeMemberRole: ({ memberId, role, idempotencyKey }) =>
+      once("ChangeMemberRole", idempotencyKey, () =>
+        asAdmin(() =>
+          Effect.gen(function* () {
+            const member = yield* active(memberId)
+            if (role === "member") yield* keepsAnAdmin(member)
+            return keepMember({ ...member, role })
+          })
+        )
+      ),
+    RevokeMachine: ({ machineId, idempotencyKey }) =>
+      once("RevokeMachine", idempotencyKey, () =>
+        asAdmin(() =>
+          Effect.suspend(() => {
+            const before = machines.get(machineId)
+            if (before === undefined || before.revoked !== undefined)
+              return Effect.fail(new TeamRecordNotFound({ record: "machine" }))
+            const machine = { ...before, revoked: at() }
+            return Effect.succeed({ machine, cursor: append({ type: "machine", machine }) })
+          })
+        )
+      ),
+    RevokeMember: ({ memberId, idempotencyKey }) =>
+      once("RevokeMember", idempotencyKey, () =>
+        asAdmin(() =>
+          Effect.gen(function* () {
+            const member = yield* active(memberId)
+            yield* keepsAnAdmin(member)
+            for (const machine of machines.values())
+              if (machine.memberId === memberId && machine.revoked === undefined)
+                append({ type: "machine", machine: { ...machine, revoked: at() } })
+            return keepMember({ ...member, revoked: at() })
+          })
+        )
+      ),
+    RenameSelf: ({ name, idempotencyKey }) =>
+      once("RenameSelf", idempotencyKey, () =>
+        Effect.map(active(team?.self.memberId ?? ""), (member) => keepMember({ ...member, name }))
+      ),
     ReadTranscript: ({ sessionId }) => Effect.fail(new SessionNotFound({ sessionId })),
     TranscriptUpdates: ({ sessionId }) => Stream.fail(new SessionNotFound({ sessionId })),
     Subscribe: ({ sessionId, target, idempotencyKey }) =>
       once("Subscribe", idempotencyKey, () =>
         Effect.gen(function* () {
-          if (target.type === "decision") return addSubscription(sessionId, target, engineer)
+          if (target.type === "decision") return addSubscription(sessionId, target, person())
           // Read with the Jira sites of its tokens, as the Coordinator reads it.
           const item = forgeItemRefOf(target.url, {
             has: (host) =>
@@ -283,7 +431,7 @@ export const coordinatorStore = (
           return addSubscription(
             sessionId,
             { type: "forge_item", workstreamId: target.workstreamId, item },
-            engineer
+            person()
           )
         })
       ),
@@ -311,7 +459,7 @@ export const coordinatorStore = (
             return yield* new EventDeliveryConflict({ eventId, delivery: type })
           const record = {
             ...result.record,
-            delivery: { type: "dismissed", at: at(), by: engineer }
+            delivery: { type: "dismissed", at: at(), by: person() }
           } as const
           return { record, cursor: append({ type: "event", record }) }
         })
@@ -405,7 +553,7 @@ export const coordinatorStore = (
           const entry: Entry = {
             id: entryId(++ids),
             workstreamId: id,
-            author: engineer,
+            author: person(),
             createdAt: at(),
             body
           }
@@ -420,7 +568,13 @@ export const coordinatorStore = (
       once("AttachSession", idempotencyKey, () =>
         Effect.map(found(id), () => {
           const before = attachments.get(sessionId)
-          const attachment = { sessionId, workstreamId: id, attachedAt: at() }
+          const machineId = before === undefined ? team?.self.machineId : before.machineId
+          const attachment = {
+            sessionId,
+            workstreamId: id,
+            attachedAt: at(),
+            ...(machineId === undefined ? {} : { machineId })
+          }
           return {
             attachment,
             cursor: append({
@@ -513,8 +667,11 @@ export const coordinatorStore = (
  */
 export const fakeCoordinator = (
   options: FakeCoordinatorOptions = {},
-  sessions?: readonly SessionSummary[]
+  sessions?: readonly SessionSummary[],
+  /** The Agent Manager's sessions as they are now; every session is here unless it says otherwise. */
+  hasSession: (id: SessionId) => boolean = () => true
 ) => {
+  const machineId = options.team?.self.machineId
   const server = coordinatorStore(options, sessions)
   const runtime = ManagedRuntime.make(
     Layer.effect(
@@ -546,15 +703,19 @@ export const fakeCoordinator = (
     }
   })
   const client = workstreamClientFromRuntime(runtime, wrap, undefined, {
-    hasSession: () => true,
+    ...(machineId === undefined ? {} : { machineId }),
+    hasSession,
     verifySession: async () => {}
   })
   client.start()
   return {
     coordinator: {
       ...client,
-      target: { address: "http://127.0.0.1:7430" },
-      canStart: true,
+      target:
+        machineId === undefined
+          ? { address: "http://127.0.0.1:7430" }
+          : { address: teamAddress, machineId },
+      canStart: machineId === undefined,
       connection: connection.store satisfies Store<Connection>,
       reconnect: async () => connection.store.getSnapshot()
     },

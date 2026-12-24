@@ -163,7 +163,7 @@ function DecisionItem({
           {item.type === "stale" ? (
             <span>
               The checker found that turn {item.turn} of <SessionName sessionId={item.sessionId} />{" "}
-              upended decisions you had approved, in
+              upended approved decisions, in
             </span>
           ) : (
             <>

@@ -286,4 +286,26 @@ describe("the Workstream Coordinator's connection", () => {
     expect(down?.why).toContain("Workstreams show what was last read")
     expect(coordinatorUnavailable({ status: "unproven", step: "listener" })).toEqual(down)
   })
+
+  describe("a team's", () => {
+    const address = "https://team.example"
+
+    it("is named by its address, whatever the main process says of this machine's own", () => {
+      for (const status of [undefined, { state: "checking" }, { state: "stopped" }] as const) {
+        const problem = of({ status: "retrying" }, status, "coordinator", address)
+        expect(problem?.title).toBe("The team's Workstream Coordinator does not answer.")
+        expect(problem?.detail).toContain(address)
+        expect(problem?.action).toBe("retry")
+      }
+      expect(coordinatorUnavailable({ status: "retrying" }, address)?.why).toContain(address)
+    })
+
+    it("offers nothing to try again once it revoked this machine", () => {
+      const problem = of({ status: "revoked" }, undefined, "coordinator", address)
+      expect(problem?.title).toBe("This machine was revoked.")
+      expect(problem?.detail).toContain(address)
+      expect(problem).not.toHaveProperty("action")
+      expect(coordinatorUnavailable({ status: "revoked" }, address)?.line).toBe("Machine revoked")
+    })
+  })
 })
