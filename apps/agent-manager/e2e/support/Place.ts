@@ -1,8 +1,6 @@
 // What a test of the built server has to itself: a folder, a repository, a fake
 // Codex, and an Agent Manager and a Coordinator that only it uses.
-import { NodeFileSystem } from "@effect/platform-node"
 import { assert } from "@effect/vitest"
-import { writeMachineCredential } from "@kunkodo/data-directory"
 import type { MachineCredential, SessionUpdateEnvelope } from "@kunkodo/protocol"
 import { Effect, type Scope } from "effect"
 import { mkdirSync } from "node:fs"
@@ -16,6 +14,7 @@ import {
   makeRepository,
   makeServers,
   somePort,
+  startMachine,
   temporaryFolder,
   until
 } from "./BuiltServer.ts"
@@ -84,22 +83,8 @@ export const inPlace = Effect.fn("inPlace")(function* <E>(
     "workstream-coordinator"
   )
   const startCoordinator = coordinator.startOn(coordinatorPort)
-  const startOnMachine = Effect.fnUntraced(function* (
-    machine: string,
-    credential: MachineCredential
-  ) {
-    const own = join(folder, machine)
-    yield* writeMachineCredential(join(own, "data", "agent-manager"), credential).pipe(
-      Effect.provide(NodeFileSystem.layer),
-      Effect.orDie
-    )
-    return yield* makeServers(own, {
-      ...environment,
-      KUNKODO_COORDINATOR_URL: `http://127.0.0.1:${coordinatorPort}`,
-      // Not where it looks once it has joined one.
-      KUNKODO_COORDINATOR_PORT: "9"
-    }).start
-  })
+  const startOnMachine = (machine: string, credential: MachineCredential) =>
+    startMachine(join(folder, machine), environment, coordinatorPort, credential)
   const repository = makeRepository(join(folder, "my project"))
   const forbidden = () =>
     codex.journal().flatMap((entry) => (entry.event === "forbidden" ? [entry.what] : []))

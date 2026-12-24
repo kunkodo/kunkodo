@@ -1668,6 +1668,18 @@ e2e(
       )
       assert.deepEqual(persisted, address)
       assert.isEmpty(yield* coordinatorsAt(place))
+      const joinedMachine = machines.find(({ id }) => id === address.machineId)
+      assert(joinedMachine)
+      yield* teamClient.RevokeMachine({
+        machineId: joinedMachine.id,
+        idempotencyKey: "revoke joined desktop"
+      })
+      yield* attempt("show this machine was revoked in Coordinator Settings", async () => {
+        await reopened.page.getByRole("link", { name: "Settings" }).click()
+        const section = reopened.page.getByRole("region", { name: "Coordinator", exact: true })
+        await section.getByText(/^This machine was revoked/).waitFor()
+      })
+      assert.strictEqual(yield* reopened.shows("connection"), "Connected")
       yield* attempt("leave the team from Settings", async () => {
         await reopened.page.getByRole("link", { name: "Settings" }).click()
         const section = reopened.page.getByRole("region", { name: "Coordinator", exact: true })

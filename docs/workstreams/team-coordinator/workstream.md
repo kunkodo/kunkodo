@@ -170,7 +170,28 @@ Recorded as the epic goes, for the operator's review at the end:
 Each service's version is raised once for the epic: the Agent Manager from
 0.10.0 to 0.11.0, the Coordinator from 0.8.0 to 0.9.0.
 
+## Live runs
+
+Step 11, on Linux with Claude Code 2.1.345 and Codex 0.178.0. Each ran once
+against a built Coordinator on loopback, with a public address configured,
+SQLite, and two Agent Managers in separate data directories. The second machine
+enrolled as a teammate. Setting `KUNKODO_TEST_POSTGRES_URL` runs the same test
+with a disposable Postgres database.
+
+- **Codex:** passed. The teammate read the complete transcript in cursor order,
+  including the approved note call. The laptop's manager stream received its own
+  marker after the dispute, and the session's agent on the first machine
+  received the dispute as a `<kunkodo-event>` and repeated its code.
+- **Claude:** the first turn ended before the expected note permission request,
+  with no tool call in the transcript. The run did not reach transcript
+  comparison or event delivery. A separate CLI status check reported that Claude
+  was logged in. The failure output did not identify the cause.
+
 ## Backlog
+
+- **Claude's team live journey** (0004, 0005): identify why its turn ended
+  before the expected note call, then verify transcript upload and dispute
+  delivery with the installed Claude Code.
 
 - **An orphaned enablement** (0017, 0024): when an Agent Manager's database is
   replaced, its old enablements stay subscribed at the Coordinator until that

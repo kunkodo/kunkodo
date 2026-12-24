@@ -2,7 +2,7 @@
 // temporary folder, and connects the clients' own package to it.
 import { NodeFileSystem } from "@effect/platform-node"
 import { AgentManagerClient, layerWebSocketProtocol, proveAccess } from "@kunkodo/client"
-import { readClientToken } from "@kunkodo/data-directory"
+import { readClientToken, writeMachineCredential } from "@kunkodo/data-directory"
 import {
   AccessChallenge,
   accessKey,
@@ -10,6 +10,7 @@ import {
   challengeUrl,
   ClientCoordinatorRpcs,
   enrollmentPath,
+  type Enrollment,
   MachineCredential,
   makeNonce,
   ManagerCoordinatorRpcs,
@@ -144,7 +145,8 @@ const exitOf = (child: ChildProcess) =>
 export function makeServers(
   folder: string,
   environment: NodeJS.ProcessEnv,
-  service: keyof typeof programs = "agent-manager"
+  service: keyof typeof programs = "agent-manager",
+  database?: Redacted.Redacted<string>
 ) {
   const program = programs[service]
   const logFile = join(folder, `${service}.log`)
@@ -167,9 +169,11 @@ export function makeServers(
           cwd: folder,
           env: {
             ...environment,
-            // The live tests pass on the engineer's: a Coordinator of a test
-            // keeps its record in the test's folder.
-            KUNKODO_COORDINATOR_DATABASE_URL: undefined,
+            // Only an explicitly provisioned test database can replace SQLite.
+            KUNKODO_COORDINATOR_DATABASE_URL:
+              service === "workstream-coordinator" && database !== undefined
+                ? Redacted.value(database)
+                : undefined,
             KUNKODO_DATA_DIR: dataRoot,
             [program.portSetting]: String(port)
           },
@@ -223,6 +227,24 @@ export function makeServers(
 
   return { start: startOn(), startOn, log }
 }
+
+/** Starts an enrolled Agent Manager with a data directory of its own. */
+export const startMachine = Effect.fnUntraced(function* (
+  folder: string,
+  environment: NodeJS.ProcessEnv,
+  coordinatorPort: number,
+  credential: MachineCredential
+) {
+  yield* writeMachineCredential(join(folder, "data", "agent-manager"), credential).pipe(
+    Effect.provide(NodeFileSystem.layer),
+    Effect.orDie
+  )
+  return yield* makeServers(folder, {
+    ...environment,
+    KUNKODO_COORDINATOR_URL: `http://127.0.0.1:${coordinatorPort}`,
+    KUNKODO_COORDINATOR_PORT: "9"
+  }).start
+})
 
 /** The client token of a server, read from its file as a client does. */
 export const tokenOf = ({ dataDir }: BuiltServer) =>
@@ -292,7 +314,25 @@ export const connectAsManager = Effect.fn("connectAsManager")(function* (
   return yield* RpcClient.make(ManagerCoordinatorRpcs).pipe(Effect.provide(protocol))
 })
 
-/** Enrols another machine of the engineer's, as its desktop would with the code. */
+const enrol = Effect.fnUntraced(function* (server: BuiltServer, input: Enrollment) {
+  const text = yield* Effect.tryPromise((signal) =>
+    fetch(`http://127.0.0.1:${server.port}${enrollmentPath}`, {
+      method: "POST",
+      signal,
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input)
+    }).then((response) => response.text())
+  )
+  return yield* Schema.decodeEffect(Schema.fromJsonString(MachineCredential))(text)
+})
+
+/** Enrols the first admin of a newly started team Coordinator. */
+export const enrolAdmin = Effect.fnUntraced(function* (server: BuiltServer) {
+  const code = readFileSync(join(server.dataDir, "admin-code"), "utf8").trim()
+  return yield* enrol(server, { code, label: "Admin desktop", name: "Ada" })
+})
+
+/** Invites a member or enrols another machine of the engineer's. */
 export const enrolMachine = Effect.fn("enrolMachine")(function* (
   server: BuiltServer,
   coordinator: Effect.Success<ReturnType<typeof connectCoordinator>>,
@@ -303,14 +343,8 @@ export const enrolMachine = Effect.fn("enrolMachine")(function* (
     idempotencyKey: `invite ${label}`,
     ...(name === undefined ? {} : { name })
   })
-  const text = yield* Effect.tryPromise(() =>
-    fetch(`http://127.0.0.1:${server.port}${enrollmentPath}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, label })
-    }).then((response) => response.text())
-  )
-  return yield* Schema.decodeEffect(Schema.fromJsonString(MachineCredential))(text)
+  if (code === undefined) return yield* Effect.die("The invitation did not include its code")
+  return yield* enrol(server, { code, label })
 })
 
 /**

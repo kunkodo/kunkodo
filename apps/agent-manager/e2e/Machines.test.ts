@@ -201,6 +201,54 @@ e2e("keeps the sessions and events of two machines on one Coordinator apart", (p
   })
 )
 
+e2e("disconnects a running Agent Manager when its machine is revoked", (place) =>
+  Effect.gen(function* () {
+    const running = yield* place.startCoordinator
+    const coordinator = yield* connectCoordinator(running)
+    const workstreamId = yield* createWorkstream(coordinator, "Shared before revocation")
+    const credential = yield* enrolMachine(running, coordinator, "Laptop", "Grace")
+    const laptop = yield* place.startOnMachine("laptop", credential)
+    const client = yield* connect(laptop)
+    const sessionId = yield* decide(client, place, workstreamId)
+    const { entries } = yield* coordinator.ListEntries({ workstreamId })
+    const decision = entries.find(
+      ({ body, session }) => body.type === "decision" && session?.id === sessionId
+    )
+    assert(decision)
+    yield* disputes(coordinator, workstreamId)(decision.id)
+    // An event through the existing connection proves it was up.
+    assert.deepStrictEqual(yield* told(client, sessionId, 1), [decision.id])
+    assert.notInclude(laptop.said(), "The Coordinator event stream ended")
+
+    const { machine } = yield* coordinator.RevokeMachine({
+      machineId: credential.machineId,
+      idempotencyKey: "revoke laptop"
+    })
+    assert.isDefined(machine.revoked)
+    // The first loss is logged at debug level. A warning after a failed
+    // reconnect proves the established reader lost its connection.
+    yield* until(() => laptop.said().includes("The Coordinator event stream ended")).pipe(
+      Effect.timeout("10 seconds")
+    )
+    assert.isTrue(laptop.running())
+    assert.strictEqual((yield* client.Health()).status, "ok")
+    const [project] = yield* client.ListProjects({})
+    assert(project)
+    const created = yield* client.CreateSession({
+      projectId: project.id,
+      agent: "codex",
+      checkout: "shared",
+      firstPrompt: {
+        prompt: text("say Still local"),
+        idempotencyKey: "local after revocation",
+        workstream: { type: "existing", workstreamId }
+      }
+    })
+    assert.deepStrictEqual(created.workstream, { type: "failed", reason: "challenge" })
+    assert.strictEqual(textOf(yield* follow(client, created.id, 0, isEnd)), "Still local")
+  })
+)
+
 e2e("starts again from the log of a Coordinator whose database was made anew", (place) =>
   Effect.gen(function* () {
     const running = yield* place.startCoordinator
